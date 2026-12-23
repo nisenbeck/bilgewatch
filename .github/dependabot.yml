@@ -1,0 +1,18 @@
+# Dependabot opens a pull request for new versions each week. A merge to main builds a new image.
+version: 2
+updates:
+  - package-ecosystem: docker # Go, Alpine, Trivy, Syft and Grype
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    groups:
+      docker: { patterns: ["*"] }
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    groups:
+      go: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    groups:
+      actions: { patterns: ["*"] }

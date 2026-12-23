@@ -140,7 +140,7 @@ func serve(ctx context.Context, cfg Config) error {
 		return err
 	}
 	// A cached SBOM is only good for the Syft version that made it.
-	if v := os.Getenv("SYFT_RELEASE"); v != "" && app.setting("syft_release") != v {
+	if v := syftVersion(ctx); v != "" && app.setting("syft_release") != v {
 		if app.setting("syft_release") != "" {
 			old, _ := filepath.Glob(filepath.Join(cfg.DataDir, "sbom", "*.json"))
 			for _, f := range old {

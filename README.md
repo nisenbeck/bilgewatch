@@ -133,7 +133,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 - **Umzug auf einen anderen Host:** Sicherungsdatei dort mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und unter Settings wiederherstellen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
-- **Scanner aktualisieren:** `TRIVY_VERSION`, `SYFT_VERSION` und `GRYPE_VERSION` im `Dockerfile` anheben und pushen, oder lokal mit `docker compose build --pull && docker compose up -d` bauen. Die Schwachstellendaten holen sich die Scanner selbst.
+- **Scanner aktualisieren:** Dependabot öffnet jeden Montag Pull Requests für neue Versionen von Trivy, Syft, Grype, Go, Alpine, den Go-Modulen und den GitHub-Actions. Nach dem Merge entsteht ein neues Image, das der Server mit `docker compose pull && docker compose up -d` holt. Von Hand geht es über die `FROM`-Zeilen im `Dockerfile`. Die Schwachstellendaten holen sich die Scanner selbst.
 - **Image über GitHub bauen:** Der Workflow `.github/workflows/image.yml` baut bei jedem Push auf `main`, bei Tags wie `v1.0.0` und jeden Montag. Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Settings eintragen.
 - **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.
 - **Tests** laufen bei jedem Image-Build mit.
