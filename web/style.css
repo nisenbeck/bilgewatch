@@ -32,7 +32,7 @@ button,select,input,textarea{font:inherit;color:inherit;background:var(--surface
 button{cursor:pointer}button:hover{border-color:var(--accent)}button.p{background:#2370cd;border-color:#2370cd;color:#fff}button:disabled{opacity:.5;cursor:default}
 .btn{border:1px solid var(--axis);border-radius:6px;padding:6px 10px;color:var(--ink)}
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}.filters input[type=search]{min-width:240px;flex:0 1 320px}
-.chk{display:inline-flex;gap:6px;align-items:center}.filters .chk{white-space:nowrap}input[type=checkbox]{flex:none;width:16px;height:16px;margin:0}
+.chk{display:inline-flex;gap:6px;align-items:center}.filters .chk{white-space:nowrap}form.chk{max-width:100%}form.chk input{min-width:0;flex:1 1 auto}input[type=checkbox]{flex:none;width:16px;height:16px;margin:0}
 .bar{display:flex;gap:2px;height:8px;min-width:90px;border-radius:4px;overflow:hidden}.bar i{display:block;min-width:3px}
 .bar.big{height:20px;margin:4px 0 12px}
 .legend{display:flex;gap:16px;flex-wrap:wrap}.legend b{font-weight:600}
@@ -57,7 +57,7 @@ button.sort{all:unset;cursor:pointer;color:inherit;font:inherit;white-space:nowr
 .compare{display:flex;gap:16px;margin-bottom:16px;flex-wrap:wrap}.compare .f{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;flex:1 1 280px}
 button.linkbtn{all:unset;color:var(--accent);cursor:pointer}button.linkbtn:hover{text-decoration:underline}button.linkbtn:focus-visible{outline:2px solid var(--accent)}
 p a,#status a,.sub a{text-decoration:underline}.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}td:first-child{min-width:150px}td:has(input[type=checkbox]){min-width:0;width:40px}
-.vh{top:0}th{position:relative}.m a{text-decoration:underline}
+.vh{top:0}th{position:relative}.m a,.basemark a{text-decoration:underline}
 @media(prefers-color-scheme:dark){td a,dd a{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 45%,transparent)}}
 
 .mapbox{overflow-x:auto;padding:2px}.mapcols{display:grid;grid-template-columns:repeat(6,var(--w,150px));gap:36px;color:var(--ink2);font-size:12px;margin-bottom:10px}
