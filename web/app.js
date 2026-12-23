@@ -802,7 +802,7 @@ async function settings() {
     h('h2', {}, 'Rescans'),
     h('label', { class: 'f' }, 'Scan all targets again', sel('rescan_hours', [['0', 'Never'], ['6', 'Each 6 hours'], ['12', 'Each 12 hours'], ['24', 'Each day'], ['72', 'Each 3 days'], ['168', 'Each week']])),
     h('label', { class: 'f' }, `Time of day for daily and longer intervals, ${s.timezone}`, h('input', { type: 'time', name: 'rescan_time', value: s.rescan_time, required: true })),
-    h('label', { class: 'f' }, 'Automatic scans include', sel('scan_scope', [['all', 'All targets'], ['in_use', 'Only targets in use (images with a container, directories, host, registry images)']])),
+    h('label', { class: 'f' }, 'Automatic scans include', sel('scan_scope', [['in_use', 'Only targets in use (images with a container, directories, host, registry images)'], ['all', 'All targets']])),
     chk('auto_scan', 'Scan new and changed images immediately'),
     h('h2', { style: 'margin-top:12px' }, 'Scanners'), h('p', { class: 'm', style: 'margin:0' }, 'The vulnerability scanner is always on.'),
     chk('scan_runtimes', 'Programs without a package, such as PHP, Node.js or Redis (Syft and Grype, needs approximately 4 GB)'), chk('scan_secrets', 'Secrets'), chk('scan_misconfig', 'Settings of images and files'),

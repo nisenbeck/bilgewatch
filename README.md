@@ -14,7 +14,7 @@ docker compose up -d
 
 Das Image kommt von `ghcr.io/nisenbeck/bilgewatch`. Ist es privat, braucht der Server vorher einmalig `docker login ghcr.io` mit einem Token (classic), der `read:packages` darf. Selbst bauen geht mit `docker compose up -d --build`.
 
-Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start wird alles einmal gescannt, was Docker kennt. Images mit Containern kommen zuerst dran. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 8 GB auf der Platte frei sein.
+Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start scannt Bilgewatch einmal alle Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 8 GB auf der Platte frei sein.
 
 ## Seiten
 

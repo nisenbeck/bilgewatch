@@ -1019,3 +1019,21 @@ func TestGraphIsComplete(t *testing.T) {
 		t.Errorf("%d of 6000 paths", len(got))
 	}
 }
+
+// Without a setting, automatic scans include only targets in use. The setting can change this.
+func TestDefaultScanScope(t *testing.T) {
+	a, h := testApp(t)
+	a.db.Exec("INSERT INTO targets(id,kind,name,in_use,first_seen,last_seen) VALUES(1,'image','used',1,1,1),(2,'image','unused',0,1,1)")
+	for want := range 2 {
+		if err := a.queueNew(); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if a.db.QueryRow("SELECT COUNT(*) FROM scans WHERE target_id=2").Scan(&n); n != want {
+			t.Errorf("%d scans of the unused image, want %d", n, want)
+		}
+		if w := call(h, "PUT", "/api/settings", `{"scan_scope":"all"}`); w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+}
