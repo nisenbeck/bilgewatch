@@ -1058,3 +1058,48 @@ func TestKEVSecondAddress(t *testing.T) {
 		t.Error("all addresses failed:", err)
 	}
 }
+
+func TestMergeSBOM(t *testing.T) {
+	out, err := mergeCycloneDX([]byte(`{"bomFormat":"CycloneDX","metadata":{"timestamp":"t","component":{"bom-ref":"root","name":"img"},"tools":{"components":[{"name":"trivy"}]}},
+		"components":[{"bom-ref":"a","purl":"pkg:deb/a@1"},{"bom-ref":"os"}],"dependencies":[{"ref":"root","dependsOn":["a"]},{"ref":"a"}],"vulnerabilities":[{"id":"CVE-1"}]}`),
+		[]byte(`{"metadata":{"component":{"bom-ref":"x"},"tools":{"components":[{"name":"syft"}]}},"components":[{"bom-ref":"n","purl":"pkg:generic/node@20"},{"bom-ref":"dup","purl":"pkg:deb/a@1"},{"bom-ref":"nopurl"}]}`))
+	want := `{"bomFormat":"CycloneDX","components":[{"bom-ref":"a","purl":"pkg:deb/a@1"},{"bom-ref":"os"},{"bom-ref":"n","purl":"pkg:generic/node@20"},{"bom-ref":"nopurl"}],` +
+		`"dependencies":[{"ref":"root","dependsOn":["a","n","nopurl"]},{"ref":"a","dependsOn":[]},{"ref":"n","dependsOn":[]},{"ref":"nopurl","dependsOn":[]}],` +
+		`"metadata":{"component":{"bom-ref":"root","name":"img"},"timestamp":"t","tools":{"components":[{"name":"trivy"},{"name":"syft"}]}}}`
+	if err != nil || string(out) != want {
+		t.Errorf("%v\n%s\n%s", err, out, want)
+	}
+	if out, err := mergeCycloneDX([]byte(`{"a":1,"vulnerabilities":[]}`), nil); err != nil || string(out) != `{"a":1}` {
+		t.Error(string(out), err)
+	}
+	out, err = mergeSPDX([]byte(`{"creationInfo":{"creators":["Tool: trivy"]},"packages":[{"SPDXID":"img"},{"SPDXID":"a","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/a@1"}]}],
+		"relationships":[{"spdxElementId":"DOC","relatedSpdxElement":"img","relationshipType":"DESCRIBES"}]}`),
+		[]byte(`{"creationInfo":{"creators":["Tool: syft"]},"packages":[{"SPDXID":"n","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:generic/node@20"}]},{"SPDXID":"dup","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/a@1"}]},{"SPDXID":"x"}],
+		"relationships":[{"spdxElementId":"DOC","relatedSpdxElement":"x","relationshipType":"DESCRIBES"}]}`))
+	var d struct {
+		Packages      []struct{ SPDXID string }
+		Relationships []map[string]string
+		CreationInfo  struct{ Creators []string }
+	}
+	if err == nil {
+		err = json.Unmarshal(out, &d)
+	}
+	if err != nil || len(d.Packages) != 3 || d.Packages[2].SPDXID != "n" || len(d.Relationships) != 2 || d.Relationships[1]["spdxElementId"] != "img" || d.Relationships[1]["relatedSpdxElement"] != "n" || len(d.CreationInfo.Creators) != 2 {
+		t.Errorf("%v %+v", err, d)
+	}
+	out, err = mergeSPDX([]byte(`{"packages":[{"SPDXID":"a","externalRefs":[{"referenceType":"purl","referenceLocator":"p"},{"referenceType":"advisory","referenceLocator":""}]},{"SPDXID":"b","externalRefs":[{"referenceType":"advisory"}]}]}`), nil)
+	if want := `{"packages":[{"SPDXID":"a","externalRefs":[{"referenceType":"purl","referenceLocator":"p"}]},{"SPDXID":"b"}]}`; err != nil || string(out) != want {
+		t.Errorf("%v %s", err, out)
+	}
+	if _, err := mergeSPDX([]byte(`{}`), []byte(`{}`)); err == nil {
+		t.Error("a document without a root is not valid")
+	}
+}
+
+// An SBOM without the programs that the page shows would be wrong. The user gets a message.
+func TestSBOMErrors(t *testing.T) {
+	_, h := testApp(t)
+	if w := call(h, "GET", "/api/targets/1/sbom?format=x", ""); w.Code != 400 {
+		t.Error(w.Code, w.Body)
+	}
+}

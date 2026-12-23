@@ -594,7 +594,7 @@ async function targetPage({ id, q }) {
     head(t.name, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null,
       onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Map') : null,
       isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null, t.enabled ? null : tag('Excluded'),
-      d.has_report ? h('a', { class: 'btn', href: `api/targets/${id}/sbom`, download: true }, 'SBOM (CycloneDX)') : null,
+      ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
       t.kind === 'registry' ? h('button', { onclick: act(async () => { if (confirm(`Delete ${t.name} and its results?`)) { await api('targets/' + id, 'DELETE'); location.hash = '#/inventory'; } }) }, 'Delete') : null,
       t.kind === 'candidate' ? null : h('button', { onclick: act(async () => { await api('targets/' + id, 'PATCH', { enabled: !t.enabled }); reload(); }) }, t.enabled ? 'Exclude' : 'Include'),
       h('button', { class: 'p', onclick: act(async () => { await api('scans', 'POST', { target: +id }); toast('The scan is in the queue.'); poll(); }) }, 'Scan now')),

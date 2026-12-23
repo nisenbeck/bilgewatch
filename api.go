@@ -1,8 +1,6 @@
 package main
 
 import (
-	"compress/gzip"
-	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/csv"
@@ -377,53 +375,6 @@ func (a *App) deleteTarget(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	os.Remove(a.reportPath(id))
 	return okay, a.snapshot()
-}
-
-func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
-	id, err := pathID(r)
-	if err != nil {
-		return nil, err
-	}
-	var name string
-	if err := a.db.QueryRow("SELECT name FROM targets WHERE id=?", id).Scan(&name); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(a.reportPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, httpError{404, "This target has no report."}
-	} else if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	a.sbomMu.Lock() // Each export starts Trivy. One at a time keeps the load low.
-	defer a.sbomMu.Unlock()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "tmp"), "sbom-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "sbom.json")
-	tf, err := os.Create(in)
-	if err != nil {
-		return nil, err
-	}
-	_, err = io.Copy(tf, z)
-	if err = errors.Join(err, tf.Close()); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	if err := a.runTrivy(ctx, dir, []string{"convert", "--quiet", "--format", "cyclonedx", "--output", out, in}); err != nil {
-		return nil, err
-	}
-	w.Header().Set("Content-Type", "application/vnd.cyclonedx+json")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+regexp.MustCompile(`[^A-Za-z0-9.-]+`).ReplaceAllString(name, "_")+`.cdx.json"`)
-	http.ServeFile(w, r, out)
-	return nil, nil
 }
 
 // ---- Findings ----

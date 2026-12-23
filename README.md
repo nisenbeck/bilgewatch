@@ -29,7 +29,7 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start scannt Bil
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
 | Exceptions | Akzeptierte Risiken mit Begründung und Ablaufdatum |
 
-Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM (CycloneDX) zum Herunterladen. Die SBOM stammt von Trivy und enthält die von Syft gefundenen Programme nicht.
+Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM zum Herunterladen, wahlweise als CycloneDX oder SPDX. Sie enthält die Pakete von Trivy und die Programme, die nur Syft findet. Schwachstellen stehen nicht darin, dafür gibt es die Findings und ihren CSV-Export.
 
 Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also auch Images ohne Container. Tabellen lassen sich per Klick auf die Überschrift sortieren.
 
