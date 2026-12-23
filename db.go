@@ -137,6 +137,9 @@ var migrations = []string{
 	ALTER TABLE targets ADD COLUMN upgrade_checked INTEGER NOT NULL DEFAULT 0;
 	CREATE TABLE upgrades(target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE, name TEXT NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY(target_id,name));
 	DELETE FROM settings WHERE key='feed_lifecycles';`,
+	// The image of the last attempt, also if that scan failed.
+	`ALTER TABLE targets ADD COLUMN tried_image_id TEXT NOT NULL DEFAULT '';
+	UPDATE targets SET tried_image_id=scanned_image_id;`,
 }
 
 func migrate(db *sql.DB) error {

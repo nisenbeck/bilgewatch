@@ -185,10 +185,11 @@ func scopeSQL(scope string) string {
 }
 
 // queueNew adds a scan for each new target and for each tag that has a new image.
+// It tries each image only one time. After a failure, the next scheduled rescan tries again.
 func (a *App) queueNew() error {
 	_, err := a.db.Exec(`INSERT INTO scans(target_id,status,trigger,queued_at)
 		SELECT t.id,'queued',CASE WHEN t.last_scan_at=0 THEN 'new target' WHEN t.kind='container' THEN 'configuration changed' ELSE 'image changed' END,? FROM targets t
-		WHERE t.present=1 AND t.enabled=1 AND (NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id) OR (t.kind IN('image','container') AND t.scanned_image_id<>t.image_id AND t.scanned_image_id<>''))
+		WHERE t.present=1 AND t.enabled=1 AND (NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id) OR (t.kind IN('image','container') AND t.tried_image_id<>t.image_id AND t.tried_image_id<>''))
 		AND NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running'))`+scopeSQL(a.setting("scan_scope")), now())
 	a.kick()
 	return err
@@ -386,6 +387,9 @@ func (a *App) runNext(ctx context.Context) bool {
 	}
 	if n, _ := r.RowsAffected(); n == 0 {
 		return true // A user canceled the scan at this moment.
+	}
+	if _, err := a.db.Exec("UPDATE targets SET tried_image_id=? WHERE id=?", t.ImageID, t.ID); err != nil {
+		log.Printf("scan %d: %v", id, err)
 	}
 	start := time.Now()
 	err = a.scan(sctx, id, t)

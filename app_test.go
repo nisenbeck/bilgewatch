@@ -914,3 +914,22 @@ func TestKeepDoesNotReplace(t *testing.T) {
 		t.Error(all, string(b))
 	}
 }
+
+func TestFailedScanIsNotRepeated(t *testing.T) {
+	a, _ := testApp(t)
+	a.db.Exec("INSERT INTO targets(id,kind,name,image_id,scanned_image_id,tried_image_id,last_scan_at,first_seen,last_seen,in_use) VALUES(1,'image','x','new','old','old',1,1,1,1)")
+	scans := func() (n int) { a.db.QueryRow("SELECT COUNT(*) FROM scans").Scan(&n); return }
+	a.queueNew()
+	a.runNext(context.Background()) // This fails, because there is no Trivy in the test.
+	var status string
+	if a.db.QueryRow("SELECT status FROM scans").Scan(&status); status != "failed" {
+		t.Fatal(status)
+	}
+	if a.queueNew(); scans() != 1 {
+		t.Error("the same image must not go into the queue again")
+	}
+	a.db.Exec("UPDATE targets SET image_id='newer'")
+	if a.queueNew(); scans() != 2 {
+		t.Error("a different image needs a scan")
+	}
+}
