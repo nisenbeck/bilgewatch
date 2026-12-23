@@ -96,6 +96,8 @@ location / {
 
 Der Benutzername erscheint bei manuellen Scans und Ausnahmen. nginx muss den Header immer selbst setzen, sonst kann ihn der Browser mitschicken. Der Betrieb unter einem Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`.
 
+Mit `auth_request` fragt nginx bei jedem Aufruf das SSO. Hat das SSO ein Limit pro Stunde, sollte die Prüfung der Sitzung davon ausgenommen sein. Eine offene Seite fragt einmal pro Minute den Status ab, während eines Scans alle 10 Sekunden.
+
 Der Port ist nur auf 127.0.0.1 gebunden. Andere Benutzer und Dienste auf dem Host erreichen ihn trotzdem am SSO vorbei. Dagegen hilft ein gemeinsames Geheimnis: `PROXY_SECRET` in `.env` setzen und in nginx mitschicken.
 
 ```nginx

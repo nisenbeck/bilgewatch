@@ -279,3 +279,27 @@ def test_invalid_image_name(open_page):
     expect(page.locator("#toast.on")).to_contain_text("not a valid image reference")
     # The browser writes each answer with status 400 to the console.
     assert len(open_page.errors) == 1 and "400" in open_page.errors.pop()
+
+
+def test_few_status_requests(open_page):
+    """An SSO proxy can have a limit for each hour, and each request counts there."""
+    page = open_page("#/settings")
+    page.clock.install()
+    page.reload()
+    page.wait_for_selector("main h1")
+    page.wait_for_timeout(300)
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if r.url.endswith("api/status") else None)
+
+    def minutes(n):
+        requests.clear()
+        for _ in range(n * 6):
+            page.clock.run_for(10_000)
+            page.wait_for_timeout(20)
+        return len(requests)
+
+    assert 4 <= minutes(5) <= 6
+    page.evaluate("Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))")
+    assert minutes(5) == 0, "a hidden page must not ask"
+    page.evaluate("Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))")
+    assert minutes(2) >= 1, "a visible page must ask again"

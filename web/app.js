@@ -865,10 +865,14 @@ async function render() {
 }
 
 let lastFinished, wasBusy, timer;
+// Behind an SSO proxy, each request is also a request to the SSO, and this can have a limit for each
+// hour. For this reason a page asks rarely when no scan runs, and a hidden page does not ask.
 async function poll() {
   clearTimeout(timer);
+  let wait = 60000;
   try {
     const s = await api('status'), cur = s.running[0];
+    if (cur || s.queued) wait = 10000;
     $('status').replaceChildren(...[
       cur ? h('p', {}, h('b', {}, 'Scan runs: '), h('a', { href: '#/target/' + cur.target_id }, cur.name), s.queued ? ` (${num(s.queued)} in queue)` : '') : h('p', {}, 'No scan runs.'),
       s.next_run && !cur ? h('p', {}, 'Next rescan: ' + time(s.next_run)) : null,
@@ -881,8 +885,10 @@ async function poll() {
     const r = route(), live = ['dashboard', 'inventory', 'scans'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
     if (changed && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) await render();
   } catch { $('status').replaceChildren(h('p', { style: 'color:var(--bad)' }, 'No connection to the server.')); }
-  clearTimeout(timer); timer = setTimeout(poll, 4000);
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(poll, wait);
 }
+addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else poll(); });
 $('drawer').addEventListener('click', (e) => { if (e.target === $('drawer') && e.clientX < $('drawer').getBoundingClientRect().left) $('drawer').close(); });
 $('drawer').addEventListener('close', () => document.body.append($('toast')));
 addEventListener('hashchange', render);
