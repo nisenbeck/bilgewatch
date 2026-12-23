@@ -131,6 +131,7 @@ func mergeCycloneDX(base, extra []byte) ([]byte, error) {
 	type component struct {
 		Ref  string `json:"bom-ref"`
 		Purl string `json:"purl"`
+		Type string `json:"type"`
 	}
 	type dependency struct {
 		Ref       string   `json:"ref"`
@@ -164,7 +165,7 @@ func mergeCycloneDX(base, extra []byte) ([]byte, error) {
 		if err := json.Unmarshal(c, &p); err != nil {
 			return nil, err
 		}
-		if !known[p.Purl] {
+		if !known[p.Purl] && p.Type != "operating-system" { // Trivy already writes the operating system.
 			all, refs = append(all, c), append(refs, p.Ref)
 		}
 	}

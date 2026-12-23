@@ -1062,7 +1062,7 @@ func TestKEVSecondAddress(t *testing.T) {
 func TestMergeSBOM(t *testing.T) {
 	out, err := mergeCycloneDX([]byte(`{"bomFormat":"CycloneDX","metadata":{"timestamp":"t","component":{"bom-ref":"root","name":"img"},"tools":{"components":[{"name":"trivy"}]}},
 		"components":[{"bom-ref":"a","purl":"pkg:deb/a@1"},{"bom-ref":"os"}],"dependencies":[{"ref":"root","dependsOn":["a"]},{"ref":"a"}],"vulnerabilities":[{"id":"CVE-1"}]}`),
-		[]byte(`{"metadata":{"component":{"bom-ref":"x"},"tools":{"components":[{"name":"syft"}]}},"components":[{"bom-ref":"n","purl":"pkg:generic/node@20"},{"bom-ref":"dup","purl":"pkg:deb/a@1"},{"bom-ref":"nopurl"}]}`))
+		[]byte(`{"metadata":{"component":{"bom-ref":"x"},"tools":{"components":[{"name":"syft"}]}},"components":[{"bom-ref":"n","purl":"pkg:generic/node@20"},{"bom-ref":"dup","purl":"pkg:deb/a@1"},{"bom-ref":"os2","type":"operating-system"},{"bom-ref":"nopurl"}]}`))
 	want := `{"bomFormat":"CycloneDX","components":[{"bom-ref":"a","purl":"pkg:deb/a@1"},{"bom-ref":"os"},{"bom-ref":"n","purl":"pkg:generic/node@20"},{"bom-ref":"nopurl"}],` +
 		`"dependencies":[{"ref":"root","dependsOn":["a","n","nopurl"]},{"ref":"a","dependsOn":[]},{"ref":"n","dependsOn":[]},{"ref":"nopurl","dependsOn":[]}],` +
 		`"metadata":{"component":{"bom-ref":"root","name":"img"},"timestamp":"t","tools":{"components":[{"name":"trivy"},{"name":"syft"}]}}}`
