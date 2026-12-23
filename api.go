@@ -1,0 +1,858 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type httpError struct {
+	code int
+	msg  string
+}
+
+func (e httpError) Error() string { return e.msg }
+
+func bad(f string, a ...any) error { return httpError{400, fmt.Sprintf(f, a...)} }
+
+func handle(f func(w http.ResponseWriter, r *http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, err := f(w, r)
+		var he httpError
+		switch {
+		case err == nil && v == nil:
+			return
+		case errors.As(err, &he):
+		case errors.Is(err, sql.ErrNoRows):
+			he = httpError{404, "not found"}
+		case err != nil:
+			log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+			he = httpError{500, "internal error, see the container log"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if he.code != 0 {
+			w.WriteHeader(he.code)
+			v = map[string]string{"error": he.msg}
+		}
+		json.NewEncoder(w).Encode(v)
+	}
+}
+
+func (a *App) routes(static fs.FS) http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/status", handle(a.getStatus))
+	api.HandleFunc("GET /api/summary", handle(a.getSummary))
+	api.HandleFunc("GET /api/actions", handle(a.getActions))
+	api.HandleFunc("GET /api/compare", handle(a.getCompare))
+	api.HandleFunc("GET /api/graph", handle(a.getGraph))
+	api.HandleFunc("GET /api/graph/{id}", handle(a.getGraphTarget))
+	api.HandleFunc("POST /api/upgrades", handle(a.postUpgrades))
+	api.HandleFunc("GET /api/tags", handle(a.getTags))
+	api.HandleFunc("GET /api/registries", handle(a.getRegistries))
+	api.HandleFunc("POST /api/registries", handle(a.addRegistry))
+	api.HandleFunc("DELETE /api/registries/{host}", handle(a.deleteRegistry))
+	api.HandleFunc("GET /api/targets", handle(a.getTargets))
+	api.HandleFunc("POST /api/targets", handle(a.addTarget))
+	api.HandleFunc("GET /api/targets/{id}", handle(a.getTarget))
+	api.HandleFunc("PATCH /api/targets/{id}", handle(a.patchTarget))
+	api.HandleFunc("DELETE /api/targets/{id}", handle(a.deleteTarget))
+	api.HandleFunc("GET /api/targets/{id}/sbom", handle(a.getSBOM))
+	api.HandleFunc("GET /api/findings", handle(a.getFindings))
+	api.HandleFunc("GET /api/findings.csv", handle(a.getCSV))
+	api.HandleFunc("GET /api/rules/{id}", handle(a.getRule))
+	api.HandleFunc("GET /api/packages", handle(a.getPackages))
+	api.HandleFunc("GET /api/scans", handle(a.getScans))
+	api.HandleFunc("POST /api/scans", handle(a.postScan))
+	api.HandleFunc("DELETE /api/scans/{id}", handle(a.cancelScan))
+	api.HandleFunc("DELETE /api/scans", handle(a.clearQueue))
+	api.HandleFunc("GET /api/ignores", handle(a.getIgnores))
+	api.HandleFunc("POST /api/ignores", handle(a.addIgnore))
+	api.HandleFunc("DELETE /api/ignores/{id}", handle(a.deleteIgnore))
+	api.HandleFunc("GET /api/settings", handle(a.getSettings))
+	api.HandleFunc("PUT /api/settings", handle(a.putSettings))
+	api.Handle("GET /", http.FileServerFS(static))
+
+	csrf := http.NewCrossOriginProtection()
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := a.db.Ping(); err != nil {
+			http.Error(w, "database", 503)
+			return
+		}
+		io.WriteString(w, "ok")
+	})
+	root.Handle("/", a.hostCheck(csrf.Handler(api)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		if h.Get("Cache-Control") == "" {
+			h.Set("Cache-Control", "no-cache")
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		root.ServeHTTP(w, r)
+	})
+}
+
+// hostCheck stops DNS rebinding. Without a login, a web page could otherwise
+// read this service through the browser of a user.
+func (a *App) hostCheck(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := strings.ToLower(r.Host)
+		if hh, _, err := net.SplitHostPort(h); err == nil {
+			h = hh
+		}
+		h = strings.Trim(h, "[]")
+		if h != "localhost" && h != "127.0.0.1" && h != "::1" && !slices.Contains(a.cfg.AllowedHosts, h) && !slices.Contains(a.cfg.AllowedHosts, "*") {
+			http.Error(w, "The host name "+strconv.Quote(h)+" is not permitted. Add it to ALLOWED_HOSTS in the .env file.", http.StatusMisdirectedRequest)
+			return
+		}
+		// With this setting, a local user cannot go around the login of the reverse proxy.
+		if s := a.cfg.ProxySecret; s != "" && subtle.ConstantTimeCompare([]byte(s), []byte(r.Header.Get("X-Proxy-Secret"))) != 1 {
+			http.Error(w, "Open this page through the reverse proxy.", http.StatusForbidden)
+			return
+		}
+		// A different web page must not start work here, also not with a GET request.
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			http.Error(w, "A request from a different site is not permitted.", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) user(r *http.Request) string {
+	u := r.Header.Get(a.cfg.UserHeader)
+	return u[:min(len(u), 200)]
+}
+
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, bad("invalid id")
+	}
+	return id, nil
+}
+
+func body(r *http.Request, v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return bad("invalid request: %v", err)
+	}
+	return nil
+}
+
+var okay = map[string]bool{"ok": true}
+
+// ---- Status and dashboard ----
+
+func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+	queue, err := row(a.db, "SELECT COUNT(CASE WHEN status='queued' THEN 1 END) queued,COALESCE(MAX(finished_at),0) last_finished FROM scans")
+	if err != nil {
+		return nil, err
+	}
+	cur, err := rows(a.db, "SELECT s.id,s.target_id,t.name,s.started_at FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='running'")
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	queue["docker_error"] = a.dockerErr
+	a.mu.Unlock()
+	queue["running"] = cur
+	queue["user"] = a.user(r)
+	queue["feeds"] = a.cfg.Feeds
+	queue["feeds_error"] = a.setting("feeds_error")
+	if n := a.nextFullRun(); !n.IsZero() {
+		queue["next_run"] = n.Unix()
+	}
+	var meta struct{ UpdatedAt time.Time }
+	if b, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "cache/db/metadata.json")); err == nil && json.Unmarshal(b, &meta) == nil {
+		queue["db_updated"] = meta.UpdatedAt.Unix()
+	}
+	return queue, nil
+}
+
+const (
+	// urgent: known attacks, or high severity with a high probability of an attack.
+	urgent   = "(f.class='vuln' AND (r.kev=1 OR (f.sev>=3 AND r.epss>=0.1)))"
+	isNew    = "(f.baseline=0 AND f.first_seen>=unixepoch()-7*86400)"
+	fromOpen = " FROM findings f JOIN targets t ON t.id=f.target_id JOIN rules r ON r.id=f.rule WHERE t.present=1 AND t.enabled=1 "
+	open     = " AND f.resolved_at=0 AND f.ignore_id=0 "
+	sevCount = "COUNT(CASE WHEN f.sev=4 THEN 1 END) critical,COUNT(CASE WHEN f.sev=3 THEN 1 END) high,COUNT(CASE WHEN f.sev=2 THEN 1 END) medium,COUNT(CASE WHEN f.sev=1 THEN 1 END) low,COUNT(CASE WHEN f.sev=0 THEN 1 END) unknown"
+)
+
+func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
+	scope, scopeName := scopeSQL(r.URL.Query().Get("scope")), "all"
+	if scope != "" {
+		scopeName = "in_use"
+	}
+	out := map[string]any{}
+	var err error
+	one := func(k, q string, args ...any) {
+		if err == nil {
+			out[k], err = row(a.db, q, args...)
+		}
+	}
+	many := func(k, q string, args ...any) {
+		if err == nil {
+			out[k], err = rows(a.db, q, args...)
+		}
+	}
+	one("counts", "SELECT "+sevCount+",COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.fixed<>'' AND f.sev>=3 THEN 1 END) fixable_high,"+
+		"COUNT(CASE WHEN f.fixed='' AND f.class='vuln' THEN 1 END) nofix,COUNT(CASE WHEN f.class='container' THEN 1 END) container,"+
+		"COUNT(DISTINCT CASE WHEN "+urgent+" THEN f.rule END) urgent,COUNT(DISTINCT CASE WHEN r.kev=1 THEN f.rule END) kev,"+
+		"COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,"+
+		"COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN "+isNew+" THEN 1 END) new,COUNT(CASE WHEN "+isNew+" AND f.sev>=3 THEN 1 END) new_high"+fromOpen+open+scope)
+	many("split", "SELECT f.fixed='' AND f.class='vuln' nofix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
+	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
+	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
+	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX(f.fixed<>'') fixable,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
+	many("top_targets", "SELECT t.id,t.name,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
+	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
+	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0) findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0")
+	if err == nil {
+		out["fix_times"], err = a.fixTimes(scope)
+	}
+	return out, err
+}
+
+// ---- Targets ----
+
+func (a *App) getTargets(http.ResponseWriter, *http.Request) (any, error) {
+	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,COALESCE(u.n,0) urgent,
+		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.medium,0) medium,COALESCE(c.low,0) low,COALESCE(c.unknown,0) unknown,COALESCE(c.fixable,0) fixable,COALESCE(c.new,0) new,
+		(SELECT s.status FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running') LIMIT 1) scan_status
+		FROM targets t LEFT JOIN (SELECT f.target_id,`+sevCount+`,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN `+isNew+` THEN 1 END) new FROM findings f WHERE 1=1`+open+`GROUP BY f.target_id) c ON c.target_id=t.id
+		LEFT JOIN (SELECT f.target_id,COUNT(DISTINCT f.rule) n FROM findings f JOIN rules r ON r.id=f.rule WHERE `+urgent+open+`GROUP BY 1) u ON u.target_id=t.id
+		WHERE t.present=1 ORDER BY critical DESC,high DESC,t.name`)
+	for _, t := range ts {
+		t["containers"] = json.RawMessage(t["containers"].(string))
+	}
+	return ts, err
+}
+
+func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	t, err := row(a.db, "SELECT * FROM targets WHERE id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	diff := t["diff_ids"].(string)
+	delete(t, "diff_ids")
+	t["containers"] = json.RawMessage(t["containers"].(string))
+	products, err := rows(a.db, "SELECT p.name,p.version,l.eol,l.latest,l.eol<>'' AND l.eol<=date('now') past,l.eol<>'' AND l.eol<=date('now','+180 days') soon FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=? ORDER BY l.eol='',l.eol", id)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"target": t, "products": products}
+	if out["counts"], err = row(a.db, "SELECT "+sevCount+`,COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,
+		COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,COUNT(CASE WHEN `+isNew+` THEN 1 END) new,COUNT(DISTINCT CASE WHEN `+urgent+` THEN f.rule END) urgent
+		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open, id); err != nil {
+		return nil, err
+	}
+	layers, err := rows(a.db, `SELECT l.idx,l.diff_id,l.size,l.command,l.created,(SELECT COUNT(*) FROM packages p WHERE p.target_id=l.target_id AND p.layer=l.diff_id) packages,
+		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.medium,0) medium,COALESCE(c.low,0) low,COALESCE(c.unknown,0) unknown,COALESCE(c.total,0) total
+		FROM layers l LEFT JOIN (SELECT f.layer,`+sevCount+`,COUNT(*) total FROM findings f WHERE f.target_id=?1`+open+`GROUP BY f.layer) c ON c.layer=l.diff_id WHERE l.target_id=?1 ORDER BY l.idx`, id)
+	if err != nil {
+		return nil, err
+	}
+	out["layers"] = layers
+	if out["upgrades"], err = a.upgradeList("", id); err != nil {
+		return nil, err
+	}
+	// Another image is a base image if its layers are the start of this image.
+	// The longest match is the nearest base image.
+	if diff != "" {
+		base, err := rows(a.db, `SELECT id,name,length(diff_ids)-length(replace(diff_ids,',',''))+1 layers FROM targets WHERE id<>? AND present=1 AND diff_ids<>'' AND substr(?,1,length(diff_ids)+1)=diff_ids||',' ORDER BY length(diff_ids) DESC,name LIMIT 1`, id, diff)
+		if err != nil {
+			return nil, err
+		}
+		if len(base) > 0 {
+			out["base"] = base[0]
+		}
+		if out["derived"], err = rows(a.db, `SELECT id,name FROM targets WHERE id<>? AND present=1 AND substr(diff_ids,1,?)=? ORDER BY name LIMIT 50`, id, len(diff)+1, diff+","); err != nil {
+			return nil, err
+		}
+	}
+	if out["ecosystems"], err = rows(a.db, "SELECT eco,COUNT(*) n FROM packages WHERE target_id=? GROUP BY eco ORDER BY n DESC", id); err != nil {
+		return nil, err
+	}
+	// Connect a container with its image, and an image with its containers.
+	if out["related"], err = rows(a.db, "SELECT id,kind,name,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id"+open+") findings,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.sev=4"+open+") critical FROM targets t WHERE present=1 AND ((?1='container' AND kind='image' AND name IN(?2,?2||':latest')) OR (?1='image' AND kind='container' AND (image_name=?3 OR image_name||':latest'=?3))) ORDER BY name",
+		t["kind"], t["image_name"], t["name"]); err != nil {
+		return nil, err
+	}
+	out["scans"], err = rows(a.db, "SELECT * FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 30", id)
+	_, statErr := os.Stat(a.reportPath(id))
+	out["has_report"] = statErr == nil
+	return out, err
+}
+
+var imageRef = regexp.MustCompile(`^[a-z0-9][A-Za-z0-9._:/@-]{0,300}$`)
+
+func (a *App) addTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Ref string `json:"ref"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	ref := strings.TrimSpace(in.Ref)
+	if !imageRef.MatchString(ref) {
+		return nil, bad("This is not a valid image reference. Example: ghcr.io/org/app:1.2")
+	}
+	ref = withTag(ref)
+	t := now()
+	var id int64
+	if err := a.db.QueryRow(`INSERT INTO targets(kind,name,in_use,first_seen,last_seen) VALUES('registry',?,1,?,?) ON CONFLICT(kind,name) DO UPDATE SET last_seen=excluded.last_seen RETURNING id`, ref, t, t).Scan(&id); err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": id}, a.queueOne(id, "manual", a.user(r))
+}
+
+func (a *App) patchTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	if _, err := a.db.Exec("UPDATE targets SET enabled=? WHERE id=?", in.Enabled, id); err != nil {
+		return nil, err
+	}
+	if !in.Enabled {
+		if _, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=?,error='The target is excluded.' WHERE target_id=? AND status='queued'", now(), id); err != nil {
+			return nil, err
+		}
+	}
+	return okay, a.snapshot()
+}
+
+func (a *App) deleteTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := a.db.Exec("DELETE FROM targets WHERE id=? AND kind='registry'", id)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, bad("Only registry targets can be deleted. Exclude the target instead.")
+	}
+	os.Remove(a.reportPath(id))
+	return okay, a.snapshot()
+}
+
+func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	var name string
+	if err := a.db.QueryRow("SELECT name FROM targets WHERE id=?", id).Scan(&name); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(a.reportPath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, httpError{404, "This target has no report."}
+	} else if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	a.sbomMu.Lock() // Each export starts Trivy. One at a time keeps the load low.
+	defer a.sbomMu.Unlock()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "tmp"), "sbom-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "sbom.json")
+	tf, err := os.Create(in)
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.Copy(tf, z)
+	if err = errors.Join(err, tf.Close()); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	if err := a.runTrivy(ctx, dir, []string{"convert", "--quiet", "--format", "cyclonedx", "--output", out, in}); err != nil {
+		return nil, err
+	}
+	w.Header().Set("Content-Type", "application/vnd.cyclonedx+json")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+regexp.MustCompile(`[^A-Za-z0-9.-]+`).ReplaceAllString(name, "_")+`.cdx.json"`)
+	http.ServeFile(w, r, out)
+	return nil, nil
+}
+
+// ---- Findings ----
+
+func filter(q url.Values) (string, []any, error) {
+	w, args := "", []any{}
+	switch s := q.Get("state"); s {
+	case "", "open":
+		w += open
+	case "new":
+		w += open + "AND " + isNew
+	case "resolved":
+		w += " AND f.resolved_at>0"
+	case "ignored":
+		w += " AND f.resolved_at=0 AND f.ignore_id<>0"
+	default:
+		return "", nil, bad("invalid state")
+	}
+	w += scopeSQL(q.Get("scope"))
+	if s := q.Get("sev"); s != "" {
+		var ns []string
+		for _, x := range strings.Split(s, ",") {
+			n, err := strconv.Atoi(x)
+			if err != nil || n < 0 || n > 4 {
+				return "", nil, bad("invalid severity")
+			}
+			ns = append(ns, strconv.Itoa(n))
+		}
+		w += " AND f.sev IN(" + strings.Join(ns, ",") + ")"
+	}
+	if s := q.Get("class"); s != "" {
+		w += " AND f.class=?"
+		args = append(args, s)
+	}
+	if s := q.Get("target"); s != "" {
+		w += " AND f.target_id=?"
+		args = append(args, s)
+	}
+	if s := q.Get("layer"); s != "" {
+		w += " AND f.layer=?"
+		args = append(args, s)
+	}
+	switch q.Get("fix") {
+	case "yes":
+		w += " AND f.fixed<>''"
+	case "no":
+		w += " AND f.fixed='' AND f.class='vuln'"
+	case "can":
+		w += " AND NOT(f.fixed='' AND f.class='vuln')"
+	}
+	if s := q.Get("pkg"); s != "" {
+		w += " AND f.pkg=?"
+		args = append(args, s)
+	}
+	if s := q.Get("eco"); s != "" {
+		w += " AND f.eco=?"
+		args = append(args, s)
+	}
+	if q.Get("exposed") == "1" {
+		w += " AND t.exposed=1"
+	}
+	if q.Get("kev") == "1" {
+		w += " AND r.kev=1"
+	}
+	if q.Get("urgent") == "1" {
+		w += " AND " + urgent
+	}
+	if s := strings.TrimSpace(q.Get("q")); s != "" {
+		l := likeArg(s)
+		w += ` AND (f.rule LIKE ? ESCAPE '\' OR f.pkg LIKE ? ESCAPE '\' OR r.title LIKE ? ESCAPE '\' OR f.location LIKE ? ESCAPE '\')`
+		args = append(args, l, l, l, l)
+	}
+	return w, args, nil
+}
+
+const pageSize = 50
+
+// orderBy makes the sort order for a click on a table header. Only known columns pass.
+func orderBy(q url.Values, cols map[string]string, def string) (string, error) {
+	key := q.Get("sort")
+	if key == "" {
+		return def, nil
+	}
+	col, ok := cols[key]
+	if !ok {
+		return "", bad("invalid sort")
+	}
+	// Rows without a value are always last.
+	empty := "COALESCE(" + strings.TrimSuffix(col, " COLLATE NATCMP") + ",'')='',"
+	if q.Get("dir") == "desc" {
+		col += " DESC"
+	}
+	return empty + col + "," + def, nil
+}
+
+func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	q := r.URL.Query()
+	w, args, err := filter(q)
+	if err != nil {
+		return nil, err
+	}
+	page, _ := strconv.Atoi(q.Get("page"))
+	limit := fmt.Sprintf(" LIMIT %d OFFSET %d", pageSize, max(0, page)*pageSize)
+	grouped := q.Get("group") == "rule"
+	cols := map[string]string{
+		"rule": "f.rule COLLATE NATCMP", "sev": "sev", "epss": "epss", "first_seen": "f.first_seen", "signals": "kev*2+(f.fixed<>'')",
+		"pkg": "(f.pkg||f.location) COLLATE NATCMP", "installed": "installed COLLATE NATCMP", "target": "t.name COLLATE NATCMP", "resolved_at": "resolved_at",
+	}
+	if grouped {
+		cols = map[string]string{"rule": "f.rule COLLATE NATCMP", "sev": "sev", "epss": "epss", "first_seen": "MAX(f.first_seen)",
+			"signals": "MAX(r.kev)*2+MAX(f.fixed<>'')", "pkg": "MIN(f.pkg) COLLATE NATCMP", "targets": "targets"}
+	}
+	order, err := orderBy(q, cols, "kev DESC,sev DESC,fixable DESC,epss DESC")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"page_size": pageSize}
+	// Excluded targets keep their findings on their own page.
+	from := fromOpen
+	if q.Get("target") != "" {
+		from = strings.Replace(from, " AND t.enabled=1", "", 1)
+	}
+	if grouped {
+		out["total"], err = row(a.db, "SELECT COUNT(DISTINCT f.rule) n"+from+w, args...)
+		if err != nil {
+			return nil, err
+		}
+		out["items"], err = rows(a.db, `SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,MAX(r.cvss) cvss,COUNT(DISTINCT f.target_id) targets,
+			COUNT(*) findings,MAX(f.fixed<>'') fixable,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
+		return out, err
+	}
+	if out["total"], err = row(a.db, "SELECT COUNT(*) n"+from+w, args...); err != nil {
+		return nil, err
+	}
+	out["items"], err = rows(a.db, `SELECT f.id,f.rule,f.class,f.sev,f.pkg,f.eco,f.installed,f.fixed,f.status,f.location,f.message,f.first_seen,f.resolved_at,r.title,r.kev,r.epss,r.cvss,f.fixed<>'' fixable,t.id target_id,t.name target,1 targets,`+isNew+` is_new`+
+		from+w+" ORDER BY "+order+",f.id"+limit, args...)
+	return out, err
+}
+
+var csvFormula = regexp.MustCompile(`([;\t\r\n]\s*"?)([=+@-])`)
+
+func csvSafe(s string) string {
+	// A spreadsheet can run a cell that starts with one of these characters.
+	// Some spreadsheets also start a new cell at a semicolon.
+	s = csvFormula.ReplaceAllString(s, "$1'$2")
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}
+
+func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
+	where, args, err := filter(r.URL.Query())
+	if err != nil {
+		return nil, err
+	}
+	rs, err := a.db.Query(`SELECT t.kind,t.name,t.running>0,f.class,f.rule,CASE f.sev WHEN 4 THEN 'CRITICAL' WHEN 3 THEN 'HIGH' WHEN 2 THEN 'MEDIUM' WHEN 1 THEN 'LOW' ELSE 'UNKNOWN' END,
+		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch')`+fromOpen+where+" ORDER BY f.sev DESC,t.name", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="findings.csv"`)
+	c := csv.NewWriter(w)
+	head := []string{"target_type", "target", "running", "class", "id", "severity", "package", "installed", "fixed", "location", "title", "cvss", "epss", "kev", "first_seen"}
+	c.Write(head)
+	rec, ptr := make([]string, len(head)), make([]any, len(head))
+	for i := range rec {
+		ptr[i] = &rec[i]
+	}
+	for rs.Next() {
+		if err := rs.Scan(ptr...); err != nil {
+			return nil, err
+		}
+		for i := range rec {
+			rec[i] = csvSafe(rec[i])
+		}
+		c.Write(rec)
+	}
+	c.Flush()
+	if err := errors.Join(rs.Err(), c.Error()); err != nil {
+		log.Printf("csv: %v", err)
+	}
+	return nil, nil
+}
+
+func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	v, err := row(a.db, "SELECT r.*,k.added kev_added,k.ransomware kev_ransomware,k.action kev_action FROM rules r LEFT JOIN kev k ON k.cve=r.id WHERE r.id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	v["refs"] = json.RawMessage(v["refs"].(string))
+	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.kind,t.running,t.in_use,t.exposed,l.idx layer_idx,l.command layer_command
+		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
+		GROUP BY f.id ORDER BY t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
+	return v, err
+}
+
+func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
+	q := r.URL.Query()
+	w, args := " WHERE t.present=1", []any{}
+	if s := q.Get("target"); s != "" {
+		w += " AND p.target_id=?"
+		args = append(args, s)
+	}
+	if s := q.Get("eco"); s != "" {
+		w += " AND p.eco=?"
+		args = append(args, s)
+	}
+	if s := strings.TrimSpace(q.Get("q")); s != "" {
+		w += ` AND (p.name LIKE ? ESCAPE '\' OR p.src LIKE ? ESCAPE '\')`
+		args = append(args, likeArg(s), likeArg(s))
+	}
+	page, _ := strconv.Atoi(q.Get("page"))
+	order, err := orderBy(q, map[string]string{
+		"name": "p.name COLLATE NATCMP", "version": "p.version COLLATE NATCMP", "eco": "p.eco", "layer": "layer_idx",
+		"target": "t.name COLLATE NATCMP", "location": "p.location COLLATE NATCMP", "licenses": "p.licenses COLLATE NATCMP",
+	}, "p.name,p.version,t.name")
+	if err != nil {
+		return nil, err
+	}
+	from := " FROM packages p JOIN targets t ON t.id=p.target_id" + w
+	total, err := row(a.db, "SELECT COUNT(*) n"+from, args...)
+	if err != nil {
+		return nil, err
+	}
+	items, err := rows(a.db, "SELECT p.name,p.version,p.eco,p.location,p.licenses,t.id target_id,t.name target,t.running,(SELECT idx FROM layers l WHERE l.target_id=t.id AND l.diff_id=p.layer LIMIT 1) layer_idx"+
+		from+fmt.Sprintf(" ORDER BY "+order+",p.rowid LIMIT %d OFFSET %d", pageSize, max(0, page)*pageSize), args...)
+	return map[string]any{"total": total, "items": items, "page_size": pageSize}, err
+}
+
+// ---- Scans ----
+
+func (a *App) getScans(http.ResponseWriter, *http.Request) (any, error) {
+	return rows(a.db, `SELECT s.*,t.name,t.kind FROM scans s JOIN targets t ON t.id=s.target_id
+		ORDER BY CASE s.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,CASE WHEN s.status='queued' THEN s.id END,s.finished_at DESC,s.id DESC LIMIT 300`)
+}
+
+func (a *App) postScan(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Target int64 `json:"target"`
+		All    bool  `json:"all"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	if err := a.discover(r.Context()); err != nil {
+		log.Printf("inventory: %v", err)
+	}
+	if in.All {
+		n, err := a.queueAll("manual (all)", a.user(r))
+		return map[string]any{"queued": n}, err
+	}
+	return okay, a.queueOne(in.Target, "manual", a.user(r))
+}
+
+func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=? WHERE id=? AND status='queued'", now(), id); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	if a.currentID == id && a.cancelCurrent != nil {
+		a.cancelCurrent()
+	}
+	a.mu.Unlock()
+	return okay, nil
+}
+
+func (a *App) clearQueue(http.ResponseWriter, *http.Request) (any, error) {
+	_, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=? WHERE status='queued'", now())
+	return okay, err
+}
+
+// ---- Exceptions ----
+
+func (a *App) getIgnores(http.ResponseWriter, *http.Request) (any, error) {
+	return rows(a.db, `SELECT i.*,t.name target,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
+		FROM ignores i LEFT JOIN targets t ON t.id=i.target_id LEFT JOIN rules r ON r.id=i.rule ORDER BY i.id DESC`)
+}
+
+func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Rule   string `json:"rule"`
+		Pkg    string `json:"pkg"`
+		Target int64  `json:"target"`
+		Reason string `json:"reason"`
+		Days   int64  `json:"days"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if in.Rule == "" || in.Reason == "" || len(in.Reason) > 2000 || in.Days < 0 || in.Days > 3650 {
+		return nil, bad("An exception needs a finding and a reason.")
+	}
+	var tid any
+	if in.Target > 0 {
+		tid = in.Target
+	}
+	exp := int64(0)
+	if in.Days > 0 {
+		exp = now() + in.Days*86400
+	}
+	if _, err := a.db.Exec("INSERT INTO ignores(rule,pkg,target_id,reason,created_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?)", in.Rule, in.Pkg, tid, in.Reason, a.user(r), now(), exp); err != nil {
+		return nil, err
+	}
+	if err := applyIgnores(a.db); err != nil {
+		return nil, err
+	}
+	return okay, a.snapshot()
+}
+
+func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := a.db.Exec("DELETE FROM ignores WHERE id=?", id); err != nil {
+		return nil, err
+	}
+	if err := applyIgnores(a.db); err != nil {
+		return nil, err
+	}
+	return okay, a.snapshot()
+}
+
+// ---- Settings ----
+
+var settingRules = map[string]*regexp.Regexp{
+	"rescan_hours":   regexp.MustCompile(`^(0|6|12|24|72|168)$`),
+	"rescan_time":    regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`),
+	"scan_scope":     regexp.MustCompile(`^(all|in_use)$`),
+	"auto_scan":      regexp.MustCompile(`^[01]$`),
+	"scan_secrets":   regexp.MustCompile(`^[01]$`),
+	"scan_runtimes":  regexp.MustCompile(`^[01]$`),
+	"scan_upgrades":  regexp.MustCompile(`^[01]$`),
+	"check_updates":  regexp.MustCompile(`^[01]$`),
+	"scan_misconfig": regexp.MustCompile(`^[01]$`),
+}
+
+func (a *App) getSettings(http.ResponseWriter, *http.Request) (any, error) {
+	out := map[string]string{}
+	for k := range settingRules {
+		out[k] = a.setting(k)
+	}
+	out["timezone"] = time.Now().Format("MST (-07:00)")
+	return out, nil
+}
+
+func (a *App) putSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in map[string]string
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	for k, v := range in {
+		if re := settingRules[k]; re == nil || !re.MatchString(v) {
+			return nil, bad("invalid value for %s", k)
+		}
+	}
+	for k, v := range in {
+		if err := a.setSetting(k, v); err != nil {
+			return nil, err
+		}
+	}
+	if in["check_updates"] == "0" {
+		// Without the check, the earlier result becomes wrong.
+		if _, err := a.db.Exec("UPDATE targets SET update_state='',update_checked=0,upgrade_checked=0; DELETE FROM upgrades"); err != nil {
+			return nil, err
+		}
+	}
+	return a.getSettings(w, r)
+}
+
+// ---- Registries ----
+
+var registryHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+
+func (a *App) getRegistries(http.ResponseWriter, *http.Request) (any, error) {
+	cs, err := a.credentials()
+	if err != nil {
+		return nil, err
+	}
+	out := []credential{}
+	for _, c := range cs {
+		c.Password = "" // The API never sends a password.
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (a *App) addRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Host     string `json:"host"`
+		User     string `json:"user"`
+		Password string `json:"password"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	c := credential{Host: hostFromKey(strings.ToLower(strings.TrimSpace(in.Host))), User: strings.TrimSpace(in.User), Password: strings.TrimSpace(in.Password)}
+	if !registryHost.MatchString(c.Host) || !strings.Contains(c.Host, ".") {
+		return nil, bad("This is not a valid registry. Example: ghcr.io")
+	}
+	if c.User == "" || c.Password == "" || strings.Contains(c.User, ":") {
+		return nil, bad("Enter a user name and a password or token.")
+	}
+	if err := checkLogin(r.Context(), c); err != nil {
+		return nil, bad("The login failed: %v", err)
+	}
+	if err := a.saveCredential(c); err != nil {
+		return nil, err
+	}
+	// Images that had no access before get a new check.
+	_, err := a.db.Exec("UPDATE targets SET update_checked=0,upgrade_checked=0 WHERE update_state='no_access'")
+	return okay, err
+}
+
+func (a *App) deleteRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return okay, a.saveCredential(credential{Host: r.PathValue("host")})
+}
+
+func (a *App) getTags(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if !imageRef.MatchString(ref) {
+		return nil, bad("This is not a valid image reference.")
+	}
+	tags, err := a.remoteTags(r.Context(), parseName(ref))
+	if err != nil {
+		return nil, bad("%v", err)
+	}
+	return map[string]any{"tags": tags[:min(len(tags), 200)]}, nil
+}

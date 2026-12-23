@@ -1,0 +1,148 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Threat data makes a priority possible: KEV lists CVEs with known attacks,
+// EPSS gives the probability of an attack in the next 30 days.
+const (
+	kevURL  = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+	epssURL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+)
+
+func (a *App) feedLoop(ctx context.Context) {
+	feeds := []struct {
+		name   string
+		update func(context.Context) error
+	}{{"threats", a.updateFeeds}, {"lifecycles", a.updateLifecycles}}
+	for {
+		var problems []string
+		for _, f := range feeds {
+			last, _ := strconv.ParseInt(a.setting("feed_"+f.name), 10, 64)
+			if now()-last <= 20*3600 {
+				continue
+			}
+			if err := f.update(ctx); err != nil {
+				log.Printf("feed %s: %v", f.name, err)
+				problems = append(problems, f.name+": "+err.Error())
+				continue
+			}
+			log.Printf("feed %s updated", f.name)
+			a.setSetting("feed_"+f.name, strconv.FormatInt(now(), 10))
+		}
+		a.setSetting("feeds_error", strings.Join(problems, "; "))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
+		}
+	}
+}
+
+func fetch(ctx context.Context, url string, f func(io.Reader) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return err
+	}
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 {
+		return fmt.Errorf("%s: %s", url, r.Status)
+	}
+	return f(io.LimitReader(r.Body, 100<<20))
+}
+
+type epssRow struct {
+	cve   string
+	score float64
+}
+
+func parseEPSS(r io.Reader) ([]epssRow, error) {
+	z, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	c := csv.NewReader(z)
+	c.Comment, c.FieldsPerRecord = '#', -1
+	var out []epssRow
+	for {
+		rec, err := c.Read()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(rec) < 2 || rec[0] == "cve" {
+			continue
+		}
+		s, err := strconv.ParseFloat(rec[1], 64)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, epssRow{rec[0], s})
+	}
+}
+
+func (a *App) updateFeeds(ctx context.Context) error {
+	var kev struct {
+		Vulnerabilities []struct{ CveID, DateAdded, RequiredAction, KnownRansomwareCampaignUse string }
+	}
+	if err := fetch(ctx, kevURL, func(r io.Reader) error { return json.NewDecoder(r).Decode(&kev) }); err != nil {
+		return err
+	}
+	var epss []epssRow
+	if err := fetch(ctx, epssURL, func(r io.Reader) (err error) { epss, err = parseEPSS(r); return }); err != nil {
+		return err
+	}
+	if len(kev.Vulnerabilities) == 0 || len(epss) == 0 {
+		return errors.New("a feed is empty")
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM kev; DELETE FROM epss"); err != nil {
+		return err
+	}
+	ks, err := tx.Prepare("INSERT OR REPLACE INTO kev VALUES(?,?,?,?)")
+	if err != nil {
+		return err
+	}
+	for _, v := range kev.Vulnerabilities {
+		if _, err := ks.Exec(v.CveID, v.DateAdded, v.KnownRansomwareCampaignUse == "Known", v.RequiredAction); err != nil {
+			return err
+		}
+	}
+	es, err := tx.Prepare("INSERT OR REPLACE INTO epss VALUES(?,?)")
+	if err != nil {
+		return err
+	}
+	for _, e := range epss {
+		if _, err := es.Exec(e.cve, e.score); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("UPDATE rules SET kev=EXISTS(SELECT 1 FROM kev WHERE cve=rules.id),epss=COALESCE((SELECT score FROM epss WHERE cve=rules.id),0) WHERE class='vuln'"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

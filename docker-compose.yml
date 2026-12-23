@@ -1,0 +1,68 @@
+name: bilgewatch
+
+services:
+  # Reicht nur lesende Abfragen an Docker weiter und entfernt Umgebungsvariablen.
+  # Nur dieser Container sieht den echten Docker-Socket, und er hat kein Netzwerk.
+  docker-proxy:
+    image: bilgewatch:latest
+    build: .
+    command: socket-proxy
+    environment:
+      PROXY_LISTEN: /run/docker-ro/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - docker-ro:/run/docker-ro
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  bilgewatch:
+    image: bilgewatch:latest
+    build: .
+    depends_on:
+      docker-proxy:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-8088}:8080"
+    environment:
+      DOCKER_HOST: unix:///run/docker-ro/docker.sock
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      USER_HEADER: ${USER_HEADER:-X-Forwarded-User}
+      HOST_LABEL: ${HOST_LABEL:-docker-host}
+      THREAT_FEEDS: ${THREAT_FEEDS:-on}
+      PROXY_SECRET: ${PROXY_SECRET:-}
+      TZ: ${TZ:-Europe/Berlin}
+      # Nur nötig, wenn vorhandene Docker-Logins übernommen werden sollen.
+      # Sonst Zugänge in der Oberfläche unter Settings eintragen.
+      # DOCKER_CONFIG: /config/docker
+    volumes:
+      - data:/data
+      - docker-ro:/run/docker-ro
+
+      # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
+      # Zum Abschalten die drei Zeilen entfernen.
+      - /etc/os-release:/host/etc/os-release:ro
+      - /etc/debian_version:/host/etc/debian_version:ro
+      - /var/lib/dpkg:/host/var/lib/dpkg:ro
+
+      # Verzeichnisse: Jeder Ordner unter /scan wird ein eigenes Scan-Ziel.
+      # Die Dateien müssen für alle lesbar sein oder root gehören.
+      # - /srv/compose:/scan/compose:ro
+      # - /home/user/projekt:/scan/projekt:ro
+
+      # Vorhandene Docker-Logins, zusammen mit DOCKER_CONFIG oben:
+      # - /root/.docker/config.json:/config/docker/config.json:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    # Obergrenzen, falls ein präpariertes Image den Scanner überlastet.
+    mem_limit: ${MEM_LIMIT:-6g}
+    pids_limit: 512
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  data:
+  docker-ro:

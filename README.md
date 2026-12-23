@@ -1,0 +1,130 @@
+# Bilgewatch
+
+Weboberfläche, die zeigt, welche Schwachstellen in den Images, Containern, Verzeichnissen und Paketen eines Docker-Hosts stecken. Bilgewatch wiederholt die Scans nach Zeitplan, hält fest, was neu und was behoben ist, und leitet daraus konkrete Schritte ab.
+
+Gescannt wird mit [Trivy](https://trivy.dev). [Syft](https://github.com/anchore/syft) und [Grype](https://github.com/anchore/grype) ergänzen Programme, die ohne Paket im Image liegen und die Trivy deshalb nicht findet, etwa PHP, Node.js und Redis in den offiziellen Images.
+
+## Start
+
+```sh
+cp .env.example .env      # optional
+docker compose up -d --build
+```
+
+Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start wird alles einmal gescannt, was Docker kennt. Images mit Containern kommen zuerst dran. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 8 GB auf der Platte frei sein.
+
+## Seiten
+
+| Seite | Inhalt |
+|---|---|
+| Dashboard | Dringende CVEs, offene Findings, Trend, Zeit bis zur Behebung |
+| Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs |
+| Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende und Aufräumliste, teils mit fertigem Docker-Befehl |
+| Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
+| Findings | Suche und Filter über alle Ziele, CSV-Export |
+| Packages | In welchen Images steckt Paket X in welcher Version? |
+| Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
+| Exceptions | Akzeptierte Risiken mit Begründung und Ablaufdatum |
+
+Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM (CycloneDX) zum Herunterladen. Die SBOM stammt von Trivy und enthält die von Syft gefundenen Programme nicht.
+
+Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also auch Images ohne Container. Tabellen lassen sich per Klick auf die Überschrift sortieren.
+
+### Priorität
+
+"Act now" enthält CVEs, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) bereits ausgenutzt werden, sowie CVEs mit Severity High oder Critical und einer Angriffswahrscheinlichkeit ab 10 % laut [EPSS](https://www.first.org/epss/). Ziele mit offenem Port stehen oben. Das Support-Ende kommt von [endoflife.date](https://endoflife.date). Alle drei Quellen werden täglich geladen, abschaltbar mit `THREAT_FEEDS=off`.
+
+### Neuere Versionen
+
+Für Images mit Versions-Tag sucht Bilgewatch in der Registry nach höheren Versionen mit gleicher Tag-Form, für `node:20-slim` also etwa `node:24-slim`. Bei offiziellen Images zählen nur Versionen, die noch Support bekommen. Wird ein Image benutzt und hat keinen Support mehr, scannt Bilgewatch die Kandidaten einmal pro Woche selbst und zeigt, wie viele Schwachstellen beim Wechsel übrig bleiben. Bei allen anderen Images startet man den Scan unter Actions von Hand. Die Kandidaten werden dafür aus der Registry geladen, aber nicht in Docker gespeichert.
+
+### Container-Prüfungen
+
+Bilgewatch prüft die Einstellungen aller Container: privilegierter Modus, eingebundener Docker-Socket, sensible Host-Verzeichnisse, geteilte Namespaces, gefährliche Capabilities, im Netz erreichbare Ports und abgeschaltetes Seccomp oder AppArmor.
+
+Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. Wer das akzeptiert, legt dafür eine Ausnahme an.
+
+### Zählweise
+
+- Eine CVE in einem Quellpaket eines Ziels ist ein Finding. `trivy` auf der Kommandozeile zählt jedes Binärpaket einzeln und meldet deshalb mehr.
+- Kernel-CVEs erscheinen nur für den laufenden Kernel des Hosts. In Images stammen sie aus Header-Paketen und werden weggelassen. Die Übersicht des Ziels nennt die Anzahl.
+- Tragen mehrere Tags dasselbe Image, ist jeder Tag ein eigenes Ziel.
+- "New" sind Findings, die nach dem ersten Scan eines Ziels dazugekommen sind.
+
+## Weitere Ziele
+
+**Registry-Images** im Inventory unter "Add registry image" eintragen.
+
+**Verzeichnisse** in `docker-compose.yml` unterhalb von `/scan` mounten. Jeder Ordner wird ein eigenes Ziel:
+
+```yaml
+- /srv/compose:/scan/compose:ro
+```
+
+Der Scanner läuft ohne Sonderrechte. Dateien, die weder root gehören noch für alle lesbar sind, kann er nicht prüfen.
+
+**Der Host** ist für Debian und Ubuntu vorbereitet.
+
+## Private Registries
+
+Zugänge unter Settings bei "Private registries" eintragen. Bilgewatch testet den Login vor dem Speichern und benutzt ihn für Scans, Tag-Vorschläge und die Suche nach neueren Images.
+
+Für ghcr.io braucht es den GitHub-Benutzernamen und ein Personal Access Token (classic) mit dem Scope `read:packages`. Verlangt die Organisation SSO, muss das Token dafür freigeschaltet sein.
+
+Die Zugangsdaten liegen unverschlüsselt im Volume, nur für root lesbar. Deshalb immer Tokens verwenden, die nur lesen dürfen. Die Oberfläche gibt gespeicherte Passwörter nicht wieder aus.
+
+Vorhandene Docker-Logins lassen sich übernehmen, indem man die beiden Stellen zu `DOCKER_CONFIG` in `docker-compose.yml` aktiviert. Die `config.json` muss die Zugangsdaten selbst enthalten, ein Credential Helper funktioniert im Container nicht.
+
+## nginx mit SSO
+
+Bilgewatch hat keinen eigenen Login. Wer die Oberfläche erreicht, darf alles. Den Hostnamen in `.env` eintragen:
+
+```sh
+ALLOWED_HOSTS=bilgewatch.example.org
+```
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8088;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-User $sso_user;   # Variable des SSO-Setups
+}
+```
+
+Der Benutzername erscheint bei manuellen Scans und Ausnahmen. nginx muss den Header immer selbst setzen, sonst kann ihn der Browser mitschicken. Der Betrieb unter einem Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`.
+
+Der Port ist nur auf 127.0.0.1 gebunden. Andere Benutzer und Dienste auf dem Host erreichen ihn trotzdem am SSO vorbei. Dagegen hilft ein gemeinsames Geheimnis: `PROXY_SECRET` in `.env` setzen und in nginx mitschicken.
+
+```nginx
+proxy_set_header X-Proxy-Secret "<Wert aus .env>";
+```
+
+Beide Dateien dürfen dann nur für root lesbar sein. Der direkte Aufruf über Port 8088 funktioniert danach nicht mehr.
+
+## Sicherheit
+
+- Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
+- Aus Container-Daten entfernt der Proxy Umgebungsvariablen, Labels und Befehle, bevor der Scanner sie sieht. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Bilgewatch kann Docker nicht verändern und zeigt Befehle deshalb nur zum Kopieren an.
+- Beide Container laufen mit schreibgeschütztem Dateisystem und ohne Capabilities. Der Scanner hat ein Speicherlimit (`MEM_LIMIT`) und bricht ab, wenn weniger als 1 GB Plattenplatz frei ist.
+- Scanner verarbeiten fremde Dateien. Sollte ein präpariertes Image eine Lücke in Trivy, Syft oder Grype ausnutzen, käme es an die gespeicherten Registry-Zugänge und an den Inhalt aller lokalen Images.
+- Unbekannte Hostnamen und seitenübergreifende Schreibzugriffe werden abgelehnt.
+
+Ausgehende Verbindungen:
+
+| Ziel | Zweck |
+|---|---|
+| mirror.gcr.io, ghcr.io | Trivy-Datenbanken |
+| grype.anchore.io | Grype-Datenbank |
+| cisa.gov, epss.empiricalsecurity.com, endoflife.date | Bedrohungsdaten und Support-Zeiträume |
+| Registries der vorhandenen Images | Suche nach neueren Images und Versionen, Scan von Registry-Images und Kandidaten |
+| Maven Central | möglich beim Scan von Java-Archiven und `pom.xml` |
+
+Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt sie an Merkmalen des Images, eine Garantie ist das nicht. Unter Settings lässt sich die Suche nach neueren Images abschalten.
+
+## Betrieb
+
+- **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Während eines Scans kommt etwa die Größe des Images dazu.
+- **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
+- **Scanner aktualisieren:** `TRIVY_VERSION`, `SYFT_VERSION` und `GRYPE_VERSION` im `Dockerfile` anheben, dann `docker compose build --pull && docker compose up -d`. Die Schwachstellendaten holen sich die Scanner selbst.
+- **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.
+- **Tests** laufen bei jedem Image-Build mit.

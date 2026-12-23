@@ -1,0 +1,160 @@
+// bilgewatch: find vulnerabilities in Docker images, containers, directories and the host, and show the results.
+package main
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	_ "time/tzdata"
+)
+
+//go:embed web
+var webFS embed.FS
+
+type Config struct {
+	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret string
+	AllowedHosts                                                                                     []string
+	Feeds                                                                                            bool
+}
+
+func env(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}
+
+func loadConfig() Config {
+	c := Config{
+		Listen:       env("LISTEN", ":8080"),
+		DataDir:      env("DATA_DIR", "/data"),
+		ScanDir:      env("SCAN_DIR", "/scan"),
+		HostRoot:     env("HOST_ROOT", "/host"),
+		HostLabel:    env("HOST_LABEL", "docker-host"),
+		DockerHost:   env("DOCKER_HOST", "unix:///var/run/docker.sock"),
+		UserHeader:   env("USER_HEADER", "X-Forwarded-User"),
+		DockerConfig: os.Getenv("DOCKER_CONFIG"),
+		ProxySecret:  env("PROXY_SECRET", ""),
+		Feeds:        env("THREAT_FEEDS", "on") != "off",
+	}
+	for _, h := range strings.Split(env("ALLOWED_HOSTS", ""), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			c.AllowedHosts = append(c.AllowedHosts, h)
+		}
+	}
+	return c
+}
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	cmd := "serve"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(ctx, loadConfig())
+	case "socket-proxy":
+		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"))
+	case "healthcheck":
+		err = healthcheck(loadConfig())
+	default:
+		err = fmt.Errorf("unknown command %q", cmd)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func healthcheck(c Config) error {
+	if sock := os.Getenv("PROXY_LISTEN"); sock != "" {
+		return NewDocker("unix://" + sock).Ping(context.Background())
+	}
+	_, port, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return err
+	}
+	cl := http.Client{Timeout: 4 * time.Second}
+	r, err := cl.Get("http://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 {
+		return errors.New(r.Status)
+	}
+	return nil
+}
+
+func serve(ctx context.Context, cfg Config) error {
+	tmp := filepath.Join(cfg.DataDir, "tmp")
+	// Large image exports go here. Files from an earlier crash are not useful.
+	if err := os.RemoveAll(tmp); err != nil {
+		return err
+	}
+	for _, d := range []string{tmp, filepath.Join(cfg.DataDir, "reports"), filepath.Join(cfg.DataDir, "cache"), filepath.Join(cfg.DataDir, "sbom")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	db, err := openDB(filepath.Join(cfg.DataDir, "bilgewatch.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	app := &App{cfg: cfg, db: db, docker: NewDocker(cfg.DockerHost), wake: make(chan struct{}, 1)}
+	if err := app.recoverScans(); err != nil {
+		return err
+	}
+	if err := app.writeDockerConfig(); err != nil {
+		return err
+	}
+	// A cached SBOM is only good for the Syft version that made it.
+	if v := os.Getenv("SYFT_RELEASE"); v != "" && app.setting("syft_release") != v {
+		if app.setting("syft_release") != "" {
+			old, _ := filepath.Glob(filepath.Join(cfg.DataDir, "sbom", "*.json"))
+			for _, f := range old {
+				os.Remove(f)
+			}
+		}
+		if err := app.setSetting("syft_release", v); err != nil {
+			return err
+		}
+	}
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); app.worker(ctx) }()
+	go app.scheduler(ctx)
+	if cfg.Feeds {
+		go app.feedLoop(ctx)
+	}
+
+	static, _ := fs.Sub(webFS, "web")
+	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(static), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+	}()
+	log.Printf("bilgewatch listens on %s", cfg.Listen)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	<-workerDone
+	return nil
+}
