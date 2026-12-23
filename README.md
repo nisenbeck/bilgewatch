@@ -136,4 +136,9 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 - **Scanner aktualisieren:** Dependabot öffnet jeden Montag Pull Requests für neue Versionen von Trivy, Syft, Grype, Go, Alpine, den Go-Modulen und den GitHub-Actions. Nach dem Merge entsteht ein neues Image, das der Server mit `docker compose pull && docker compose up -d` holt. Von Hand geht es über die `FROM`-Zeilen im `Dockerfile`. Die Schwachstellendaten holen sich die Scanner selbst.
 - **Image über GitHub bauen:** Der Workflow `.github/workflows/image.yml` baut bei jedem Push auf `main`, bei Tags wie `v1.0.0` und jeden Montag. Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Settings eintragen.
 - **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.
-- **Tests** laufen bei jedem Image-Build mit.
+- **Tests** laufen bei jedem Push und jedem Pull Request auf GitHub. Nur wenn alle bestehen, entsteht ein neues Image. Lokal genügt Docker:
+
+  ```sh
+  docker build --target build .   # Unit-Tests
+  ui/run.sh                       # Oberfläche im Browser, mit festen Testdaten
+  ```

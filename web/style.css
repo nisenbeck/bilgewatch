@@ -57,7 +57,7 @@ button.sort{all:unset;cursor:pointer;color:inherit;font:inherit;white-space:nowr
 .compare{display:flex;gap:16px;margin-bottom:16px;flex-wrap:wrap}.compare .f{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;flex:1 1 280px}
 button.linkbtn{all:unset;color:var(--accent);cursor:pointer}button.linkbtn:hover{text-decoration:underline}button.linkbtn:focus-visible{outline:2px solid var(--accent)}
 p a,#status a,.sub a{text-decoration:underline}.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}td:first-child{min-width:150px}td:has(input[type=checkbox]){min-width:0;width:40px}
-.vh{top:0}th{position:relative}.m a{text-decoration:underline}
+.vh{top:0}th{position:relative}.m a,.basemark a{text-decoration:underline}
 @media(prefers-color-scheme:dark){td a,dd a{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 45%,transparent)}}
 
 .mapbox{overflow-x:auto;padding:2px}.mapcols{display:grid;grid-template-columns:repeat(6,var(--w,150px));gap:36px;color:var(--ink2);font-size:12px;margin-bottom:10px}

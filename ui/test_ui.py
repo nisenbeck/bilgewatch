@@ -1,0 +1,279 @@
+"""Tests of the interface with a browser. The data comes from uiData in ui_test.go."""
+import os
+import re
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from axe_playwright_python.sync_playwright import Axe
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).parent
+PAGES = {
+    "dashboard": "#/",
+    "map": "#/map",
+    "map-urgent": "#/map?urgent=1",
+    "map-image": "#/map?sel=t:2",
+    "map-cve": "#/map?cve=CVE-2026-0002",
+    "map-package": "#/map?pkg=openssl&eco=debian",
+    "updates": "#/actions",
+    "stale": "#/actions?tab=stale",
+    "upgrades": "#/actions?tab=upgrades",
+    "packages-to-update": "#/actions?tab=packages",
+    "bases": "#/actions?tab=bases",
+    "end-of-life": "#/actions?tab=eol",
+    "cleanup": "#/actions?tab=cleanup",
+    "inventory": "#/inventory",
+    "projects": "#/inventory?tab=projects",
+    "project": "#/project/shop",
+    "image": "#/target/2",
+    "image-findings": "#/target/2?tab=findings",
+    "image-packages": "#/target/2?tab=packages",
+    "image-layers": "#/target/2?tab=layers",
+    "image-scans": "#/target/2?tab=scans",
+    "container": "#/target/10",
+    "host": "#/target/1",
+    "candidate": "#/target/11?tab=findings",
+    "compare": "#/compare?a=2&b=3",
+    "findings": "#/findings",
+    "findings-single": "#/findings?group=none",
+    "packages": "#/packages?q=ssl",
+    "scans": "#/scans",
+    "exceptions": "#/exceptions",
+    "settings": "#/settings",
+}
+
+
+@pytest.fixture(scope="session")
+def base():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        addr = "127.0.0.1:%d" % s.getsockname()[1]
+    server = subprocess.Popen([HERE / "server.test", "-test.run=^TestUIServer$", "-test.timeout=0"], env={**os.environ, "UI_ADDR": addr})
+    for _ in range(100):
+        try:
+            socket.create_connection(addr.split(":"), 1).close()
+            break
+        except OSError:
+            assert server.poll() is None, "the server stopped"
+            time.sleep(0.1)
+    yield f"http://{addr}/"
+    server.kill()
+
+
+@pytest.fixture(scope="session")
+def browser():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def open_page(browser, base, request):
+    """Returns a function that opens a page. An error in the browser makes the test fail."""
+    errors, contexts = [], []
+
+    def start(path="#/", scope="all", **options):
+        c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, **options})
+        contexts.append(c)
+        c.add_init_script(f"if (!localStorage.getItem('scope')) localStorage.setItem('scope', '{scope}')")
+        page = c.new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.goto(base + path)
+        page.wait_for_selector("main h1")
+        return page
+
+    start.errors = errors
+    yield start
+    if errors or getattr(request.node, "failed", False):
+        (HERE / "screenshots").mkdir(exist_ok=True)
+        for c in contexts:
+            for p in c.pages:
+                p.screenshot(path=HERE / "screenshots" / (re.sub(r"\W+", "_", request.node.name) + ".png"), full_page=True)
+    for c in contexts:
+        c.close()
+    assert not errors
+
+
+def rows(page):
+    """Returns the total number of rows from the text below a list."""
+    text = page.locator("main .pager").inner_text()
+    m = re.search(r"of ([\d,]+)", text)
+    return int(m[1].replace(",", "")) if m else 0
+
+
+def tile(page, name):
+    return page.locator(f'a.tile:has-text("{name}")')
+
+
+@pytest.mark.parametrize("look", ["desktop-light", "phone-dark"])
+@pytest.mark.parametrize("name", PAGES)
+def test_page(open_page, name, look):
+    """Each page loads without an error, fits on the screen and passes the accessibility check."""
+    phone = look == "phone-dark"
+    size = {"width": 390, "height": 844} if phone else {"width": 1360, "height": 900}
+    # The check adds a script to the page. The content security policy stops this.
+    page = open_page(PAGES[name], viewport=size, color_scheme="dark" if phone else "light", bypass_csp=True)
+    page.wait_for_timeout(150)
+    text = page.inner_text("main")
+    assert "did not load" not in text
+    assert "undefined" not in text and "NaN" not in text
+    assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0, "the page is too wide"
+    result = Axe().run(page, options={"runOnly": ["wcag2a", "wcag2aa", "best-practice"]}).response
+    assert [(v["id"], v["nodes"][0]["html"][:150]) for v in result["violations"]] == []
+
+
+def test_content_security_policy(open_page):
+    page = open_page()
+    assert page.evaluate("fetch('/').then(r => r.headers.get('content-security-policy'))").startswith("default-src 'none'; script-src 'self'")
+
+
+@pytest.mark.parametrize("name", ["Act now", "Container settings", "New in 7", "Secrets", "Resolved in 7"])
+def test_tile_agrees_with_list(open_page, name):
+    page = open_page()
+    number = int(tile(page, name).locator(".v").inner_text())
+    assert number > 0
+    tile(page, name).click()
+    page.wait_for_selector("main .pager")
+    assert rows(page) == number
+
+
+def test_scope_stays_after_reload(open_page):
+    page = open_page("#/inventory", scope="in_use")
+    expect(page.locator('main tbody a:text-is("old/app:1")')).to_have_count(0)
+    page.click('#scope button:has-text("All")')
+    expect(page.locator('main tbody a:text-is("old/app:1")')).to_have_count(1)
+    page.reload()
+    expect(page.locator('main tbody a:text-is("old/app:1")')).to_have_count(1)
+
+
+def test_search_and_details(open_page):
+    page = open_page("#/findings")
+    page.fill("main input[type=search]", "CVE-2026-0002")
+    page.keyboard.press("Enter")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    page.click("main tbody a")
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_contain_text("Where it is (4)")
+    expect(dialog).to_contain_text("redis:7-alpine")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert page.evaluate("document.activeElement.textContent") == "CVE-2026-0002", "the focus is lost"
+
+
+def test_filter_stays_after_back(open_page):
+    page = open_page("#/findings")
+    every = rows(page)
+    page.select_option("select[aria-label=Severity]", "4")
+    page.wait_for_url("**sev=4**")
+    expect(page.locator("main .pager")).not_to_contain_text(f"of {every}")
+    critical = rows(page)
+    assert 0 < critical < every
+    page.click('nav a:has-text("Scans")')
+    expect(page.locator("main h1")).to_have_text("Scans")
+    page.go_back()
+    expect(page.locator("select[aria-label=Severity]")).to_have_value("4")
+    assert rows(page) == critical
+
+
+def test_next_page(open_page):
+    page = open_page("#/findings")
+    first = page.locator("main tbody a").first.inner_text()
+    page.click('button:has-text("Next")')
+    page.wait_for_url("**page=1**")
+    expect(page.locator("main tbody a").first).not_to_have_text(first)
+
+
+def test_sort(open_page):
+    page = open_page("#/inventory")
+    order = lambda: page.locator("main th[aria-sort]").get_attribute("aria-sort") if page.locator("main th[aria-sort]").count() else None
+    seen = []
+    for _ in range(3):
+        page.click('main [data-sort="Size"]')
+        seen.append(order())
+    assert seen == ["descending", "ascending", None]
+    page.click('main [data-sort="Size"]')
+    expect(page.locator("main tbody tr").first).to_contain_text("ghcr.io/example/api:2")
+
+
+def test_exception(open_page):
+    page = open_page("#/findings?class=container&group=none")
+    assert rows(page) == 1
+    page.click('main tbody a:has-text("CTR-002")')
+    page.click('dialog summary:has-text("exception")')
+    page.click('dialog button:has-text("Add exception")')
+    assert page.locator("dialog[open]").count() == 1, "an exception needs a reason"
+    page.fill("dialog textarea", "Test of the interface")
+    page.click('dialog button:has-text("Add exception")')
+    expect(page.locator("main")).to_contain_text("No finding agrees with the filter")
+    page.click('nav a:has-text("Exceptions")')
+    page.click('main tr:has-text("Test of the interface") button')
+    expect(page.locator('main tr:has-text("Test of the interface")')).to_have_count(0)
+    page.click('nav a:has-text("Findings")')
+    expect(page.locator("main h1")).to_have_text("Findings")
+    page.goto(page.url.split("#")[0] + "#/findings?class=container&group=none")
+    expect(page.locator('main tbody a:has-text("CTR-002")')).to_have_count(1)
+
+
+def test_map_from_host_to_cve(open_page):
+    page = open_page("#/map")
+    page.click('.node:has-text("node:20")')
+    package = page.locator('.node[aria-label^="Package"]:has-text("openssl")')
+    package.click()
+    expect(page.locator('.node[aria-label^="CVE"]').first).to_be_visible()
+    page.locator('.node[aria-label^="CVE"]').first.click()
+    expect(page.locator("dialog[open]")).to_contain_text("CVE-2026-")
+
+
+@pytest.mark.parametrize("path", ["#/inventory", "#/findings", "#/packages?q=openssl", "#/actions?tab=upgrades", "#/inventory?tab=projects"])
+def test_map_links(open_page, path):
+    page = open_page(path)
+    page.locator(".mapbtn").first.click()
+    expect(page.locator("main h1")).to_contain_text("Map")
+    expect(page.locator(".node").first).to_be_visible()
+
+
+def test_candidate_has_no_map_links(open_page):
+    page = open_page("#/target/11?tab=findings")
+    assert rows(page) == 1
+    assert page.locator(".mapbtn").count() == 0
+
+
+def test_copy_commands(open_page):
+    page = open_page("#/actions?tab=stale", permissions=["clipboard-read", "clipboard-write"])
+    page.click('main button:has-text("Copy")')
+    expect(page.locator("#toast.on")).to_contain_text("in the clipboard")
+    copied = page.evaluate("navigator.clipboard.readText()")
+    assert "/srv/shop" in copied and "docker compose up -d web" in copied
+
+
+def test_selection_stays_after_sort(open_page):
+    page = open_page("#/actions?tab=cleanup")
+    page.locator("main tbody input").first.check()
+    page.click('main [data-sort="Size"]')
+    expect(page.locator("main tbody input:checked")).to_have_count(1)
+
+
+def test_settings(open_page):
+    page = open_page("#/settings")
+    field = page.locator('label:has-text("Automatic scans include") select')
+    expect(field).to_have_value("in_use")
+    field.select_option("all")
+    page.locator('form:has-text("Automatic scans include") button.p').click()
+    expect(page.locator("#toast.on")).to_be_visible()
+    page.reload()
+    expect(field).to_have_value("all")
+
+
+def test_invalid_image_name(open_page):
+    page = open_page("#/inventory")
+    page.fill("input[list=tags]", "Not Valid!")
+    page.keyboard.press("Enter")
+    expect(page.locator("#toast.on")).to_contain_text("not a valid image reference")
+    # The browser writes each answer with status 400 to the console.
+    assert len(open_page.errors) == 1 and "400" in open_page.errors.pop()

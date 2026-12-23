@@ -1,3 +1,6 @@
 .env
 docker-compose.override.yml
 backup/
+ui/server.test
+ui/screenshots/
+__pycache__/

@@ -11,6 +11,11 @@ updates:
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
     groups:
       go: { patterns: ["*"] }
+  - package-ecosystem: pip # The tools for the interface tests
+    directory: /ui
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    groups:
+      ui-tests: { patterns: ["*"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
