@@ -150,6 +150,7 @@ type dockerImage struct {
 	Created  int64
 	RepoTags []string
 	Size     int64
+	Labels   composeLabels
 }
 
 type imageInspect struct {
@@ -163,12 +164,23 @@ type dockerContainer struct {
 	Names          []string
 	Image, ImageID string
 	State          string
-	// Of all labels, only these pass the socket proxy.
-	Labels struct {
-		Project string `json:"com.docker.compose.project"`
-		Service string `json:"com.docker.compose.service"`
-		Workdir string `json:"com.docker.compose.project.working_dir"`
+	Labels         composeLabels // Of all labels, only these pass the socket proxy.
+}
+
+type composeLabels struct {
+	Project string `json:"com.docker.compose.project"`
+	Service string `json:"com.docker.compose.service"`
+	Workdir string `json:"com.docker.compose.project.working_dir"`
+}
+
+// compose returns the labels only if Compose made the container. A container also gets the labels
+// of its image. These can come from a build on a different computer, or from an attacker who wants
+// a command to run in a directory of his choice.
+func (c dockerContainer) compose(image composeLabels) composeLabels {
+	if c.Labels.Workdir == "" || c.Labels.Workdir == image.Workdir {
+		return composeLabels{}
 	}
+	return c.Labels
 }
 
 type containerRef struct {
@@ -210,7 +222,10 @@ func (d *Docker) Inventory(ctx context.Context) (*inventory, error) {
 	if err := d.get(ctx, "/containers/json", url.Values{"all": {"1"}}, &cons); err != nil {
 		return nil, err
 	}
-	exposed := map[string]bool{}
+	exposed, imageLabels := map[string]bool{}, map[string]composeLabels{}
+	for _, im := range imgs {
+		imageLabels[im.ID] = im.Labels
+	}
 	inv, wanted := &inventory{}, make([]string, 0, len(cons))
 	var kept []dockerContainer
 	for _, c := range cons {
@@ -221,8 +236,9 @@ func (d *Docker) Inventory(ctx context.Context) (*inventory, error) {
 			return nil, err // An incomplete list would mark containers as removed.
 		}
 		exposed[c.ID] = len(x.publicPorts()) > 0 || x.HostConfig.NetworkMode == "host"
+		l := c.compose(imageLabels[c.ImageID])
 		inv.Containers = append(inv.Containers, containerTarget{Name: c.name(), Hash: x.hash(), ImageName: c.Image, Running: c.State == "running", Exposed: exposed[c.ID],
-			Project: c.Labels.Project, Service: c.Labels.Service, Workdir: c.Labels.Workdir})
+			Project: l.Project, Service: l.Service, Workdir: l.Workdir})
 		kept, wanted = append(kept, c), append(wanted, x.Config.Image)
 	}
 	for _, im := range imgs {
@@ -241,13 +257,15 @@ func (d *Docker) Inventory(ctx context.Context) (*inventory, error) {
 
 // connect finds the image that the container uses, and tells if its name now points to a newer image.
 func (t *containerTarget) connect(c dockerContainer, wanted string, imgs []imageTarget) {
+	// The names "redis:7" and "docker.io/library/redis:7" are the same image.
+	same := func(name string) bool { return !strings.Contains(wanted, "@") && parseName(name) == parseName(wanted) }
 	found := false
 	for _, im := range imgs {
 		if im.ImageID == c.ImageID {
-			if !found || im.Name == withTag(wanted) {
+			if !found || same(im.Name) {
 				t.ImageName, found = im.Name, true
 			}
-		} else if im.Name == withTag(wanted) && (t.Running || t.Project != "") {
+		} else if same(im.Name) && (t.Running || t.Project != "") {
 			t.Wanted = im.Name // An old stopped container without a project is not interesting.
 		}
 	}

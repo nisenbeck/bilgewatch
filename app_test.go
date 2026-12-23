@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -670,6 +671,8 @@ func TestConnectContainer(t *testing.T) {
 		{"old", "redis:alpine", false, "shop", "untagged:old", "redis:alpine"},
 		{"old", "redis:alpine", false, "", "untagged:old", ""},
 		{"app", "app", true, "", "app:latest", ""},
+		{"old", "docker.io/library/redis:alpine", true, "", "untagged:old", "redis:alpine"},
+		{"old", "redis:alpine@sha256:1", true, "", "untagged:old", ""},
 	} {
 		x := containerTarget{Running: c.running, Project: c.project}
 		x.connect(dockerContainer{ImageID: c.id}, c.ref, imgs)
@@ -682,7 +685,7 @@ func TestConnectContainer(t *testing.T) {
 func TestUpgradesAndGraph(t *testing.T) {
 	a, h := testApp(t)
 	for _, q := range []string{
-		"INSERT INTO targets(id,kind,name,in_use,eol,first_seen,last_seen) VALUES(1,'image','node:20',1,1,1,1),(2,'image','x:1',0,1,1,1)",
+		"INSERT INTO targets(id,kind,name,in_use,eol,first_seen,last_seen,origin) VALUES(1,'image','node:20',1,1,1,1,'registry'),(2,'image','x:1',0,1,1,1,'registry'),(3,'image','me/app:1',1,1,1,1,'local')",
 		"INSERT INTO rules(id,class,kev) VALUES('CVE-1','vuln',1),('CVE-2','vuln',0),('DS-1','misconfig',0)",
 		"INSERT INTO findings(target_id,fp,class,rule,pkg,eco,sev,first_seen,last_seen) VALUES(1,'a','vuln','CVE-1','ssl','debian',4,1,1),(1,'b','vuln','CVE-2','zlib','debian',2,1,1),(1,'c','misconfig','DS-1','','dockerfile',1,1,1)",
 	} {
@@ -692,7 +695,8 @@ func TestUpgradesAndGraph(t *testing.T) {
 	}
 	a.saveUpgrades(1, "node:20", []string{"24", "22"}, now())
 	a.saveUpgrades(2, "x:1", []string{"2"}, now())
-	for range 2 { // The second call must not queue again.
+	a.saveUpgrades(3, "me/app:1", []string{"2"}, now()) // Built here: it must stay private.
+	for range 2 {                                       // The second call must not queue again.
 		if err := a.queueUpgrades(); err != nil {
 			t.Fatal(err)
 		}
@@ -713,8 +717,25 @@ func TestUpgradesAndGraph(t *testing.T) {
 	if s := call(h, "GET", "/api/graph?scope=in_use", "").Body.String(); !strings.Contains(s, "CVE-1") || strings.Contains(s, "CVE-2") {
 		t.Error("urgent paths:", s)
 	}
+	if s := call(h, "GET", "/api/graph?cve=CVE-2", "").Body.String(); !strings.Contains(s, "zlib") || strings.Contains(s, "CVE-1") {
+		t.Error("paths to one CVE:", s)
+	}
+	if s := call(h, "GET", "/api/graph?pkg=ssl&eco=debian", "").Body.String(); !strings.Contains(s, "CVE-1") || strings.Contains(s, "zlib") {
+		t.Error("paths to one package:", s)
+	}
 	var ps []map[string]any
 	json.Unmarshal(call(h, "GET", "/api/graph/1", "").Body.Bytes(), &ps)
+	// The page of a candidate shows its findings and packages, but the full list does not.
+	var c int
+	a.db.QueryRow("SELECT id FROM targets WHERE name='node:24'").Scan(&c)
+	a.db.Exec("INSERT INTO findings(target_id,fp,class,rule,pkg,sev,first_seen,last_seen) VALUES(?,'a','vuln','CVE-1','candpkg',4,1,1)", c)
+	a.db.Exec("INSERT INTO packages VALUES(?,'candpkg','1','debian','','','','')", c)
+	for _, p := range []string{"findings", "findings.csv", "packages"} {
+		one, every := call(h, "GET", fmt.Sprintf("/api/%s?target=%d", p, c), "").Body.String(), call(h, "GET", "/api/"+p, "").Body.String()
+		if !strings.Contains(one, "candpkg") || strings.Contains(every, "candpkg") {
+			t.Errorf("%s: %s / %s", p, one, every)
+		}
+	}
 	if len(ps) != 3 || ps[0]["pkg"] != "ssl" || ps[0]["urgent"] != 1.0 {
 		t.Errorf("%+v", ps)
 	}
@@ -818,5 +839,26 @@ func TestProblems(t *testing.T) {
 	a.setSetting("rescan_hours", "0")
 	if s := text(now() - 6*86400); strings.Contains(s, "current scan") || strings.Contains(s, "days old") {
 		t.Error("without a schedule, old scans are normal:", s)
+	}
+}
+
+func TestComposeLabels(t *testing.T) {
+	real := composeLabels{"shop", "web", "/srv/shop"}
+	for _, c := range []struct{ container, image, want composeLabels }{
+		{real, composeLabels{}, real},
+		{real, composeLabels{Project: "shop", Service: "web"}, real},
+		{composeLabels{Project: "shop", Service: "web"}, composeLabels{Project: "shop", Service: "web"}, composeLabels{}}, // docker run of a built image
+		{real, real, composeLabels{}}, // An image with a fake directory.
+	} {
+		if got := (dockerContainer{Labels: c.container}).compose(c.image); got != c.want {
+			t.Errorf("%+v: %+v", c, got)
+		}
+	}
+}
+
+func TestLifecyclesChanged(t *testing.T) {
+	old := []map[string]any{{"product": "php", "cycle": "8.4", "eol": "2028-12-31"}}
+	if lifecyclesChanged(old, []cycle{{"php", "8.4", "2028-12-31", "8.4.9"}}) || !lifecyclesChanged(old, []cycle{{"php", "8.4", "2029-12-31", ""}}) || !lifecyclesChanged(nil, []cycle{{"php", "8.4", "", ""}}) {
+		t.Error("lifecyclesChanged")
 	}
 }

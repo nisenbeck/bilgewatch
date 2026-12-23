@@ -67,3 +67,4 @@ p a,#status a,.sub a{text-decoration:underline}.vh{position:absolute;width:1px;h
 .node span{min-width:0;display:grid}.node b,.node small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.node b{font-weight:600;font-size:13px}.node small{color:var(--ink2);font-size:11px}
 .node[aria-pressed=true]{border-color:var(--accent);background:var(--wash);box-shadow:0 0 0 1px var(--accent)}.node.off svg{opacity:.4}.node.off{background:var(--page)}
 .mapinfo{margin-bottom:16px;min-height:66px;display:grid;align-content:center;gap:6px}.cand{margin-bottom:4px}
+.mapbtn{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--ink2)}.mapbtn:hover{background:var(--wash);color:var(--accent)}.mapbtn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}td.mapcell{width:44px;padding:4px 8px}

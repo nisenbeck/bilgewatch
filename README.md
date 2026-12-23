@@ -18,7 +18,7 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start wird alles
 | Seite | Inhalt |
 |---|---|
 | Dashboard | Dringende CVEs, offene Findings, Trend, Zeit bis zur Behebung |
-| Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs |
+| Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs. Das Kartensymbol in den Tabellen springt direkt zu einem Ziel, einem Paket oder einer CVE |
 | Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende und Aufräumliste, teils mit fertigem Docker-Befehl |
 | Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
 | Findings | Suche und Filter über alle Ziele, CSV-Export |

@@ -120,6 +120,11 @@ func (a *App) updateLifecycles(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	old, err := rows(tx, "SELECT product,cycle,eol FROM lifecycles")
+	if err != nil {
+		return err
+	}
+	changed := lifecyclesChanged(old, all)
 	if _, err := tx.Exec("DELETE FROM lifecycles"); err != nil {
 		return err
 	}
@@ -131,11 +136,23 @@ func (a *App) updateLifecycles(ctx context.Context) error {
 	if err := refreshProducts(tx, 0); err != nil {
 		return err
 	}
-	// The choice of newer versions depends on this data.
-	if _, err := tx.Exec("UPDATE targets SET upgrade_checked=0"); err != nil {
-		return err
+	if changed { // The choice of newer versions depends on this data.
+		if _, err := tx.Exec("UPDATE targets SET upgrade_checked=0"); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
+}
+
+func lifecyclesChanged(old []map[string]any, all []cycle) bool {
+	before, after := map[string]bool{}, map[string]bool{}
+	for _, r := range old {
+		before[fmt.Sprint(r["product"], "|", r["cycle"], "|", r["eol"])] = true
+	}
+	for _, c := range all {
+		after[fmt.Sprint(c.product, "|", c.name, "|", c.eol)] = true
+	}
+	return !maps.Equal(before, after)
 }
 
 type dbtx interface {

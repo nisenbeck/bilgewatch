@@ -519,6 +519,14 @@ func orderBy(q url.Values, cols map[string]string, def string) (string, error) {
 	return empty + col + "," + def, nil
 }
 
+// fromFor selects the targets. The page of one target also works for excluded targets and candidates.
+func fromFor(q url.Values) string {
+	if q.Get("target") == "" {
+		return fromOpen
+	}
+	return strings.Replace(fromOpen, "t.present=1 AND t.enabled=1", "(t.present=1 OR t.kind='candidate')", 1)
+}
+
 func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	w, args, err := filter(q)
@@ -542,10 +550,7 @@ func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	out := map[string]any{"page_size": pageSize}
 	// Excluded targets keep their findings on their own page.
-	from := fromOpen
-	if q.Get("target") != "" {
-		from = strings.Replace(from, " AND t.enabled=1", "", 1)
-	}
+	from := fromFor(q)
 	if grouped {
 		out["total"], err = row(a.db, "SELECT COUNT(DISTINCT f.rule) n"+from+w, args...)
 		if err != nil {
@@ -581,7 +586,7 @@ func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	rs, err := a.db.Query(`SELECT t.kind,t.name,t.running>0,f.class,f.rule,CASE f.sev WHEN 4 THEN 'CRITICAL' WHEN 3 THEN 'HIGH' WHEN 2 THEN 'MEDIUM' WHEN 1 THEN 'LOW' ELSE 'UNKNOWN' END,
-		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch')`+fromOpen+where+" ORDER BY f.sev DESC,t.name", args...)
+		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch')`+fromFor(r.URL.Query())+where+" ORDER BY f.sev DESC,t.name", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -628,7 +633,7 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	w, args := " WHERE t.present=1", []any{}
 	if s := q.Get("target"); s != "" {
-		w += " AND p.target_id=?"
+		w = " WHERE (t.present=1 OR t.kind='candidate') AND p.target_id=?"
 		args = append(args, s)
 	}
 	if s := q.Get("eco"); s != "" {
@@ -652,7 +657,8 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, err := rows(a.db, "SELECT p.name,p.version,p.eco,p.location,p.licenses,t.id target_id,t.name target,t.running,(SELECT idx FROM layers l WHERE l.target_id=t.id AND l.diff_id=p.layer LIMIT 1) layer_idx"+
+	items, err := rows(a.db, "SELECT p.name,p.version,p.eco,p.location,p.licenses,t.id target_id,t.name target,t.running,(SELECT idx FROM layers l WHERE l.target_id=t.id AND l.diff_id=p.layer LIMIT 1) layer_idx,"+
+		"COALESCE((SELECT f.pkg FROM findings f WHERE f.target_id=t.id AND f.class='vuln' AND f.eco=p.eco AND f.pkg IN(p.src,p.name)"+open+"LIMIT 1),'') risk"+
 		from+fmt.Sprintf(" ORDER BY "+order+",p.rowid LIMIT %d OFFSET %d", pageSize, max(0, page)*pageSize), args...)
 	return map[string]any{"total": total, "items": items, "page_size": pageSize}, err
 }
@@ -843,7 +849,7 @@ func (a *App) addRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	// Images that had no access before get a new check.
-	_, err := a.db.Exec("UPDATE targets SET update_checked=0,upgrade_checked=0 WHERE update_state='no_access'")
+	_, err := a.db.Exec("UPDATE targets SET update_checked=0,upgrade_checked=0 WHERE update_state='no_access' OR kind='registry'")
 	return okay, err
 }
 

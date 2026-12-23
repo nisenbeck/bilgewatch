@@ -94,7 +94,7 @@ func withNewTag(ref, tag string) string {
 
 // checkUpgrades asks the registries for newer versions, one time each day.
 func (a *App) checkUpgrades(ctx context.Context) error {
-	ts, err := rows(a.db, "SELECT id,name FROM targets WHERE present=1 AND enabled=1 AND upgrade_checked<? AND ((kind='image' AND origin='registry') OR kind='registry') ORDER BY in_use DESC,id", now()-20*3600)
+	ts, err := rows(a.db, "SELECT id,name FROM targets WHERE present=1 AND enabled=1 AND upgrade_checked<? AND (kind='registry' OR (kind='image' AND origin='registry')) ORDER BY in_use DESC,id", now()-20*3600)
 	if err != nil {
 		return err
 	}
@@ -106,6 +106,9 @@ func (a *App) checkUpgrades(ctx context.Context) error {
 	for _, t := range ts {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if a.setting("check_updates") != "1" {
+			return nil
 		}
 		name, checked := t["name"].(string), now()
 		var found []string
@@ -158,13 +161,13 @@ func (a *App) saveUpgrades(id int64, name string, tags []string, checked int64) 
 // The user starts all other scans of candidates.
 func (a *App) queueUpgrades() error {
 	// Candidates that no target needs become old, and the housekeeping deletes them.
-	if _, err := a.db.Exec("UPDATE targets SET last_seen=? WHERE kind='candidate' AND last_seen<? AND name IN(SELECT name FROM upgrades)", now(), now()-86400); err != nil {
+	if _, err := a.db.Exec("UPDATE targets SET last_seen=? WHERE kind='candidate' AND last_seen<? AND name IN(SELECT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1)", now(), now()-86400); err != nil {
 		return err
 	}
 	if a.setting("scan_upgrades") != "1" {
 		return nil
 	}
-	ns, err := rows(a.db, `SELECT DISTINCT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1 AND t.in_use=1 AND `+eolPast+`
+	ns, err := rows(a.db, `SELECT DISTINCT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1 AND t.in_use=1 AND (t.kind='registry' OR t.origin='registry') AND `+eolPast+`
 		AND NOT EXISTS(SELECT 1 FROM targets c JOIN scans s ON s.target_id=c.id WHERE c.kind='candidate' AND c.name=u.name AND s.queued_at>?)`, now()-7*86400)
 	if err != nil {
 		return err
@@ -213,7 +216,7 @@ func (a *App) upgradeList(scope string, id int64) ([]map[string]any, error) {
 		COALESCE((SELECT s.status FROM scans s WHERE s.target_id=c.id AND s.status IN('queued','running') LIMIT 1),'') c_status
 		FROM upgrades u JOIN targets t ON t.id=u.target_id LEFT JOIN targets c ON c.kind='candidate' AND c.name=u.name
 		LEFT JOIN `+counts+` x ON x.target_id=t.id LEFT JOIN `+counts+` y ON y.target_id=c.id
-		WHERE t.present=1 AND t.enabled=1 AND (?1=0 OR t.id=?1)`+scope+" ORDER BY t.id,u.pos", id)
+		WHERE t.present=1 AND t.enabled=1 AND (t.kind='registry' OR t.origin='registry') AND (?1=0 OR t.id=?1)`+scope+" ORDER BY t.id,u.pos", id)
 	if err != nil {
 		return nil, err
 	}
@@ -246,10 +249,17 @@ func (a *App) upgradeList(scope string, id int64) ([]map[string]any, error) {
 
 // ---- Map ----
 
-// getGraph returns the paths from each target to the urgent CVEs.
+// getGraph returns the paths from each target to one CVE, to one package, or to all urgent CVEs.
 func (a *App) getGraph(_ http.ResponseWriter, r *http.Request) (any, error) {
-	return rows(a.db, "SELECT f.target_id,f.pkg,f.eco,f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,MAX(f.fixed<>'') fixable"+fromOpen+open+scopeSQL(r.URL.Query().Get("scope"))+
-		" AND "+urgent+" GROUP BY f.target_id,f.pkg,f.eco,f.rule ORDER BY r.kev DESC,sev DESC,r.epss DESC LIMIT 2000")
+	q := r.URL.Query()
+	cond, args := urgent, []any{}
+	if s := q.Get("cve"); s != "" {
+		cond, args = "f.rule=?", []any{s}
+	} else if s := q.Get("pkg"); s != "" {
+		cond, args = "f.class='vuln' AND f.pkg=? AND f.eco=?", []any{s, q.Get("eco")}
+	}
+	return rows(a.db, "SELECT f.target_id,f.class,f.pkg,f.eco,f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,MAX(f.fixed<>'') fixable"+fromOpen+open+scopeSQL(q.Get("scope"))+
+		" AND "+cond+" GROUP BY f.target_id,f.pkg,f.eco,f.rule ORDER BY r.kev DESC,sev DESC,r.epss DESC LIMIT 5000", args...)
 }
 
 // getGraphTarget returns the packages of one target with their risk.

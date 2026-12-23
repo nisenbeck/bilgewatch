@@ -453,6 +453,9 @@ func (a *App) checkRegistries(ctx context.Context) {
 	if err := a.checkUpgrades(ctx); err != nil {
 		log.Printf("newer versions: %v", err)
 	}
+	if a.setting("check_updates") != "1" {
+		return
+	}
 	if err := a.queueUpgrades(); err != nil {
 		log.Printf("newer versions: %v", err)
 	}
@@ -465,7 +468,7 @@ func (a *App) checkUpdates(ctx context.Context) {
 		return
 	}
 	for _, t := range ts {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || a.setting("check_updates") != "1" { // A user can turn the check off while it runs.
 			return
 		}
 		name := t["name"].(string)
@@ -498,6 +501,11 @@ func (a *App) checkUpdates(ctx context.Context) {
 		}
 		if _, err := a.db.Exec("UPDATE targets SET origin=?,update_state=?,update_checked=? WHERE id=? AND image_id=?", origin, state, checked, t["id"], t["image_id"]); err != nil {
 			log.Printf("registry check: %v", err)
+		}
+		if origin != "registry" { // The image was built here now. Its name must not go to a registry again.
+			if _, err := a.db.Exec("DELETE FROM upgrades WHERE target_id=?", t["id"]); err != nil {
+				log.Printf("registry check: %v", err)
+			}
 		}
 	}
 }
