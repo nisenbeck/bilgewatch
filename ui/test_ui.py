@@ -119,6 +119,8 @@ def test_page(open_page, name, look):
     size = {"width": 390, "height": 844} if phone else {"width": 1360, "height": 900}
     # The check adds a script to the page. The content security policy stops this.
     page = open_page(PAGES[name], viewport=size, color_scheme="dark" if phone else "light", bypass_csp=True)
+    if phone:  # Devices have different fonts. A wide font must also fit.
+        page.add_style_tag(content="*{font-family:sans-serif!important;letter-spacing:.6px}")
     page.wait_for_timeout(150)
     text = page.inner_text("main")
     assert "did not load" not in text

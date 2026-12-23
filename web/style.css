@@ -32,7 +32,7 @@ button,select,input,textarea{font:inherit;color:inherit;background:var(--surface
 button{cursor:pointer}button:hover{border-color:var(--accent)}button.p{background:#2370cd;border-color:#2370cd;color:#fff}button:disabled{opacity:.5;cursor:default}
 .btn{border:1px solid var(--axis);border-radius:6px;padding:6px 10px;color:var(--ink)}
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}.filters input[type=search]{min-width:240px;flex:0 1 320px}
-.chk{display:inline-flex;gap:6px;align-items:center}.filters .chk{white-space:nowrap}input[type=checkbox]{flex:none;width:16px;height:16px;margin:0}
+.chk{display:inline-flex;gap:6px;align-items:center}.filters .chk{white-space:nowrap}form.chk{max-width:100%}form.chk input{min-width:0;flex:1 1 auto}input[type=checkbox]{flex:none;width:16px;height:16px;margin:0}
 .bar{display:flex;gap:2px;height:8px;min-width:90px;border-radius:4px;overflow:hidden}.bar i{display:block;min-width:3px}
 .bar.big{height:20px;margin:4px 0 12px}
 .legend{display:flex;gap:16px;flex-wrap:wrap}.legend b{font-weight:600}
