@@ -17,8 +17,13 @@ import (
 
 // Threat data makes a priority possible: KEV lists CVEs with known attacks,
 // EPSS gives the probability of an attack in the next 30 days.
+// CISA refuses requests from some data centers. The second address is its official copy on GitHub.
+var kevURLs = []string{
+	"https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+	"https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json",
+}
+
 const (
-	kevURL  = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 	epssURL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
 )
 
@@ -101,19 +106,38 @@ func parseEPSS(r io.Reader) ([]epssRow, error) {
 	}
 }
 
-func (a *App) updateFeeds(ctx context.Context) error {
-	var kev struct {
-		Vulnerabilities []struct{ CveID, DateAdded, RequiredAction, KnownRansomwareCampaignUse string }
+type kevList struct {
+	Vulnerabilities []struct{ CveID, DateAdded, RequiredAction, KnownRansomwareCampaignUse string }
+}
+
+// fetchKEV returns the list from the first address that works.
+func fetchKEV(ctx context.Context, urls []string) (*kevList, error) {
+	var errs []error
+	for _, u := range urls {
+		var kev kevList
+		err := fetch(ctx, u, func(r io.Reader) error { return json.NewDecoder(r).Decode(&kev) })
+		if err == nil && len(kev.Vulnerabilities) == 0 {
+			err = fmt.Errorf("%s: the list is empty", u)
+		}
+		if err == nil {
+			return &kev, nil
+		}
+		errs = append(errs, err)
 	}
-	if err := fetch(ctx, kevURL, func(r io.Reader) error { return json.NewDecoder(r).Decode(&kev) }); err != nil {
+	return nil, errors.Join(errs...)
+}
+
+func (a *App) updateFeeds(ctx context.Context) error {
+	kev, err := fetchKEV(ctx, kevURLs)
+	if err != nil {
 		return err
 	}
 	var epss []epssRow
 	if err := fetch(ctx, epssURL, func(r io.Reader) (err error) { epss, err = parseEPSS(r); return }); err != nil {
 		return err
 	}
-	if len(kev.Vulnerabilities) == 0 || len(epss) == 0 {
-		return errors.New("a feed is empty")
+	if len(epss) == 0 {
+		return errors.New("the EPSS list is empty")
 	}
 	tx, err := a.db.Begin()
 	if err != nil {

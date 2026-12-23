@@ -120,6 +120,7 @@ Ausgehende Verbindungen:
 | mirror.gcr.io, ghcr.io | Trivy-Datenbanken |
 | grype.anchore.io | Grype-Datenbank |
 | cisa.gov, epss.empiricalsecurity.com, endoflife.date | Bedrohungsdaten und Support-Zeiträume |
+| raw.githubusercontent.com | offizielle Kopie der CISA-Liste, falls cisa.gov den Server abweist |
 | Registries der vorhandenen Images | Suche nach neueren Images und Versionen, Scan von Registry-Images und Kandidaten |
 | Maven Central | möglich beim Scan von Java-Archiven und `pom.xml` |
 

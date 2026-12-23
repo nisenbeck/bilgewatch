@@ -1037,3 +1037,24 @@ func TestDefaultScanScope(t *testing.T) {
 		}
 	}
 }
+
+func TestKEVSecondAddress(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/refused":
+			w.WriteHeader(403)
+		case "/empty":
+			io.WriteString(w, `{"vulnerabilities":[]}`)
+		default:
+			io.WriteString(w, `{"vulnerabilities":[{"cveID":"CVE-1","dateAdded":"2026-01-01"}]}`)
+		}
+	}))
+	defer s.Close()
+	k, err := fetchKEV(context.Background(), []string{s.URL + "/refused", s.URL + "/empty", s.URL + "/copy"})
+	if err != nil || len(k.Vulnerabilities) != 1 || k.Vulnerabilities[0].CveID != "CVE-1" {
+		t.Error(k, err)
+	}
+	if _, err := fetchKEV(context.Background(), []string{s.URL + "/refused", s.URL + "/empty"}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Error("all addresses failed:", err)
+	}
+}
