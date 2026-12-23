@@ -105,7 +105,8 @@ Beide Dateien dürfen dann nur für root lesbar sein. Der direkte Aufruf über P
 
 - Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
 - Aus Container-Daten entfernt der Proxy Umgebungsvariablen, Labels und Befehle, bevor der Scanner sie sieht. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Bilgewatch kann Docker nicht verändern und zeigt Befehle deshalb nur zum Kopieren an.
-- Beide Container laufen mit schreibgeschütztem Dateisystem und ohne Capabilities. Der Scanner hat ein Speicherlimit (`MEM_LIMIT`) und bricht ab, wenn weniger als 1 GB Plattenplatz frei ist.
+- In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann vorhandene Sicherungen weder ändern noch löschen.
+- Alle Container laufen mit schreibgeschütztem Dateisystem und ohne Capabilities. Der Scanner hat ein Speicherlimit (`MEM_LIMIT`) und bricht ab, wenn weniger als 1 GB Plattenplatz frei ist.
 - Scanner verarbeiten fremde Dateien. Sollte ein präpariertes Image eine Lücke in Trivy, Syft oder Grype ausnutzen, käme es an die gespeicherten Registry-Zugänge und an den Inhalt aller lokalen Images.
 - Unbekannte Hostnamen und seitenübergreifende Schreibzugriffe werden abgelehnt.
 
@@ -124,7 +125,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 ## Betrieb
 
 - **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Während eines Scans kommt etwa die Größe des Images dazu.
-- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14. Unter Settings lassen sich Sicherungen anlegen, herunterladen und wiederherstellen. Registry-Zugänge sind nicht enthalten. Der Ordner liegt auf demselben Rechner, für den Ernstfall sollte ihn das normale Server-Backup mitnehmen.
+- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lassen sich Sicherungen anlegen, herunterladen und wiederherstellen. Registry-Zugänge sind nicht enthalten. Der Ordner ist nur für root lesbar und liegt auf demselben Rechner. Für den Ernstfall sollte ihn das normale Server-Backup mitnehmen.
 - **Umzug auf einen anderen Host:** Sicherungsdatei dort mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und unter Settings wiederherstellen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.

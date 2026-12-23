@@ -758,13 +758,27 @@ func TestBackupAndRestore(t *testing.T) {
 	stopped := make(chan bool, 1)
 	a.stop = func() { stopped <- true }
 	a.db.Exec("INSERT INTO ignores(rule,reason,created_at) VALUES('CVE-1','accepted',1)")
+	a.cfg.BackupSocket = d + "/keeper.sock"
 	if w := call(h, "POST", "/api/backups", ""); w.Code != 500 {
-		t.Error("a backup without a folder must fail:", w.Code)
+		t.Error("a backup without the keeper must fail:", w.Code)
 	}
 	if p, err := a.problems(0); err != nil || len(p) == 0 || !strings.Contains(p[len(p)-1].Text, "no backup") {
 		t.Error("missing folder:", p, err)
 	}
-	os.MkdirAll(a.cfg.BackupDir, 0o700)
+	os.MkdirAll(a.cfg.BackupDir, 0o755)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go runBackupKeeper(ctx, a.cfg.BackupDir, a.cfg.BackupSocket)
+	for range 100 {
+		if _, err := os.Stat(a.cfg.BackupSocket); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if st, _ := os.Stat(a.cfg.BackupDir); st.Mode().Perm() != 0o700 {
+		t.Error("the folder must be private:", st.Mode())
+	}
 	a.dailyBackup()
 	a.dailyBackup() // Only one backup each day.
 	all, err := a.backups()
@@ -860,5 +874,43 @@ func TestLifecyclesChanged(t *testing.T) {
 	old := []map[string]any{{"product": "php", "cycle": "8.4", "eol": "2028-12-31"}}
 	if lifecyclesChanged(old, []cycle{{"php", "8.4", "2028-12-31", "8.4.9"}}) || !lifecyclesChanged(old, []cycle{{"php", "8.4", "2029-12-31", ""}}) || !lifecyclesChanged(nil, []cycle{{"php", "8.4", "", ""}}) {
 		t.Error("lifecyclesChanged")
+	}
+}
+
+func TestOutdatedBackups(t *testing.T) {
+	var all []backupFile
+	add := func(day, n int) {
+		for i := range n {
+			all = append(all, backupFile{Name: fmt.Sprintf("bilgewatch-202612%02d-%02d0000.db.gz", day, 20-i)})
+		}
+	}
+	add(30, 7)
+	add(29, 3)
+	for d := 28; d > 14; d-- {
+		add(d, 1)
+	}
+	got := strings.Join(outdated(all), " ")
+	want := []string{"1230-15", "1230-14", "1229-19", "1229-18", "1216-20", "1215-20"}
+	if len(strings.Fields(got)) != len(want) {
+		t.Error(got)
+	}
+	for _, w := range want {
+		if !strings.Contains(got, "2026"+w) {
+			t.Errorf("%s stays: %s", w, got)
+		}
+	}
+}
+
+func TestKeepDoesNotReplace(t *testing.T) {
+	d, now := t.TempDir(), time.Now()
+	if _, err := keep(d, strings.NewReader("a"), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keep(d, strings.NewReader("b"), now); err == nil {
+		t.Error("the second backup replaced the first one")
+	}
+	all, _ := listBackups(d)
+	if b, _ := os.ReadFile(d + "/" + all[0].Name); len(all) != 1 || string(b) != "a" {
+		t.Error(all, string(b))
 	}
 }

@@ -19,8 +19,6 @@ import (
 // A backup is one compressed copy of the database: exceptions, settings, targets, findings and history.
 // The registry logins are in a different file and are not part of it.
 
-const keepBackups = 14
-
 var backupName = regexp.MustCompile(`^bilgewatch-\d{8}-\d{6}\.db\.gz$`)
 
 func (a *App) backupsOn() bool { return a.cfg.BackupDir != "off" }
@@ -31,9 +29,11 @@ type backupFile struct {
 	Time int64  `json:"time"`
 }
 
-// backups returns the files in the backup directory, newest first.
-func (a *App) backups() ([]backupFile, error) {
-	es, err := os.ReadDir(a.cfg.BackupDir)
+func (a *App) backups() ([]backupFile, error) { return listBackups(a.cfg.BackupDir) }
+
+// listBackups returns the files in the backup folder, newest first.
+func listBackups(dir string) ([]backupFile, error) {
+	es, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +56,7 @@ func (a *App) backups() ([]backupFile, error) {
 	return out, nil
 }
 
+// backup sends a copy of the database to the backup keeper. This process cannot write to the folder.
 func (a *App) backup() (err error) {
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
@@ -72,7 +73,7 @@ func (a *App) backup() (err error) {
 	}
 	defer os.RemoveAll(tmp)
 	// VACUUM INTO makes a complete copy, also while a scan writes.
-	plain := filepath.Join(tmp, "copy.db")
+	plain, packed := filepath.Join(tmp, "copy.db"), filepath.Join(tmp, "copy.db.gz")
 	if _, err := a.db.Exec("VACUUM INTO ?", plain); err != nil {
 		return err
 	}
@@ -81,15 +82,24 @@ func (a *App) backup() (err error) {
 		return err
 	}
 	defer f.Close()
-	if err := gzipFile(f, filepath.Join(a.cfg.BackupDir, "bilgewatch-"+time.Now().Format("20060102-150405")+".db.gz")); err != nil {
+	if err := gzipFile(f, packed); err != nil {
 		return err
 	}
-	all, err := a.backups()
+	z, err := os.Open(packed)
 	if err != nil {
 		return err
 	}
-	for _, old := range all[min(keepBackups, len(all)):] {
-		os.Remove(filepath.Join(a.cfg.BackupDir, old.Name))
+	defer z.Close()
+	tr := unixTransport(a.cfg.BackupSocket)
+	defer tr.CloseIdleConnections()
+	r, err := (&http.Client{Transport: tr, Timeout: 10 * time.Minute}).Post("http://keeper/backup", "application/gzip", z)
+	if err != nil {
+		return fmt.Errorf("the backup container does not answer: %w", err)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 {
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 500))
+		return errors.New(strings.TrimSpace(string(b)))
 	}
 	return nil
 }
@@ -214,7 +224,7 @@ func (a *App) getBackups(http.ResponseWriter, *http.Request) (any, error) {
 	if err != nil {
 		items = []backupFile{}
 	}
-	return map[string]any{"on": true, "items": items, "keep": keepBackups, "ready": err == nil}, nil
+	return map[string]any{"on": true, "items": items, "keep": keepDays, "ready": err == nil}, nil
 }
 
 func (a *App) postBackup(http.ResponseWriter, *http.Request) (any, error) {

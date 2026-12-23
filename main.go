@@ -23,9 +23,9 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir string
-	AllowedHosts                                                                                                []string
-	Feeds                                                                                                       bool
+	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket string
+	AllowedHosts                                                                                                              []string
+	Feeds                                                                                                                     bool
 }
 
 func env(k, def string) string {
@@ -47,6 +47,7 @@ func loadConfig() Config {
 		DockerConfig: os.Getenv("DOCKER_CONFIG"),
 		ProxySecret:  env("PROXY_SECRET", ""),
 		BackupDir:    env("BACKUP_DIR", "/backup"),
+		BackupSocket: env("BACKUP_SOCKET", "/run/backup/backup.sock"),
 		Feeds:        env("THREAT_FEEDS", "on") != "off",
 	}
 	for _, h := range strings.Split(env("ALLOWED_HOSTS", ""), ",") {
@@ -71,6 +72,8 @@ func main() {
 		err = serve(ctx, loadConfig())
 	case "socket-proxy":
 		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"))
+	case "backup-keeper":
+		err = runBackupKeeper(ctx, env("BACKUP_DIR", "/backup"), env("KEEPER_LISTEN", "/run/backup/backup.sock"))
 	case "healthcheck":
 		err = healthcheck(loadConfig())
 	default:
@@ -85,12 +88,17 @@ func healthcheck(c Config) error {
 	if sock := os.Getenv("PROXY_LISTEN"); sock != "" {
 		return NewDocker("unix://" + sock).Ping(context.Background())
 	}
-	_, port, err := net.SplitHostPort(c.Listen)
-	if err != nil {
-		return err
+	cl, url := http.Client{Timeout: 4 * time.Second}, "http://keeper/ping"
+	if sock := os.Getenv("KEEPER_LISTEN"); sock != "" {
+		cl.Transport = unixTransport(sock)
+	} else {
+		_, port, err := net.SplitHostPort(c.Listen)
+		if err != nil {
+			return err
+		}
+		url = "http://127.0.0.1:" + port + "/healthz"
 	}
-	cl := http.Client{Timeout: 4 * time.Second}
-	r, err := cl.Get("http://127.0.0.1:" + port + "/healthz")
+	r, err := cl.Get(url)
 	if err != nil {
 		return err
 	}

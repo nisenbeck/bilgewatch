@@ -819,7 +819,7 @@ async function backupCard() {
     toast('Bilgewatch did not start again. Look at the container log.');
   });
   return h('div', { class: 'card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, 'Backup'), h('span', { class: 'sp' }), b.on && b.ready ? h('button', { onclick: act(async () => { await api('backups', 'POST'); toast('The backup is ready.'); render(); }) }, 'Back up now') : null),
-    h('p', { class: 'm' }, !b.on ? 'Backups are off (BACKUP_DIR=off).' : !b.ready ? 'The backup folder is not available. Examine the volumes in docker-compose.yml.' : `Bilgewatch makes one backup each day and keeps the last ${b.keep}. A backup contains exceptions, settings, findings and history, but no registry logins.`),
+    h('p', { class: 'm' }, !b.on ? 'Backups are off (BACKUP_DIR=off).' : !b.ready ? 'The backup folder is not available. Examine the volumes in docker-compose.yml.' : `Bilgewatch makes one backup each day and keeps the last ${b.keep} days. A backup contains exceptions, settings, findings and history, but no registry logins.`),
     b.on && b.ready ? table([{ h: 'Date', f: (x) => time(x.time) }, { h: 'Size', n: 1, f: (x) => size(x.size) }, { h: '', f: (x) => h('a', { class: 'btn', href: 'api/backups/' + x.name, download: true, 'aria-label': 'Download the backup of ' + time(x.time) }, 'Download') }, { h: '', label: 'Restore', f: (x) => h('button', { onclick: restore(x), 'aria-label': 'Restore the backup of ' + time(x.time) }, 'Restore') }], b.items, { id: 'backup', empty: 'No backup yet.' }) : null);
 }
 async function registryCard() {

@@ -18,11 +18,33 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
+  # Schreibt die Sicherungen. Der Scanner verarbeitet fremde Dateien und darf den
+  # Ordner deshalb nur lesen. So kann er alte Sicherungen nicht löschen oder ändern.
+  backup:
+    image: bilgewatch:latest
+    build: .
+    command: backup-keeper
+    environment:
+      KEEPER_LISTEN: /run/backup/backup.sock
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - ./backup:/backup
+      - backup-io:/run/backup
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+
   bilgewatch:
     image: bilgewatch:latest
     build: .
     depends_on:
       docker-proxy:
+        condition: service_healthy
+      backup:
         condition: service_healthy
     ports:
       - "127.0.0.1:${PORT:-8088}:8080"
@@ -40,8 +62,9 @@ services:
     volumes:
       - data:/data
       - docker-ro:/run/docker-ro
-      # Tägliche Sicherung. Den Ordner legt Docker an, er gehört root.
-      - ./backup:/backup
+      # Sicherungen zum Anzeigen und Wiederherstellen. Schreiben darf nur der Dienst "backup".
+      - ./backup:/backup:ro
+      - backup-io:/run/backup
 
       # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
       # Zum Abschalten die drei Zeilen entfernen.
@@ -68,3 +91,4 @@ services:
 volumes:
   data:
   docker-ro:
+  backup-io:
