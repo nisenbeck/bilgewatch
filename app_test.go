@@ -765,7 +765,7 @@ func TestBackupAndRestore(t *testing.T) {
 	if p, err := a.problems(0); err != nil || len(p) == 0 || !strings.Contains(p[len(p)-1].Text, "no backup") {
 		t.Error("missing folder:", p, err)
 	}
-	os.MkdirAll(a.cfg.BackupDir, 0o755)
+	os.MkdirAll(a.cfg.BackupDir, 0o700)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go runBackupKeeper(ctx, a.cfg.BackupDir, a.cfg.BackupSocket)
@@ -776,8 +776,8 @@ func TestBackupAndRestore(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(20 * time.Millisecond)
-	if st, _ := os.Stat(a.cfg.BackupDir); st.Mode().Perm() != 0o700 {
-		t.Error("the folder must be private:", st.Mode())
+	if st, _ := os.Stat(a.cfg.BackupDir); st.Mode().Perm() != 0o755 {
+		t.Error("a build must be able to list the folder:", st.Mode())
 	}
 	a.dailyBackup()
 	a.dailyBackup() // Only one backup each day.

@@ -125,7 +125,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 ## Betrieb
 
 - **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Während eines Scans kommt etwa die Größe des Images dazu.
-- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lassen sich Sicherungen anlegen, herunterladen und wiederherstellen. Registry-Zugänge sind nicht enthalten. Der Ordner ist nur für root lesbar und liegt auf demselben Rechner. Für den Ernstfall sollte ihn das normale Server-Backup mitnehmen.
+- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lassen sich Sicherungen anlegen, herunterladen und wiederherstellen. Registry-Zugänge sind nicht enthalten. Die Dateien sind nur für root lesbar und liegen auf demselben Rechner. Für den Ernstfall sollte sie das normale Server-Backup mitnehmen.
 - **Umzug auf einen anderen Host:** Sicherungsdatei dort mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und unter Settings wiederherstellen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.

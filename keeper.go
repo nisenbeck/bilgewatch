@@ -26,8 +26,9 @@ const (
 )
 
 func runBackupKeeper(ctx context.Context, dir, listen string) error {
-	// The files contain all findings, and other users of the host must not read them.
-	if err := os.Chmod(dir, 0o700); err != nil {
+	// Only root can read the files, but all users can list the folder. Without this,
+	// "docker compose build" fails for users that are not root.
+	if err := os.Chmod(dir, 0o755); err != nil {
 		log.Printf("backup folder: %v", err)
 	}
 	if err := os.Remove(listen); err != nil && !os.IsNotExist(err) {
