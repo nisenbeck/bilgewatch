@@ -8,14 +8,11 @@ Gescannt wird mit [Trivy](https://trivy.dev). [Syft](https://github.com/anchore/
 
 ```sh
 cp .env.example .env      # optional
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-Wer das Image nicht selbst bauen will, trägt es als `IMAGE` in die `.env` ein und startet so:
-
-```sh
-docker compose pull && docker compose up -d
-```
+Das Image kommt von `ghcr.io/nisenbeck/bilgewatch`. Ist es privat, braucht der Server vorher einmalig `docker login ghcr.io` mit einem Token (classic), der `read:packages` darf. Selbst bauen geht mit `docker compose up -d --build`.
 
 Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start wird alles einmal gescannt, was Docker kennt. Images mit Containern kommen zuerst dran. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 8 GB auf der Platte frei sein.
 
@@ -135,7 +132,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 - **Umzug auf einen anderen Host:** Sicherungsdatei dort mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und unter Settings wiederherstellen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
-- **Scanner aktualisieren:** `TRIVY_VERSION`, `SYFT_VERSION` und `GRYPE_VERSION` im `Dockerfile` anheben, dann `docker compose build --pull && docker compose up -d`. Die Schwachstellendaten holen sich die Scanner selbst.
-- **Image über GitHub bauen:** Der Workflow `.github/workflows/image.yml` baut bei jedem Push auf `main`, bei Tags wie `v1.0.0` und jeden Montag. Das Image landet unter `ghcr.io/<owner>/<repo>`. Ist es privat, braucht der Server einmalig `docker login ghcr.io` mit einem Token (classic), der `read:packages` darf. Bilgewatch selbst bekommt den Zugang unter Settings.
+- **Scanner aktualisieren:** `TRIVY_VERSION`, `SYFT_VERSION` und `GRYPE_VERSION` im `Dockerfile` anheben und pushen, oder lokal mit `docker compose build --pull && docker compose up -d` bauen. Die Schwachstellendaten holen sich die Scanner selbst.
+- **Image über GitHub bauen:** Der Workflow `.github/workflows/image.yml` baut bei jedem Push auf `main`, bei Tags wie `v1.0.0` und jeden Montag. Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Settings eintragen.
 - **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.
 - **Tests** laufen bei jedem Image-Build mit.
