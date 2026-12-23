@@ -38,6 +38,8 @@ type App struct {
 	credMu        sync.Mutex
 	updating      sync.Mutex
 	sbomMu        sync.Mutex
+	backupMu      sync.Mutex
+	stop          context.CancelFunc
 }
 
 func now() int64 { return time.Now().Unix() }
@@ -240,8 +242,12 @@ func (a *App) scheduler(ctx context.Context) {
 				log.Printf("first scan: %v", err)
 			}
 		} else if a.setting("engine") != engine {
+			reason := "new version"
+			if a.setting("engine") == "restore" {
+				reason = "backup restored"
+			}
 			a.setSetting("engine", engine)
-			if _, err := a.queueAll("new version", ""); err != nil {
+			if _, err := a.queueAll(reason, ""); err != nil {
 				log.Printf("scan after update: %v", err)
 			}
 		} else {
@@ -262,6 +268,7 @@ func (a *App) scheduler(ctx context.Context) {
 			if err := a.housekeeping(); err != nil {
 				log.Printf("housekeeping: %v", err)
 			}
+			a.dailyBackup()
 		}
 		select {
 		case <-ctx.Done():

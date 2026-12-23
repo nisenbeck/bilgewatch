@@ -727,3 +727,96 @@ func TestPossibleHost(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupAndRestore(t *testing.T) {
+	a, h := testApp(t)
+	d := a.cfg.DataDir
+	a.cfg.BackupDir = d + "/backup"
+	os.MkdirAll(d+"/tmp", 0o700)
+	os.MkdirAll(d+"/reports", 0o700)
+	stopped := make(chan bool, 1)
+	a.stop = func() { stopped <- true }
+	a.db.Exec("INSERT INTO ignores(rule,reason,created_at) VALUES('CVE-1','accepted',1)")
+	if w := call(h, "POST", "/api/backups", ""); w.Code != 500 {
+		t.Error("a backup without a folder must fail:", w.Code)
+	}
+	if p, err := a.problems(0); err != nil || len(p) == 0 || !strings.Contains(p[len(p)-1].Text, "no backup") {
+		t.Error("missing folder:", p, err)
+	}
+	os.MkdirAll(a.cfg.BackupDir, 0o700)
+	a.dailyBackup()
+	a.dailyBackup() // Only one backup each day.
+	all, err := a.backups()
+	if err != nil || len(all) != 1 {
+		t.Fatal(all, err)
+	}
+	if p, _ := a.problems(0); slices.ContainsFunc(p, func(x problem) bool { return strings.Contains(x.Text, "backup") }) {
+		t.Error("problem after a good backup:", p)
+	}
+	st, _ := os.Stat(a.cfg.BackupDir + "/" + all[0].Name)
+	if st.Mode().Perm() != 0o600 {
+		t.Error(st.Mode())
+	}
+	a.db.Exec("DELETE FROM ignores")
+	for _, n := range []string{"..%2f..%2ft.db", "x", "bilgewatch-20200101-000000.db.gz"} {
+		if w := call(h, "POST", "/api/backups/"+n+"/restore", ""); w.Code != 400 && w.Code != 404 {
+			t.Errorf("%s: %d", n, w.Code)
+		}
+	}
+	os.WriteFile(a.cfg.BackupDir+"/bilgewatch-20200102-000000.db.gz", []byte("no gzip"), 0o600)
+	if w := call(h, "POST", "/api/backups/bilgewatch-20200102-000000.db.gz/restore", ""); w.Code != 400 {
+		t.Error("damaged file:", w.Code)
+	}
+	time.Sleep(1100 * time.Millisecond) // The name of a backup has seconds.
+	if w := call(h, "POST", "/api/backups/"+all[0].Name+"/restore", ""); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	<-stopped
+	a.db.Close()
+	os.WriteFile(d+"/reports/1.json.gz", nil, 0o600)
+	if err := applyRestore(d, d+"/t.db"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDB(d + "/t.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var reason, eng string
+	if err := db.QueryRow("SELECT reason,(SELECT value FROM settings WHERE key='engine') FROM ignores").Scan(&reason, &eng); err != nil || reason != "accepted" || eng != "restore" {
+		t.Error(err, reason, eng)
+	}
+	if _, err := os.Stat(d + "/reports/1.json.gz"); err == nil {
+		t.Error("an old report must go away")
+	}
+	if _, err := os.Stat(restoreFile(d)); err == nil {
+		t.Error("the restore must run one time only")
+	}
+}
+
+func TestProblems(t *testing.T) {
+	a, _ := testApp(t)
+	a.cfg.BackupDir = "off"
+	a.db.Exec("INSERT INTO targets(kind,name,first_seen,last_seen,last_scan_at,last_error) VALUES('image','old',1,1,?,''),('image','ok',1,1,?,''),('image','bad',1,1,?,'x'),('image','new',1,1,0,'')", now()-5*86400, now(), now())
+	text := func(db int64) string {
+		p, err := a.problems(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s []string
+		for _, x := range p {
+			s = append(s, x.Text)
+		}
+		return strings.Join(s, "|")
+	}
+	s := text(now() - 6*86400)
+	for _, want := range []string{"1 target has no current scan", "1 target has a failed", "data is 6 days old"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%q is not in %q", want, s)
+		}
+	}
+	a.setSetting("rescan_hours", "0")
+	if s := text(now() - 6*86400); strings.Contains(s, "current scan") || strings.Contains(s, "days old") {
+		t.Error("without a schedule, old scans are normal:", s)
+	}
+}

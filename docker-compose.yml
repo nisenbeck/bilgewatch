@@ -40,6 +40,8 @@ services:
     volumes:
       - data:/data
       - docker-ro:/run/docker-ro
+      # Tägliche Sicherung. Den Ordner legt Docker an, er gehört root.
+      - ./backup:/backup
 
       # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
       # Zum Abschalten die drei Zeilen entfernen.

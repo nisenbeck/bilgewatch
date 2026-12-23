@@ -182,10 +182,11 @@ function fixTimeCard(s) {
   ], s.fix_times));
 }
 async function dashboard() {
-  const s = await api('summary?scope=' + scope.value), c = s.counts, t = s.targets;
+  const [s, { problems }] = await Promise.all([api('summary?scope=' + scope.value), api('status')]), c = s.counts, t = s.targets;
   const tile = (l, v, d, href) => h('a', { class: 'card tile', href }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, num(v)), h('div', { class: 'd' }, d));
   return [
     head('Dashboard', scanAll()),
+    problems.map((p) => h('div', { class: 'note bad', role: 'alert' }, h('p', {}, p.text + ' ', p.link ? h('a', { href: p.link }, p.link_text) : null))),
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'grid tiles' },
       tile('Act now', c.urgent, `CVEs, ${num(c.kev)} with known attacks`, link('findings', { urgent: '1' })),
@@ -785,7 +786,19 @@ async function settings() {
     h('h2', { style: 'margin-top:12px' }, 'Newer images'), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch asks the registry of each image one time each day. It does not send the names of images that were built here to Docker Hub.'),
     chk('check_updates', 'Look for newer images and versions'), chk('scan_upgrades', 'Scan the newer versions of images that are in use and end of life'),
     h('div', {}, h('button', { class: 'p' }, 'Save')));
-  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), await registryCard())];
+  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), h('div', { class: 'grid', style: 'margin:0;align-content:start' }, await registryCard(), await backupCard()))];
+}
+async function backupCard() {
+  const b = await api('backups');
+  const restore = (x) => act(async () => {
+    if (!confirm(`Replace all present data with the backup of ${time(x.time)}? Bilgewatch first makes a backup of the present state, then it starts again and scans all targets.`)) return;
+    await api(`backups/${x.name}/restore`, 'POST'); toast('Bilgewatch starts again. The page loads in some seconds.');
+    for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 1500)); if (i && await fetch('api/status').then((r) => r.ok, () => false)) { location.reload(); return; } }
+    toast('Bilgewatch did not start again. Look at the container log.');
+  });
+  return h('div', { class: 'card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, 'Backup'), h('span', { class: 'sp' }), b.on && b.ready ? h('button', { onclick: act(async () => { await api('backups', 'POST'); toast('The backup is ready.'); render(); }) }, 'Back up now') : null),
+    h('p', { class: 'm' }, !b.on ? 'Backups are off (BACKUP_DIR=off).' : !b.ready ? 'The backup folder is not available. Examine the volumes in docker-compose.yml.' : `Bilgewatch makes one backup each day and keeps the last ${b.keep}. A backup contains exceptions, settings, findings and history, but no registry logins.`),
+    b.on && b.ready ? table([{ h: 'Date', f: (x) => time(x.time) }, { h: 'Size', n: 1, f: (x) => size(x.size) }, { h: '', f: (x) => h('a', { class: 'btn', href: 'api/backups/' + x.name, download: true, 'aria-label': 'Download the backup of ' + time(x.time) }, 'Download') }, { h: '', label: 'Restore', f: (x) => h('button', { onclick: restore(x), 'aria-label': 'Restore the backup of ' + time(x.time) }, 'Restore') }], b.items, { id: 'backup', empty: 'No backup yet.' }) : null);
 }
 async function registryCard() {
   const items = await api('registries');
@@ -837,7 +850,7 @@ async function poll() {
       cur ? h('p', {}, h('b', {}, 'Scan runs: '), h('a', { href: '#/target/' + cur.target_id }, cur.name), s.queued ? ` (${num(s.queued)} in queue)` : '') : h('p', {}, 'No scan runs.'),
       s.next_run && !cur ? h('p', {}, 'Next rescan: ' + time(s.next_run)) : null,
       s.db_updated ? h('p', {}, 'Vulnerability data: ' + ago(s.db_updated)) : null,
-      s.docker_error ? h('p', { style: 'color:var(--bad)', title: s.docker_error }, 'No connection to Docker.') : null,
+      s.problems.length ? h('p', {}, h('a', { href: '#/', style: 'color:var(--bad)' }, `${count(s.problems.length, 'problem')} with Bilgewatch`)) : null,
       s.feeds_error ? h('p', { style: 'color:var(--bad)', title: s.feeds_error }, 'The threat data update failed.') : null,
       s.user ? h('p', {}, s.user) : null].filter(Boolean));
     const changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== cur?.id);

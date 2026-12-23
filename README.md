@@ -124,6 +124,9 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 ## Betrieb
 
 - **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Während eines Scans kommt etwa die Größe des Images dazu.
+- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14. Unter Settings lassen sich Sicherungen anlegen, herunterladen und wiederherstellen. Registry-Zugänge sind nicht enthalten. Der Ordner liegt auf demselben Rechner, für den Ernstfall sollte ihn das normale Server-Backup mitnehmen.
+- **Umzug auf einen anderen Host:** Sicherungsdatei dort mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und unter Settings wiederherstellen.
+- **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
 - **Scanner aktualisieren:** `TRIVY_VERSION`, `SYFT_VERSION` und `GRYPE_VERSION` im `Dockerfile` anheben, dann `docker compose build --pull && docker compose up -d`. Die Schwachstellendaten holen sich die Scanner selbst.
 - **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.

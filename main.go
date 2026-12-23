@@ -23,9 +23,9 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret string
-	AllowedHosts                                                                                     []string
-	Feeds                                                                                            bool
+	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir string
+	AllowedHosts                                                                                                []string
+	Feeds                                                                                                       bool
 }
 
 func env(k, def string) string {
@@ -46,6 +46,7 @@ func loadConfig() Config {
 		UserHeader:   env("USER_HEADER", "X-Forwarded-User"),
 		DockerConfig: os.Getenv("DOCKER_CONFIG"),
 		ProxySecret:  env("PROXY_SECRET", ""),
+		BackupDir:    env("BACKUP_DIR", "/backup"),
 		Feeds:        env("THREAT_FEEDS", "on") != "off",
 	}
 	for _, h := range strings.Split(env("ALLOWED_HOSTS", ""), ",") {
@@ -111,13 +112,19 @@ func serve(ctx context.Context, cfg Config) error {
 			return err
 		}
 	}
-	db, err := openDB(filepath.Join(cfg.DataDir, "bilgewatch.db"))
+	dbPath := filepath.Join(cfg.DataDir, "bilgewatch.db")
+	if err := applyRestore(cfg.DataDir, dbPath); err != nil {
+		return err
+	}
+	db, err := openDB(dbPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	app := &App{cfg: cfg, db: db, docker: NewDocker(cfg.DockerHost), wake: make(chan struct{}, 1)}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	app := &App{stop: stop, cfg: cfg, db: db, docker: NewDocker(cfg.DockerHost), wake: make(chan struct{}, 1)}
 	if err := app.recoverScans(); err != nil {
 		return err
 	}

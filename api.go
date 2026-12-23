@@ -66,6 +66,10 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("GET /api/graph", handle(a.getGraph))
 	api.HandleFunc("GET /api/graph/{id}", handle(a.getGraphTarget))
 	api.HandleFunc("POST /api/upgrades", handle(a.postUpgrades))
+	api.HandleFunc("GET /api/backups", handle(a.getBackups))
+	api.HandleFunc("POST /api/backups", handle(a.postBackup))
+	api.HandleFunc("GET /api/backups/{name}", handle(a.getBackup))
+	api.HandleFunc("POST /api/backups/{name}/restore", handle(a.postRestore))
 	api.HandleFunc("GET /api/tags", handle(a.getTags))
 	api.HandleFunc("GET /api/registries", handle(a.getRegistries))
 	api.HandleFunc("POST /api/registries", handle(a.addRegistry))
@@ -190,7 +194,9 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if b, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "cache/db/metadata.json")); err == nil && json.Unmarshal(b, &meta) == nil {
 		queue["db_updated"] = meta.UpdatedAt.Unix()
 	}
-	return queue, nil
+	updated, _ := queue["db_updated"].(int64)
+	queue["problems"], err = a.problems(updated)
+	return queue, err
 }
 
 const (

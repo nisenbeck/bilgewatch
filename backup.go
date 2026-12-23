@@ -1,0 +1,338 @@
+package main
+
+import (
+	"compress/gzip"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A backup is one compressed copy of the database: exceptions, settings, targets, findings and history.
+// The registry logins are in a different file and are not part of it.
+
+const keepBackups = 14
+
+var backupName = regexp.MustCompile(`^bilgewatch-\d{8}-\d{6}\.db\.gz$`)
+
+func (a *App) backupsOn() bool { return a.cfg.BackupDir != "off" }
+
+type backupFile struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	Time int64  `json:"time"`
+}
+
+// backups returns the files in the backup directory, newest first.
+func (a *App) backups() ([]backupFile, error) {
+	es, err := os.ReadDir(a.cfg.BackupDir)
+	if err != nil {
+		return nil, err
+	}
+	out := []backupFile{}
+	for _, e := range es {
+		if !backupName.MatchString(e.Name()) || !e.Type().IsRegular() {
+			continue
+		}
+		st, err := e.Info()
+		if err != nil {
+			continue
+		}
+		t, err := time.ParseInLocation("20060102-150405", e.Name()[11:26], time.Local)
+		if err != nil {
+			continue
+		}
+		out = append(out, backupFile{e.Name(), st.Size(), t.Unix()})
+	}
+	slices.SortFunc(out, func(x, y backupFile) int { return strings.Compare(y.Name, x.Name) })
+	return out, nil
+}
+
+func (a *App) backup() (err error) {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+	defer func() {
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		a.setSetting("backup_error", msg)
+	}()
+	tmp, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "tmp"), "backup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	// VACUUM INTO makes a complete copy, also while a scan writes.
+	plain := filepath.Join(tmp, "copy.db")
+	if _, err := a.db.Exec("VACUUM INTO ?", plain); err != nil {
+		return err
+	}
+	f, err := os.Open(plain)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := gzipFile(f, filepath.Join(a.cfg.BackupDir, "bilgewatch-"+time.Now().Format("20060102-150405")+".db.gz")); err != nil {
+		return err
+	}
+	all, err := a.backups()
+	if err != nil {
+		return err
+	}
+	for _, old := range all[min(keepBackups, len(all)):] {
+		os.Remove(filepath.Join(a.cfg.BackupDir, old.Name))
+	}
+	return nil
+}
+
+// dailyBackup makes a backup if the newest one is not from today.
+func (a *App) dailyBackup() {
+	if !a.backupsOn() {
+		return
+	}
+	all, err := a.backups()
+	if err == nil && len(all) > 0 && time.Unix(all[0].Time, 0).Format("2006-01-02") == time.Now().Format("2006-01-02") {
+		return
+	}
+	if err := a.backup(); err != nil {
+		log.Printf("backup: %v", err)
+	}
+}
+
+func restoreFile(dataDir string) string { return filepath.Join(dataDir, "restore.db") }
+
+// prepareRestore checks a backup and puts it next to the database. The next start uses it.
+func (a *App) prepareRestore(name string) error {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+	src, err := os.Open(filepath.Join(a.cfg.BackupDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return httpError{404, "This backup does not exist."}
+	} else if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmp, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "tmp"), "restore-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	plain := filepath.Join(tmp, "copy.db")
+	if err := gunzip(src, plain); err != nil {
+		return bad("The backup file is damaged: %v", err)
+	}
+	if err := checkBackup(plain); err != nil {
+		return bad("This backup cannot be used: %v", err)
+	}
+	db, err := openDB(plain) // This also updates a backup from an earlier version.
+	if err != nil {
+		return bad("This backup cannot be used: %v", err)
+	}
+	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	return os.Rename(plain, restoreFile(a.cfg.DataDir))
+}
+
+func gunzip(src io.Reader, dst string) error {
+	z, err := gzip.NewReader(src)
+	if err != nil {
+		return err
+	}
+	w, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	const limit = 4 << 30
+	n, err := io.Copy(w, io.LimitReader(z, limit))
+	if err == nil && n == limit {
+		err = errors.New("the file is too large")
+	}
+	return errors.Join(err, w.Close())
+}
+
+func checkBackup(path string) error {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var result string
+	if err := db.QueryRow("PRAGMA quick_check").Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return errors.New(result)
+	}
+	var version, tables, code int
+	if err := db.QueryRow("SELECT (SELECT user_version FROM pragma_user_version),COUNT(CASE WHEN type='table' AND name IN('targets','findings','ignores','settings') THEN 1 END),COUNT(CASE WHEN type IN('trigger','view') THEN 1 END) FROM sqlite_master").Scan(&version, &tables, &code); err != nil {
+		return err
+	}
+	switch {
+	case tables != 4 || code != 0:
+		return errors.New("it is not a Bilgewatch database")
+	case version > len(migrations):
+		return errors.New("it is from a newer version of Bilgewatch")
+	}
+	return nil
+}
+
+// applyRestore runs at the start, before the database is open.
+func applyRestore(dataDir, dbPath string) error {
+	if _, err := os.Stat(restoreFile(dataDir)); err != nil {
+		return nil
+	}
+	for _, f := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	// The reports belong to target numbers of the earlier database. The next scan makes new ones.
+	reports, _ := filepath.Glob(filepath.Join(dataDir, "reports", "*.json.gz"))
+	for _, f := range reports {
+		os.Remove(f)
+	}
+	log.Print("a backup replaces the database")
+	return os.Rename(restoreFile(dataDir), dbPath)
+}
+
+func (a *App) getBackups(http.ResponseWriter, *http.Request) (any, error) {
+	if !a.backupsOn() {
+		return map[string]any{"on": false, "items": []backupFile{}}, nil
+	}
+	items, err := a.backups()
+	if err != nil {
+		items = []backupFile{}
+	}
+	return map[string]any{"on": true, "items": items, "keep": keepBackups, "ready": err == nil}, nil
+}
+
+func (a *App) postBackup(http.ResponseWriter, *http.Request) (any, error) {
+	if !a.backupsOn() {
+		return nil, bad("Backups are off.")
+	}
+	if err := a.backup(); err != nil {
+		return nil, httpError{500, "The backup failed: " + err.Error()}
+	}
+	return okay, nil
+}
+
+func (a *App) backupPath(r *http.Request) (string, error) {
+	name := r.PathValue("name")
+	if !a.backupsOn() || !backupName.MatchString(name) {
+		return "", bad("This is not a valid backup name.")
+	}
+	return name, nil
+}
+
+func (a *App) getBackup(w http.ResponseWriter, r *http.Request) (any, error) {
+	name, err := a.backupPath(r)
+	if err != nil {
+		return nil, err
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	http.ServeFile(w, r, filepath.Join(a.cfg.BackupDir, name))
+	return nil, nil
+}
+
+func (a *App) postRestore(_ http.ResponseWriter, r *http.Request) (any, error) {
+	name, err := a.backupPath(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.prepareRestore(name); err != nil {
+		return nil, err
+	}
+	// Keep the present state, so that a user can undo the restore.
+	if err := a.backup(); err != nil {
+		os.Remove(restoreFile(a.cfg.DataDir))
+		return nil, httpError{500, "The restore did not start, because the backup of the present state failed: " + err.Error()}
+	}
+	log.Printf("restore of %s requested by %q", name, a.user(r))
+	time.AfterFunc(500*time.Millisecond, a.stop) // Docker starts the container again.
+	return okay, nil
+}
+
+// ---- Self monitoring ----
+
+type problem struct {
+	Text string `json:"text"`
+	Link string `json:"link"`
+	Name string `json:"link_text"`
+}
+
+func (a *App) problems(dbUpdated int64) ([]problem, error) {
+	out := []problem{}
+	add := func(link, name, f string, args ...any) {
+		out = append(out, problem{fmt.Sprintf(f, args...), link, name})
+	}
+	t := now()
+	const hour = 3600
+	var hours int64
+	fmt.Sscan(a.setting("rescan_hours"), &hours)
+
+	a.mu.Lock()
+	if a.dockerErr != "" {
+		add("", "", "Bilgewatch cannot read the data of Docker, so the inventory is not current: %s", a.dockerErr)
+	}
+	a.mu.Unlock()
+
+	var late, failed, largest int64
+	if err := a.db.QueryRow(`SELECT COUNT(CASE WHEN ?1>0 AND t.last_scan_at>0 AND t.last_scan_at<?2-(2*?1+24)*3600`+scopeSQL(a.setting("scan_scope"))+` THEN 1 END),
+		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, hours, t).Scan(&late, &failed, &largest); err != nil {
+		return nil, err
+	}
+	if late > 0 {
+		add("#/scans", "Show the scans", "%s no current scan. The automatic rescans do not keep the schedule.", have(late))
+	}
+	if failed > 0 {
+		add("#/inventory?show=failed", "Show them", "%s a failed or incomplete scan.", have(failed))
+	}
+	// Trivy gets new data at the start of a scan. Without rescans, old data is normal.
+	if limit := 72 + hours; hours > 0 && dbUpdated > 0 && t-dbUpdated > limit*hour {
+		add("", "", "The vulnerability data is %d days old. The download possibly fails.", (t-dbUpdated)/86400)
+	}
+	if a.cfg.Feeds {
+		var last int64
+		fmt.Sscan(a.setting("feed_threats"), &last)
+		if msg := a.setting("feeds_error"); msg != "" && t-last > 72*hour {
+			add("", "", "The data about known attacks is not current: %s", msg)
+		}
+	}
+	// A scan of a local image needs approximately this space for the export.
+	if free, ok := freeSpace(a.cfg.DataDir); ok {
+		if need := max(5<<30, largest+largest/5+minFree); free < need {
+			add("#/actions?tab=cleanup", "Clean up", "Only %.1f GB of disk space are free. The scan of the largest image needs %.1f GB.", float64(free)/1e9, float64(largest+largest/5+minFree)/1e9)
+		}
+	}
+	if a.backupsOn() {
+		all, err := a.backups()
+		switch {
+		case err != nil:
+			add("#/settings", "Settings", "There is no backup: the backup folder is not available.")
+		case a.setting("backup_error") != "":
+			add("#/settings", "Settings", "The last backup failed: %s", a.setting("backup_error"))
+		case len(all) > 0 && t-all[0].Time > 48*hour:
+			add("#/settings", "Settings", "The newest backup is %d days old.", (t-all[0].Time)/86400)
+		}
+	}
+	return out, nil
+}
+
+func have(n int64) string {
+	if n == 1 {
+		return "1 target has"
+	}
+	return fmt.Sprintf("%d targets have", n)
+}
