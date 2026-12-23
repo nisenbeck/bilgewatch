@@ -57,9 +57,13 @@ func listBackups(dir string) ([]backupFile, error) {
 }
 
 // backup sends a copy of the database to the backup keeper. This process cannot write to the folder.
-func (a *App) backup() (err error) {
+func (a *App) backup() error {
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
+	return a.backupLocked()
+}
+
+func (a *App) backupLocked() (err error) {
 	defer func() {
 		msg := ""
 		if err != nil {
@@ -120,7 +124,9 @@ func (a *App) dailyBackup() {
 
 func restoreFile(dataDir string) string { return filepath.Join(dataDir, "restore.db") }
 
-// prepareRestore checks a backup and puts it next to the database. The next start uses it.
+// prepareRestore checks a backup, saves the present state and then puts the checked file next to
+// the database. The next start uses it. The rename is the last step: if the program stops before it,
+// nothing changes.
 func (a *App) prepareRestore(name string) error {
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
@@ -147,9 +153,14 @@ func (a *App) prepareRestore(name string) error {
 	if err != nil {
 		return bad("This backup cannot be used: %v", err)
 	}
-	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+	// The copy can contain the error of the backup before it. This error is not current.
+	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
 	if err := errors.Join(err, db.Close()); err != nil {
 		return err
+	}
+	// Keep the present state, so that a user can undo the restore.
+	if err := a.backupLocked(); err != nil {
+		return httpError{500, "The restore did not start, because the backup of the present state failed: " + err.Error()}
 	}
 	return os.Rename(plain, restoreFile(a.cfg.DataDir))
 }
@@ -264,11 +275,6 @@ func (a *App) postRestore(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := a.prepareRestore(name); err != nil {
 		return nil, err
 	}
-	// Keep the present state, so that a user can undo the restore.
-	if err := a.backup(); err != nil {
-		os.Remove(restoreFile(a.cfg.DataDir))
-		return nil, httpError{500, "The restore did not start, because the backup of the present state failed: " + err.Error()}
-	}
 	log.Printf("restore of %s requested by %q", name, a.user(r))
 	time.AfterFunc(500*time.Millisecond, a.stop) // Docker starts the container again.
 	return okay, nil
@@ -298,13 +304,18 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 	}
 	a.mu.Unlock()
 
-	var late, failed, largest int64
-	if err := a.db.QueryRow(`SELECT COUNT(CASE WHEN ?1>0 AND t.last_scan_at>0 AND t.last_scan_at<?2-(2*?1+24)*3600`+scopeSQL(a.setting("scan_scope"))+` THEN 1 END),
-		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, hours, t).Scan(&late, &failed, &largest); err != nil {
+	var stuck, failed, largest int64
+	if err := a.db.QueryRow(`SELECT (SELECT COUNT(*) FROM scans WHERE status IN('queued','running') AND queued_at<?),
+		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, t-24*hour).Scan(&stuck, &failed, &largest); err != nil {
 		return nil, err
 	}
-	if late > 0 {
-		add("#/scans", "Show the scans", "%s no current scan. The automatic rescans do not keep the schedule.", have(late))
+	// The age of the last good scan is not a sign for this: a scan can fail each day, and a target
+	// can come into the scope after the last full run.
+	if next := a.nextFullRun(); !next.IsZero() && t-next.Unix() > 2*hour {
+		add("#/scans", "Show the scans", "The automatic rescan is late. It was due on %s.", next.Format("2006-01-02 at 15:04"))
+	}
+	if stuck > 0 {
+		add("#/scans", "Show the scans", "The queue is slow: %d of its scans did not finish in 24 hours.", stuck)
 	}
 	if failed > 0 {
 		add("#/inventory?show=failed", "Show them", "%s a failed or incomplete scan.", have(failed))
@@ -323,7 +334,7 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 	// A scan of a local image needs approximately this space for the export.
 	if free, ok := freeSpace(a.cfg.DataDir); ok {
 		if need := max(5<<30, largest+largest/5+minFree); free < need {
-			add("#/actions?tab=cleanup", "Clean up", "Only %.1f GB of disk space are free. The scan of the largest image needs %.1f GB.", float64(free)/1e9, float64(largest+largest/5+minFree)/1e9)
+			add("#/actions?tab=cleanup", "Clean up", "Only %.1f GB of disk space are free. The scans can need %.1f GB.", float64(free)/1e9, float64(need)/1e9)
 		}
 	}
 	if a.backupsOn() {

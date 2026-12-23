@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -758,6 +759,7 @@ func TestBackupAndRestore(t *testing.T) {
 	stopped := make(chan bool, 1)
 	a.stop = func() { stopped <- true }
 	a.db.Exec("INSERT INTO ignores(rule,reason,created_at) VALUES('CVE-1','accepted',1)")
+	a.setSetting("backup_error", "an old error") // The first backup contains it.
 	a.cfg.BackupSocket = d + "/keeper.sock"
 	if w := call(h, "POST", "/api/backups", ""); w.Code != 500 {
 		t.Error("a backup without the keeper must fail:", w.Code)
@@ -802,6 +804,27 @@ func TestBackupAndRestore(t *testing.T) {
 	if w := call(h, "POST", "/api/backups/bilgewatch-20200102-000000.db.gz/restore", ""); w.Code != 400 {
 		t.Error("damaged file:", w.Code)
 	}
+	// The restore file must not exist before the present state is safe. A crash would apply it.
+	early, keeper := false, a.cfg.BackupSocket
+	a.cfg.BackupSocket = d + "/full.sock"
+	l, err := net.Listen("unix", a.cfg.BackupSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := os.Stat(restoreFile(d))
+		early = err == nil
+		http.Error(w, "the disk is full", 500)
+	})}
+	go full.Serve(l)
+	defer full.Close()
+	if w := call(h, "POST", "/api/backups/"+all[0].Name+"/restore", ""); w.Code != 500 || !strings.Contains(w.Body.String(), "disk is full") {
+		t.Error("restore without a backup of the present state:", w.Code, w.Body)
+	}
+	if _, err := os.Stat(restoreFile(d)); early || err == nil {
+		t.Error("the restore file came too early, or it stayed after the error:", early, err)
+	}
+	a.cfg.BackupSocket = keeper
 	time.Sleep(1100 * time.Millisecond) // The name of a backup has seconds.
 	if w := call(h, "POST", "/api/backups/"+all[0].Name+"/restore", ""); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
@@ -820,6 +843,10 @@ func TestBackupAndRestore(t *testing.T) {
 	var reason, eng string
 	if err := db.QueryRow("SELECT reason,(SELECT value FROM settings WHERE key='engine') FROM ignores").Scan(&reason, &eng); err != nil || reason != "accepted" || eng != "restore" {
 		t.Error(err, reason, eng)
+	}
+	var old string
+	if db.QueryRow("SELECT value FROM settings WHERE key='backup_error'").Scan(&old); old != "" {
+		t.Error("an old backup error came back:", old)
 	}
 	if _, err := os.Stat(d + "/reports/1.json.gz"); err == nil {
 		t.Error("an old report must go away")
@@ -845,13 +872,26 @@ func TestProblems(t *testing.T) {
 		return strings.Join(s, "|")
 	}
 	s := text(now() - 6*86400)
-	for _, want := range []string{"1 target has no current scan", "1 target has a failed", "data is 6 days old"} {
+	if strings.Contains(s, "rescan") {
+		t.Error("an old scan alone is not a late rescan:", s)
+	}
+	for _, want := range []string{"1 target has a failed", "data is 6 days old"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("%q is not in %q", want, s)
 		}
 	}
+	last := func(ago int64) { a.setSetting("last_full_run", strconv.FormatInt(now()-ago, 10)) }
+	last(3600)
+	if s := text(0); strings.Contains(s, "rescan") {
+		t.Error("the last full run was one hour ago:", s)
+	}
+	last(3 * 86400)
+	a.db.Exec("INSERT INTO scans(target_id,status,trigger,queued_at) VALUES(1,'queued','x',?),(2,'queued','x',?),(3,'failed','x',1)", now()-2*86400, now())
+	if s := text(0); !strings.Contains(s, "rescan is late") || !strings.Contains(s, "1 of its scans") {
+		t.Error("a schedule that stopped:", s)
+	}
 	a.setSetting("rescan_hours", "0")
-	if s := text(now() - 6*86400); strings.Contains(s, "current scan") || strings.Contains(s, "days old") {
+	if s := text(now() - 6*86400); strings.Contains(s, "rescan") || strings.Contains(s, "days old") {
 		t.Error("without a schedule, old scans are normal:", s)
 	}
 }
@@ -931,5 +971,47 @@ func TestFailedScanIsNotRepeated(t *testing.T) {
 	a.db.Exec("UPDATE targets SET image_id='newer'")
 	if a.queueNew(); scans() != 2 {
 		t.Error("a different image needs a scan")
+	}
+}
+
+// The labels of a container count only if its image is known. Else a deleted image could set them.
+func TestLabelsOfUnknownImage(t *testing.T) {
+	images := "[]"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/images/json":
+			io.WriteString(w, images)
+		case "/containers/json":
+			io.WriteString(w, `[{"Id":"abc","Names":["/x"],"ImageID":"sha256:1","State":"exited","Labels":{"com.docker.compose.project":"p","com.docker.compose.project.working_dir":"/srv/p"}}]`)
+		default:
+			io.WriteString(w, `{"Id":"abc","Name":"/x"}`)
+		}
+	}))
+	defer s.Close()
+	d := NewDocker("tcp://" + strings.TrimPrefix(s.URL, "http://"))
+	for _, want := range []string{"", "/srv/p"} {
+		inv, err := d.Inventory(context.Background())
+		if err != nil || len(inv.Containers) != 1 || inv.Containers[0].Workdir != want {
+			t.Errorf("want %q: %+v %v", want, inv, err)
+		}
+		images = `[{"Id":"sha256:1"}]`
+	}
+}
+
+func TestGraphIsComplete(t *testing.T) {
+	a, h := testApp(t)
+	for _, q := range []string{
+		"INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(1,'image','a',1,1),(2,'image','b',1,1)",
+		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO rules(id,class) SELECT 'CVE-'||i,'vuln' FROM n",
+		"INSERT INTO findings(target_id,fp,class,rule,pkg,eco,sev,first_seen,last_seen) SELECT t.id,r.id,'vuln',r.id,'chrome','binary',3,1,1 FROM rules r,targets t",
+	} {
+		if _, err := a.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []any
+	json.Unmarshal(call(h, "GET", "/api/graph?pkg=chrome&eco=binary", "").Body.Bytes(), &got)
+	if len(got) != 6000 {
+		t.Errorf("%d of 6000 paths", len(got))
 	}
 }

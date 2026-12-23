@@ -250,6 +250,7 @@ func (a *App) upgradeList(scope string, id int64) ([]map[string]any, error) {
 // ---- Map ----
 
 // getGraph returns the paths from each target to one CVE, to one package, or to all urgent CVEs.
+// The list has no limit: the page says that it shows all paths, and it folds long lists.
 func (a *App) getGraph(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	cond, args := urgent, []any{}
@@ -259,7 +260,7 @@ func (a *App) getGraph(_ http.ResponseWriter, r *http.Request) (any, error) {
 		cond, args = "f.class='vuln' AND f.pkg=? AND f.eco=?", []any{s, q.Get("eco")}
 	}
 	return rows(a.db, "SELECT f.target_id,f.class,f.pkg,f.eco,f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,MAX(f.fixed<>'') fixable"+fromOpen+open+scopeSQL(q.Get("scope"))+
-		" AND "+cond+" GROUP BY f.target_id,f.pkg,f.eco,f.rule ORDER BY r.kev DESC,sev DESC,r.epss DESC LIMIT 5000", args...)
+		" AND "+cond+" GROUP BY f.target_id,f.pkg,f.eco,f.rule ORDER BY r.kev DESC,sev DESC,r.epss DESC", args...)
 }
 
 // getGraphTarget returns the packages of one target with their risk.

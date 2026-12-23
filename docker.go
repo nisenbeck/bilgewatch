@@ -236,7 +236,10 @@ func (d *Docker) Inventory(ctx context.Context) (*inventory, error) {
 			return nil, err // An incomplete list would mark containers as removed.
 		}
 		exposed[c.ID] = len(x.publicPorts()) > 0 || x.HostConfig.NetworkMode == "host"
-		l := c.compose(imageLabels[c.ImageID])
+		var l composeLabels
+		if im, ok := imageLabels[c.ImageID]; ok { // Without the image, nobody can tell who set the labels.
+			l = c.compose(im)
+		}
 		inv.Containers = append(inv.Containers, containerTarget{Name: c.name(), Hash: x.hash(), ImageName: c.Image, Running: c.State == "running", Exposed: exposed[c.ID],
 			Project: l.Project, Service: l.Service, Workdir: l.Workdir})
 		kept, wanted = append(kept, c), append(wanted, x.Config.Image)

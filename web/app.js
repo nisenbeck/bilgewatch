@@ -580,18 +580,19 @@ async function inventory({ q }) {
 async function targetPage({ id, q }) {
   const d = await api('targets/' + id), t = d.target, c = d.counts, tab = q.get('tab') || 'overview';
   const isImage = ['image', 'registry', 'candidate'].includes(t.kind), isContainer = t.kind === 'container';
+  const onMap = !!(t.present && t.enabled) && t.kind !== 'candidate';
   const tabs = [['overview', 'Overview'], ['findings', `Findings (${num(c.total)})`], !isContainer && ['packages', `Packages (${num(t.pkg_count)})`], isImage && ['layers', `Layers (${d.layers.length})`], ['scans', 'Scan history']].filter(Boolean);
   const reload = () => render();
   let content;
-  if (tab === 'findings') content = await findingsList(q, { target: id });
-  else if (tab === 'packages') content = await packageList(q, id, d.ecosystems);
+  if (tab === 'findings') content = await findingsList(q, { target: id }, onMap);
+  else if (tab === 'packages') content = await packageList(q, id, d.ecosystems, onMap);
   else if (tab === 'layers') content = layersTab(d);
   else if (tab === 'scans') content = h('div', { class: 'card' }, scanTable(d.scans));
   else content = overview(d);
   return [
     h('div', { class: 'm' }, h('a', { href: '#/inventory' }, 'Inventory'), ' / ', KIND[t.kind]),
     head(t.name, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null,
-      t.present ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Map') : null,
+      onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Map') : null,
       isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null, t.enabled ? null : tag('Excluded'),
       d.has_report ? h('a', { class: 'btn', href: `api/targets/${id}/sbom`, download: true }, 'SBOM (CycloneDX)') : null,
       t.kind === 'registry' ? h('button', { onclick: act(async () => { if (confirm(`Delete ${t.name} and its results?`)) { await api('targets/' + id, 'DELETE'); location.hash = '#/inventory'; } }) }, 'Delete') : null,
@@ -671,7 +672,7 @@ function pager(r, q) {
 }
 const ruleLink = (id, ctx) => h('a', { class: 'nw', href: location.hash || '#/', onclick: (e) => { e.preventDefault(); openRule(id, ctx); } }, id);
 
-async function findingsList(q, fixed = {}) {
+async function findingsList(q, fixed = {}, onMap = true) {
   const p = new URLSearchParams(q); p.delete('tab');
   if (!fixed.target) p.set('scope', scope.value);
   for (const [k, v] of Object.entries(fixed)) p.set(k, v);
@@ -700,7 +701,7 @@ async function findingsList(q, fixed = {}) {
       { h: 'EPSS', n: 1, k: 'epss', title: 'Probability of an attack in the next 30 days', f: (f) => pct(f.epss) },
       ...(fixed.target ? [] : [grouped ? { h: 'Targets', n: 1, k: 'targets', f: (f) => num(f.targets) } : { h: 'Target', k: 'target', f: (f) => h('a', { href: '#/target/' + f.target_id }, f.target) }]),
       { h: q.get('state') === 'resolved' && !grouped ? 'Resolved' : 'First seen', k: q.get('state') === 'resolved' && !grouped ? 'resolved_at' : 'first_seen', desc: 1, c: 'nw', f: (f) => day(q.get('state') === 'resolved' && !grouped ? f.resolved_at : f.first_seen) },
-      ...(['resolved', 'ignored'].includes(q.get('state')) ? [] : [mapCol((f) => [{ cve: f.rule }, f.rule])]),
+      ...(!onMap || ['resolved', 'ignored'].includes(q.get('state')) ? [] : [mapCol((f) => [{ cve: f.rule }, f.rule])]),
     ], r.items, { q, click: (f) => openRule(f.rule, f), empty: 'No finding agrees with the filter.' }), pager(r, q)),
   ];
 }
@@ -740,7 +741,7 @@ async function openRule(id, ctx = {}) {
 async function findings({ q }) { return [head('Findings'), await findingsList(q)]; }
 
 // ---- Packages ----
-async function packageList(q, target, ecos) {
+async function packageList(q, target, ecos, onMap = true) {
   const p = new URLSearchParams({ q: q.get('q') || '', eco: q.get('eco') || '', page: q.get('page') || '0', target: target || '', sort: q.get('sort') || '', dir: q.get('dir') || '' });
   const r = await api('packages?' + p);
   return [
@@ -748,7 +749,7 @@ async function packageList(q, target, ecos) {
     h('div', { class: 'card' }, table([
       { h: 'Package', k: 'name', f: (x) => h('b', {}, x.name) }, { h: 'Version', k: 'version', f: (x) => h('span', { class: 'mono' }, x.version) }, { h: 'Type', k: 'eco', f: (x) => x.eco },
       ...(target ? [{ h: 'Layer', n: 1, k: 'layer', f: (x) => x.layer_idx == null ? '–' : x.layer_idx + 1 }] : [{ h: 'Target', k: 'target', f: (x) => [h('a', { href: '#/target/' + x.target_id }, x.target), ' ', x.running ? tag('Running', 'good') : null] }]),
-      { h: 'Location', k: 'location', f: (x) => h('span', { class: 'm' }, x.location || 'System package') }, { h: 'License', k: 'licenses', f: (x) => h('span', { class: 'm' }, cut(x.licenses, 80)) }, mapCol((x) => x.risk ? [{ pkg: x.risk, eco: x.eco }, x.name] : null),
+      { h: 'Location', k: 'location', f: (x) => h('span', { class: 'm' }, x.location || 'System package') }, { h: 'License', k: 'licenses', f: (x) => h('span', { class: 'm' }, cut(x.licenses, 80)) }, ...(onMap ? [mapCol((x) => x.risk ? [{ pkg: x.risk, eco: x.eco }, x.name] : null)] : []),
     ], r.items, { q, empty: 'No package agrees with the search.' }), pager(r, q)),
   ];
 }

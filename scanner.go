@@ -611,12 +611,10 @@ func gzipFile(src *os.File, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer w.Close()
 	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	if _, err := io.Copy(z, src); err != nil {
-		return err
-	}
-	if err := z.Close(); err != nil {
+	_, err = io.Copy(z, src)
+	if err := errors.Join(err, z.Close(), w.Close()); err != nil {
+		os.Remove(dst + ".part")
 		return err
 	}
 	return os.Rename(dst+".part", dst)
