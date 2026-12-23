@@ -1,10 +1,12 @@
 name: bilgewatch
 
+# Ohne IMAGE in der .env baut Compose das Image hier. Mit IMAGE lädt es das fertige aus der Registry.
+
 services:
   # Reicht nur lesende Abfragen an Docker weiter und entfernt Umgebungsvariablen.
   # Nur dieser Container sieht den echten Docker-Socket, und er hat kein Netzwerk.
   docker-proxy:
-    image: bilgewatch:latest
+    image: ${IMAGE:-bilgewatch:latest}
     build: .
     command: socket-proxy
     environment:
@@ -21,7 +23,7 @@ services:
   # Schreibt die Sicherungen. Der Scanner verarbeitet fremde Dateien und darf den
   # Ordner deshalb nur lesen. So kann er alte Sicherungen nicht löschen oder ändern.
   backup:
-    image: bilgewatch:latest
+    image: ${IMAGE:-bilgewatch:latest}
     build: .
     command: backup-keeper
     environment:
@@ -41,7 +43,7 @@ services:
     restart: unless-stopped
 
   bilgewatch:
-    image: bilgewatch:latest
+    image: ${IMAGE:-bilgewatch:latest}
     build: .
     depends_on:
       docker-proxy:
