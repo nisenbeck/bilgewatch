@@ -352,7 +352,7 @@ const ICON = {
   project: 'M12 3l9 5l-9 5l-9-5zM3 12l9 5l9-5M3 16l9 5l9-5', container: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5l8-4.5M12 12v9',
   image: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5', dir: 'M3 5h6l2 3h10v12H3z', pkg: 'M4 8h16v12H4zM4 8l3-4h10l3 4M10 12h4', cve: 'M12 3l10 18H2zM12 10v5M12 18h.01', more: 'M6 12h.01M12 12h.01M18 12h.01',
 };
-const COLS = ['Host', 'Project', 'Container', 'Image', 'Package', 'CVE'], ROW = 60, CARD = 50, CAP = 12;
+const COLS = ['Host', 'Project', 'Container', 'Image', 'Package', 'CVE'], ROW = 60, CARD = 50, CAP = 12, MOST = 500;
 const mapMore = new Set(); // Lists that the user opened completely.
 let mapFocus;
 const worst = (c) => { const i = KEYS.findIndex((k) => c[k]); return i < 0 ? null : 4 - i; };
@@ -370,9 +370,9 @@ async function mapPage({ q }) {
   // The selected target is always visible, also if the scope or a long list would hide it.
   const chosen = (t) => sel === 't:' + t.id || sel.startsWith(`k:${t.id}|`);
   const all = every.filter((t) => t.enabled && (scope.value === 'all' || t.in_use || chosen(t)));
-  const nodes = new Map(), edges = [];
+  const nodes = new Map(), edges = [], known = new Set();
   const add = (id, col, kind, title, sub, o) => { if (!nodes.has(id)) nodes.set(id, { id, col, kind, title, sub, ...o }); return id; };
-  const join = (a, b, cls) => { if (!edges.some((e) => e.a === a && e.b === b)) edges.push({ a, b, cls }); };
+  const join = (a, b, cls) => { const k = a + '\n' + b; if (!known.has(k)) { known.add(k); edges.push({ a, b, cls }); } };
   // The number of nodes in one list has a limit. The last node opens the rest.
   const capped = (parent, col, items, f) => {
     const max = mapMore.has(parent) || items.length <= CAP + 1 ? items.length : CAP;
@@ -404,15 +404,15 @@ async function mapPage({ q }) {
   if (focused) {
     // Targets share a package node only if the package has the same CVEs in all of them. If not, the map would show false paths.
     const sets = new Map(), ids = new Map();
-    for (const f of chains) { const k = `${f.target_id}|${f.eco}|${f.pkg}`; sets.set(k, [...(sets.get(k) || []), f.rule]); }
-    const groupOf = (f) => { const base = `${f.eco}|${f.pkg}`, s = sets.get(`${f.target_id}|${base}`).sort().join(); if (!ids.has(base)) ids.set(base, []); const l = ids.get(base); if (!l.includes(s)) l.push(s); return `k:${base}|${l.indexOf(s)}`; };
-    // The list starts with the most important CVEs. The last node opens the rest.
-    const rules = [...new Set(chains.map((f) => f.rule))], shown = new Set(mapMore.has('cves') || rules.length <= 31 ? rules : rules.slice(0, 30));
-    for (const f of chains) if (chosen({ id: f.target_id })) shown.add(f.rule);
-    if (shown.size < rules.length) add('more:cves', 5, 'more', `${num(rules.length - shown.size)} more`, 'Show all', { more: 'cves' });
+    for (const f of chains) { const k = `${f.target_id}|${f.eco}|${f.pkg}`; if (!sets.has(k)) sets.set(k, []); sets.get(k).push(f.rule); }
+    for (const [k, v] of sets) { const base = k.slice(k.indexOf('|') + 1), s = v.sort().join(); if (!ids.has(base)) ids.set(base, []); const l = ids.get(base); if (!l.includes(s)) l.push(s); sets.set(k, `k:${base}|${l.indexOf(s)}`); }
+    // The list starts with the most important CVEs. The last node opens the rest. A browser cannot draw thousands of nodes quickly.
+    const rules = [...new Set(chains.map((f) => f.rule))], shown = new Set(rules.slice(0, mapMore.has('cves') ? MOST : rules.length <= 31 ? 31 : 30));
+    for (const f of chains) if (shown.size < MOST && chosen({ id: f.target_id })) shown.add(f.rule);
+    if (shown.size < rules.length) add('more:cves', 5, 'more', `${num(rules.length - shown.size)} more`, ...(rules.length <= MOST ? ['Show all', { more: 'cves' }] : shown.size < MOST ? [`Show ${MOST}`, { more: 'cves' }] : ['Open the list', { href: link('findings', onePkg ? { pkg: onePkg, eco: q.get('eco') } : { urgent: '1' }) }]));
     for (const f of chains) {
       if (!nodes.has('t:' + f.target_id) || !shown.has(f.rule)) continue;
-      const k = groupOf(f), v = 'v:' + f.rule;
+      const k = sets.get(`${f.target_id}|${f.eco}|${f.pkg}`), v = 'v:' + f.rule;
       if (f.class !== 'vuln') { join('t:' + f.target_id, add(v, 5, 'cve', f.rule, CLASS[f.class], { sev: f.sev, rule: f.rule, title2: f.title })); continue; } // Settings and secrets have no package.
       join('t:' + f.target_id, add(k, 4, 'pkg', f.pkg, f.eco === 'binary' ? 'Program' : f.eco, { sev: f.sev, link: { pkg: f.pkg, eco: f.eco, class: 'vuln', ...(urgentOnly ? { urgent: '1' } : {}), group: 'none' } }));
       join(k, add(v, 5, 'cve', f.rule, f.kev ? 'Known attacks' : `EPSS ${pct(f.epss)}`, { sev: f.sev, rule: f.rule, title2: f.title }));

@@ -105,7 +105,7 @@ Beide Dateien dürfen dann nur für root lesbar sein. Der direkte Aufruf über P
 
 - Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
 - Aus Container-Daten entfernt der Proxy Umgebungsvariablen, Labels und Befehle, bevor der Scanner sie sieht. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Bilgewatch kann Docker nicht verändern und zeigt Befehle deshalb nur zum Kopieren an.
-- In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann vorhandene Sicherungen weder ändern noch löschen.
+- In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann Sicherungen weder ändern noch direkt löschen. Ein übernommener Scanner könnte aber über 14 Tage hinweg alle guten Stände durch wertlose verdrängen. Dagegen hilft nur eine Kopie auf einem anderen Rechner.
 - Alle Container laufen mit schreibgeschütztem Dateisystem und ohne Capabilities. Der Scanner hat ein Speicherlimit (`MEM_LIMIT`) und bricht ab, wenn weniger als 1 GB Plattenplatz frei ist.
 - Scanner verarbeiten fremde Dateien. Sollte ein präpariertes Image eine Lücke in Trivy, Syft oder Grype ausnutzen, käme es an die gespeicherten Registry-Zugänge und an den Inhalt aller lokalen Images.
 - Unbekannte Hostnamen und seitenübergreifende Schreibzugriffe werden abgelehnt.

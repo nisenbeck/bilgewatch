@@ -220,8 +220,9 @@ func (a *App) kick() {
 	}
 }
 
+// recoverScans puts open scans back into the queue. The time without the program does not count as waiting.
 func (a *App) recoverScans() error {
-	_, err := a.db.Exec("UPDATE scans SET status='queued',started_at=0 WHERE status='running'")
+	_, err := a.db.Exec("UPDATE scans SET status='queued',started_at=0,queued_at=? WHERE status IN('queued','running')", now())
 	return err
 }
 

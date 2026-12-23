@@ -890,6 +890,10 @@ func TestProblems(t *testing.T) {
 	if s := text(0); !strings.Contains(s, "rescan is late") || !strings.Contains(s, "1 of its scans") {
 		t.Error("a schedule that stopped:", s)
 	}
+	a.recoverScans()
+	if s := text(0); strings.Contains(s, "of its scans") {
+		t.Error("the time before the start does not count:", s)
+	}
 	a.setSetting("rescan_hours", "0")
 	if s := text(now() - 6*86400); strings.Contains(s, "rescan") || strings.Contains(s, "days old") {
 		t.Error("without a schedule, old scans are normal:", s)

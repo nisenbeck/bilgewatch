@@ -17,7 +17,8 @@ import (
 
 // The backup keeper is a separate container without a network. Only the keeper can write to the
 // backup folder on the host. The scanner reads files from strangers: if an attacker takes control
-// of it, the attacker can add backups, but cannot change a backup or delete those of earlier days.
+// of it, the attacker can add backups, but cannot change one. Many new backups can still
+// push out the old ones: on the same day at once, and all of them after 14 days.
 
 const (
 	keepDays      = 14 // One backup for each of the last days with a backup.
