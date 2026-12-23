@@ -13,7 +13,7 @@ FROM aquasec/trivy:0.77.0 AS trivy
 FROM anchore/syft:v1.58.0 AS syft
 FROM anchore/grype:v0.124.0 AS grype
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY --from=syft /syft /usr/local/bin/syft
