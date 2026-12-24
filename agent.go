@@ -50,7 +50,7 @@ const (
 	resend      = 20 * time.Hour
 )
 
-var errUnknownHost = errors.New("Bilgewatch does not know this server")
+var errUnknownHost = errors.New("Bilgewatch refused this server")
 
 type agent struct {
 	app    *App // Only for the functions that start Trivy and Syft.
@@ -501,7 +501,7 @@ func (g *agent) call(ctx context.Context, method, path string, body []byte, hdr 
 		if w.StatusCode == 401 {
 			return nil, fmt.Errorf("%w (%s)", errUnknownHost, msg)
 		}
-		if w.StatusCode < 500 && w.StatusCode != 429 {
+		if w.StatusCode < 500 { // Also 429: the next run is in one hour.
 			return nil, last
 		}
 	}

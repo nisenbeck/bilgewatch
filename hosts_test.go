@@ -411,7 +411,7 @@ func TestAgentSends(t *testing.T) {
 		}
 		x.a.readSpool()
 	}
-	send("does not know this server")
+	send("refused this server")
 	x.enroll(tokenA, "127.0.0.1", "web1")
 	x.admin("PATCH", "/api/hosts/1", `{"accept":true}`, 200)
 	send("")

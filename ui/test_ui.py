@@ -384,7 +384,7 @@ def test_agent_update(open_page):
     page = open_page("#/hosts")
     expect(page.locator('main tr:has-text("mail")')).to_contain_text("Old agent")
     expect(page.locator('main tr:has-text("web1")')).not_to_contain_text("Old agent")
-    expect(page.locator('main tr:has-text("web1")')).to_contain_text("3 images, 1 container")
+    expect(page.locator('main tr:has-text("web1")')).to_contain_text(re.compile("3 images.*1 container", re.S))
     expect(page.locator("main pre")).to_contain_text("sudo ./bilgewatch-agent update")
 
 

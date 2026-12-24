@@ -78,7 +78,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	var err error
-	if filepath.Base(os.Args[0]) == "bilgewatch-agent" {
+	if strings.HasPrefix(filepath.Base(os.Args[0]), "bilgewatch-agent") {
 		if err := agentMain(ctx, os.Args[1:]); err != nil {
 			log.SetFlags(0)
 			log.Fatal("bilgewatch-agent: ", err)

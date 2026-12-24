@@ -812,10 +812,9 @@ async function hosts() {
     h('div', { class: 'card' }, table([
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.silent ? tag('No report', 'bad', 'The last report is more than two days old') : null, x.old ? tag('Old agent', 'acc', 'Update the agent on this host') : null)] },
       { h: 'System', s: (x) => x.os, f: (x) => [x.os, h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, f: (x) => num(x.pkg_count) },
-      { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [`${count(x.images, 'image')}, ${count(x.containers, 'container')}`, x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
+      { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, count(x.images, 'image')), h('div', { class: 'nw' }, count(x.containers, 'container')), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
       { h: 'Address', s: (x) => x.last_ip, f: (x) => [x.last_ip, h('div', { class: 'm' }, x.pin_ip ? 'Only this address' : 'Each address')] },
-      { h: 'Accepted', desc: 1, s: (x) => x.accepted_at, f: (x) => [day(x.accepted_at), h('div', { class: 'm' }, x.accepted_by)] },
       me.admin && { h: '', c: 'nw', f: (x) => [h('button', { onclick: change(x, { pin_ip: !x.pin_ip }) }, x.pin_ip ? 'Permit each address' : 'Only this address'), ' ', h('button', { onclick: remove(x) }, 'Delete')] },
     ].filter(Boolean), active, { id: 'hosts', empty: 'No other hosts.' })),
     d.on && active.some((x) => x.old) ? h('div', { class: 'card cmd-card', style: 'margin-top:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Update an agent'), h('span', { class: 'sp' }), copyBtn(() => d.update)),
