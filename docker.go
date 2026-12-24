@@ -20,8 +20,9 @@ import (
 // ---- Read-only socket proxy ----
 
 // Only these calls pass. Trivy needs inspect, history and export of images.
-// The inventory needs the image list, the container list, the container configuration and the volumes.
-var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/json|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
+// The inventory needs the image list, the container list, the container configuration, the new programs in containers and
+// the volumes.
+var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/(json|changes)|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
 
 func proxyPermits(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -51,6 +52,10 @@ func runSocketProxy(ctx context.Context, upstream, listen string, mode os.FileMo
 			return
 		}
 		if _, p, ok := strings.Cut(r.URL.Path, "/containers/"); ok {
+			if id, ok := strings.CutSuffix(p, "/changes"); ok {
+				servePrograms(w, r, daemon, id)
+				return
+			}
 			serveContainers(w, r, daemon, p == "json")
 			return
 		}
@@ -202,6 +207,8 @@ type containerTarget struct {
 	// somebody pulled or built it, but the container still uses the old one.
 	Wanted  string
 	Inspect containerInspect
+
+	Programs *containerPrograms `json:",omitempty"` // Empty if the agent did not look into the container.
 }
 
 type inventory struct {

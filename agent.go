@@ -42,7 +42,7 @@ const agentProtocol = "3"
 
 // agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
 // tells if somebody forgot it.
-const agentRevision = 3
+const agentRevision = 4
 
 func agentVersion() string {
 	return fmt.Sprintf("%s-%s-%s-%d", agentProtocol, trivyHash[:min(8, len(trivyHash))], syftHash[:min(8, len(syftHash))], agentRevision)
@@ -106,6 +106,10 @@ type sentState struct {
 
 	Volumes   map[string]int64 `json:"volumes,omitempty"` // The size of each volume
 	VolumesAt int64            `json:"volumes_at,omitempty"`
+
+	System     *integrity                  `json:"system,omitempty"`
+	SystemAt   int64                       `json:"system_at,omitempty"`
+	Containers map[string]checkedContainer `json:"containers,omitempty"`
 }
 
 type failure struct {
@@ -391,6 +395,7 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 	}
 	if rep.Files != nil {
 		rep.Updates = g.updates(rep.Files["var/lib/dpkg/status"])
+		rep.System = g.systemFiles(ctx)
 	}
 	if _, err := os.Stat(g.docker); err != nil && g.spool == "" {
 		return rep, nil
@@ -418,6 +423,7 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 		return rep, nil
 	}
 	inv.Volumes = g.unusedVolumes(ctx, d)
+	g.lookIntoContainers(ctx, d, inv)
 	rep.Inventory = inv
 	return rep, nil
 }

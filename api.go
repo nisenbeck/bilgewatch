@@ -220,7 +220,8 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 const (
 	// urgent: known attacks, or high severity with a high probability of an attack. A distribution sometimes gives a
 	// medium severity to a problem with a very high general score. It is urgent too, because attacks are probable.
-	urgent = "(f.class='vuln' AND (r.kev=1 OR ((f.sev>=3 OR f.sev=2 AND r.cvss>=9) AND r.epss>=0.1)))"
+	// A sign of an attack is urgent if its severity is high.
+	urgent = "(f.class='compromise' AND f.sev>=3 OR f.class='vuln' AND (r.kev=1 OR ((f.sev>=3 OR f.sev=2 AND r.cvss>=9) AND r.epss>=0.1)))"
 	// noSource: the distribution has a fix, but the host cannot get it with an update. See limitFixes.
 	// upstream: only the maker of the image can use the fixed version of a program or library.
 	upstream = "(f.class='vuln' AND f.fixed<>'' AND f.location<>'' AND t.kind<>'dir')"
@@ -253,15 +254,15 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 	}
 	one("counts", "SELECT "+sevCount+",COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.fixed<>'' AND f.sev>=3 THEN 1 END) fixable_high,"+
-		"COUNT(CASE WHEN f.fixed='' AND f.class='vuln' THEN 1 END) nofix,COUNT(CASE WHEN f.class='container' THEN 1 END) container,"+
+		"COUNT(CASE WHEN f.fixed='' AND f.class='vuln' THEN 1 END) nofix,COUNT(CASE WHEN f.class='compromise' THEN 1 END) compromise,COUNT(CASE WHEN f.class='container' THEN 1 END) container,"+
 		"COUNT(DISTINCT CASE WHEN "+urgent+" THEN f.rule END) urgent,COUNT(DISTINCT CASE WHEN r.kev=1 THEN f.rule END) kev,"+
 		"COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,"+
 		"COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN "+isNew+" THEN 1 END) new,COUNT(CASE WHEN "+isNew+" AND f.sev>=3 THEN 1 END) new_high"+fromOpen+open+scope)
 	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
-	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
-		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
+	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
 	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0"+hostSQL(q)+") findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0"+hostSQL(q))
@@ -308,8 +309,8 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	out := map[string]any{"target": t, "products": products}
-	if out["counts"], err = row(a.db, "SELECT "+sevCount+`,COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,
-		COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,COUNT(CASE WHEN `+isNew+` THEN 1 END) new,COUNT(DISTINCT CASE WHEN `+urgent+` THEN f.rule END) urgent
+	if out["counts"], err = row(a.db, "SELECT "+sevCount+`,COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN f.class='compromise' THEN 1 END) compromise,COUNT(CASE WHEN f.class='container' THEN 1 END) container,
+		COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,COUNT(CASE WHEN `+isNew+` THEN 1 END) new,COUNT(DISTINCT CASE WHEN f.class='vuln' AND `+urgent+` THEN f.rule END) urgent
 		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open, id); err != nil {
 		return nil, err
 	}
@@ -847,15 +848,16 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 // ---- Settings ----
 
 var settingRules = map[string]*regexp.Regexp{
-	"rescan_hours":   regexp.MustCompile(`^(0|6|12|24|72|168)$`),
-	"rescan_time":    regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`),
-	"scan_scope":     regexp.MustCompile(`^(all|in_use)$`),
-	"auto_scan":      regexp.MustCompile(`^[01]$`),
-	"scan_secrets":   regexp.MustCompile(`^[01]$`),
-	"scan_runtimes":  regexp.MustCompile(`^[01]$`),
-	"scan_upgrades":  regexp.MustCompile(`^[01]$`),
-	"check_updates":  regexp.MustCompile(`^[01]$`),
-	"scan_misconfig": regexp.MustCompile(`^[01]$`),
+	"rescan_hours":    regexp.MustCompile(`^(0|6|12|24|72|168)$`),
+	"rescan_time":     regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`),
+	"scan_scope":      regexp.MustCompile(`^(all|in_use)$`),
+	"auto_scan":       regexp.MustCompile(`^[01]$`),
+	"scan_secrets":    regexp.MustCompile(`^[01]$`),
+	"scan_runtimes":   regexp.MustCompile(`^[01]$`),
+	"scan_upgrades":   regexp.MustCompile(`^[01]$`),
+	"check_updates":   regexp.MustCompile(`^[01]$`),
+	"scan_compromise": regexp.MustCompile(`^[01]$`),
+	"scan_misconfig":  regexp.MustCompile(`^[01]$`),
 }
 
 func (a *App) getSettings(http.ResponseWriter, *http.Request) (any, error) {

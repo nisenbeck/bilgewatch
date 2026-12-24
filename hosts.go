@@ -293,6 +293,9 @@ func contentOf(rep agentReport) string {
 	if rep.Updates != nil {
 		updates += fmt.Sprint(rep.Updates.Orphans, rep.Updates.Foreign)
 	}
+	if rep.System != nil && len(rep.System.Changed) > 0 {
+		updates += fmt.Sprint(rep.System.Changed)
+	}
 	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files["var/lib/dpkg/status"]) + updates)
 }
 
@@ -478,19 +481,19 @@ func (a *App) hostImage(id int64, image string) (rep imageReport, err error) {
 	return rep, nil
 }
 
-func (a *App) hostContainer(id int64, name string) (containerInspect, error) {
+func (a *App) hostContainer(id int64, name string) (c containerTarget, err error) {
 	rep, err := a.hostReport(id)
 	if err != nil {
-		return containerInspect{}, err
+		return c, err
 	}
 	if rep.Inventory != nil {
 		for _, c := range rep.Inventory.Containers {
 			if c.Name == name {
-				return c.Inspect, nil
+				return c, nil
 			}
 		}
 	}
-	return containerInspect{}, errNotFound
+	return c, errNotFound
 }
 
 // enrollHost uses a code one time. The host stays without a scan until an admin accepts it.

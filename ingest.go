@@ -56,6 +56,8 @@ type agentReport struct {
 
 	Updates *updateList `json:"updates,omitempty"` // Empty if the system has no package lists of apt.
 
+	System *integrity `json:"system,omitempty"` // Files that are different from their package
+
 	Docker      bool              `json:"docker"`
 	DockerError string            `json:"docker_error,omitempty"`
 	Inventory   *inventory        `json:"inventory,omitempty"` // Empty if there is no Docker, or if it does not answer.
@@ -422,6 +424,9 @@ func (r *agentReport) check(local bool) error {
 	if err := checkPrograms(r.Programs); err != nil {
 		return err
 	}
+	if err := r.System.check(); err != nil {
+		return err
+	}
 	if len(r.Failed) > maxTargets {
 		return errors.New("too many images")
 	}
@@ -477,6 +482,9 @@ func (r *agentReport) check(local bool) error {
 			return fmt.Errorf("the container %.80q is not valid", c.Name)
 		}
 		seen[c.Name] = true
+		if err := c.Programs.check(); err != nil {
+			return err
+		}
 		if b, err := json.Marshal(c.Inspect); err != nil || len(b) > 256<<10 {
 			return fmt.Errorf("the settings of the container %.80q are too large", c.Name)
 		}

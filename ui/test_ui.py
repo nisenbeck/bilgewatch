@@ -147,7 +147,7 @@ def test_content_security_policy(open_page):
     assert page.evaluate("fetch('/').then(r => r.headers.get('content-security-policy'))").startswith("default-src 'none'; script-src 'self'")
 
 
-@pytest.mark.parametrize("name", ["Act now", "Container settings", "New in 7", "Secrets", "Resolved in 7"])
+@pytest.mark.parametrize("name", ["Signs of an attack", "Act now", "Container settings", "New in 7", "Secrets", "Resolved in 7"])
 def test_tile_agrees_with_list(open_page, name):
     page = open_page()
     number = int(tile(page, name).locator(".v").inner_text())
@@ -408,6 +408,27 @@ def test_exception_for_one_target(open_page):
     places = page.locator('dialog label:has-text("Applies to") select')
     expect(places).to_have_value("")
     expect(places.locator('option:has-text("Only web1")')).to_have_count(1)
+
+
+def test_exception_for_one_file(open_page):
+    """An exception for a known program must not hide a different program in the same container."""
+    page = open_page("#/findings?class=compromise&group=none")
+    assert rows(page) == 2
+    page.goto(page.url.split("#")[0] + "#/findings?class=compromise")
+    page.click('main tbody a:text-is("IOC-001")')
+    page.click("dialog summary:has-text('Add an exception')")
+    files = page.locator('dialog label:has-text("File or package") select')
+    expect(files).to_have_value("")
+    files.select_option("/usr/local/bin/tool")
+    page.fill("dialog textarea", "Known tool")
+    page.click('dialog button:has-text("Add exception")')
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    page.goto(page.url.split("#")[0] + "#/findings?class=compromise&group=none")
+    expect(page.locator("main tbody")).not_to_contain_text("/usr/local/bin/tool")
+    expect(page.locator("main tbody")).to_contain_text("/tmp/.x/miner")
+    page.click('nav a:has-text("Exceptions")')
+    page.click('main tr:has-text("Known tool") button')
+    expect(page.locator('main tr:has-text("Known tool")')).to_have_count(0)
 
 
 def test_focus_after_menu(open_page):

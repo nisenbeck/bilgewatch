@@ -134,6 +134,9 @@ func uiData(a *App) error {
 	add(finding(4, "secret", "private-key", "", "", "", "", 3, "/app/key.pem", "t1", n-30*day, 0))
 	add(finding(4, "misconfig", "DS-0002", "", "dockerfile", "", "", 3, "Dockerfile", "", n-30*day, 0))
 	add(finding(10, "container", "CTR-002", "", "", "", "", 4, "HostConfig.Privileged", "", n-30*day, 0))
+	add(exec("INSERT INTO rules(id,class,title,description,resolution) VALUES('IOC-001','compromise','A program in the container is not in its image','Somebody added it.','Examine it.')"))
+	add(finding(10, "compromise", "IOC-001", "/usr/local/bin/tool", "", "", "", 2, "", "", n-30*day, 0))
+	add(finding(10, "compromise", "IOC-001", "/tmp/.x/miner", "", "", "", 3, "", "", n-30*day, 0))
 	for _, t := range []int{1, 2, 4, 5} {
 		for i, p := range []string{"openssl", "zlib", "curl", "bash"} {
 			add(exec("INSERT INTO packages VALUES(?,?,'3.0.1','debian','','MIT',?,?)", t, p, []string{"b1", ""}[min(1, t%2)], []string{p, p, p, ""}[i]))

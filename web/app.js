@@ -43,7 +43,7 @@ const act = (f) => async (ev) => {
 const SEV = ['Unknown', 'Low', 'Medium', 'High', 'Critical'];
 const KEYS = ['critical', 'high', 'medium', 'low', 'unknown'];
 const KIND = { image: 'Local image', registry: 'Registry image', dir: 'Directory', host: 'Host', container: 'Container', candidate: 'Newer version' };
-const CLASS = { vuln: 'Vulnerability', secret: 'Secret', misconfig: 'Image or file setting', container: 'Container setting' };
+const CLASS = { vuln: 'Vulnerability', secret: 'Secret', misconfig: 'Image or file setting', container: 'Container setting', compromise: 'Sign of an attack' };
 const num = (n) => (n ?? 0).toLocaleString('en-US');
 const count = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
 const size = (b) => !b ? '–' : b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? Math.round(b / 1e6) + ' MB' : Math.ceil(b / 1e3) + ' kB';
@@ -213,7 +213,8 @@ async function dashboard() {
     problems.map((p) => h('div', { class: 'note bad', role: 'alert' }, h('p', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => localStorage.setItem('host', '') }, p.link_text) : null))),
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'grid tiles' },
-      tile('Act now', c.urgent, `CVEs, ${num(c.kev)} with known attacks`, link('findings', { urgent: '1' })),
+      tile('Signs of an attack', c.compromise, c.compromise ? 'Examine these first' : 'No changed files or malicious packages', link('findings', { class: 'compromise', group: 'none' })),
+      tile('Act now', c.urgent, `${num(c.kev)} CVEs with known attacks`, link('findings', { urgent: '1' })),
       tile('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : 'No security updates are missing', '#/updates'),
       tile('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
       tile('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
@@ -222,11 +223,11 @@ async function dashboard() {
       tile('New in 7 days', c.new, `${num(c.new_high)} critical or high`, link('findings', { state: 'new', group: 'none' })),
       tile('Resolved in 7 days', s.resolved.n, 'After an update', link('findings', { state: 'resolved', group: 'none' }))),
     h('div', { class: 'grid two' },
-      h('section', { class: 'card' }, h('div', { class: 'head', style: 'margin:0' }, h('h2', {}, 'Act now'), h('span', { class: 'sp' }), c.urgent > s.fix_first.length ? h('a', { href: link('findings', { urgent: '1' }) }, `Show all ${num(c.urgent)}`) : null), h('p', { class: 'm' }, 'CVEs with known attacks (CISA KEV), or high severity and an attack probability of 10% or more (EPSS). Targets that are open to the network come first.'),
+      h('section', { class: 'card' }, h('div', { class: 'head', style: 'margin:0' }, h('h2', {}, 'Act now'), h('span', { class: 'sp' }), c.urgent > s.fix_first.length ? h('a', { href: link('findings', { urgent: '1' }) }, `Show all ${num(c.urgent)}`) : null), h('p', { class: 'm' }, 'Signs of an attack, CVEs with known attacks (CISA KEV), or high severity and an attack probability of 10% or more (EPSS). Targets that are open to the network come first.'),
         table([
-          { h: 'CVE', s: (f) => f.rule, f: (f) => [ruleLink(f.rule), h('div', { class: 'm' }, pkgs(f.pkgs))] },
+          { h: 'Finding', s: (f) => f.rule, f: (f) => [ruleLink(f.rule), h('div', { class: 'm' }, pkgs(f.pkgs))] },
           { h: 'Severity', desc: 1, s: (f) => f.sev, f: (f) => sev(f.sev) },
-          { h: 'Signals', desc: 1, s: (f) => f.exposed * 8 + f.kev * 4 + f.fixable, f: (f) => [f.exposed ? tag('Open to network', 'bad') : null, f.kev ? kevTag() : null, fixTag(f)] },
+          { h: 'Signals', desc: 1, s: (f) => f.exposed * 8 + f.kev * 4 + f.fixable, f: (f) => [f.class === 'compromise' ? tag(CLASS.compromise, 'bad') : null, f.exposed ? tag('Open to network', 'bad') : null, f.kev ? kevTag() : null, fixTag(f)] },
           { h: 'EPSS', n: 1, title: 'Probability of an attack in the next 30 days', s: (f) => f.epss, f: (f) => pct(f.epss) },
           { h: 'Targets', n: 1, s: (f) => f.targets, l: (f) => allFindings({ rule: f.rule, urgent: '1' }), f: (f) => num(f.targets) }, mapCol((f) => [{ cve: f.rule }, f.rule]),
         ], s.fix_first, { id: 'fix', click: (f) => openRule(f.rule), empty: 'No urgent findings.' })),
@@ -290,7 +291,7 @@ async function actions({ q }) {
     content = [h('p', { class: 'sub2' }, 'One package update can resolve many findings. The list has the critical and high findings with a fix. For the packages of a server, see ', h('a', { href: '#/updates' }, 'Host updates'), '.'),
       h('div', { class: 'card' }, table([
         { h: 'Update this package', s: (x) => x.pkg, f: (x) => [h('a', { href: fixes(x) }, x.pkg), h('div', { class: 'm' }, x.eco === 'binary' ? 'Program without a package' : `${x.eco} package`)] },
-        { h: 'Act now', n: 1, title: 'CVEs with known attacks or a high attack probability', s: (x) => x.urgent, l: (x) => fixes(x, { urgent: '1' }), f: (x) => num(x.urgent) },
+        { h: 'Act now', n: 1, title: 'Signs of an attack, and CVEs with known attacks or a high attack probability', s: (x) => x.urgent, l: (x) => fixes(x, { urgent: '1' }), f: (x) => num(x.urgent) },
         { h: 'Resolves findings', n: 1, s: (x) => x.findings, l: (x) => fixes(x), f: (x) => num(x.findings) }, { h: 'Of these critical', n: 1, s: (x) => x.critical, l: (x) => fixes(x, { sev: '4' }), f: (x) => num(x.critical) }, { h: 'Targets', n: 1, s: (x) => x.targets, l: (x) => fixes(x, { sort: 'target' }), f: (x) => num(x.targets) }, { h: 'Where', s: (x) => x.names, f: (x) => h('span', { class: 'm' }, pkgs(x.names)) }, mapCol((x) => [{ pkg: x.pkg, eco: x.eco }, x.pkg]),
       ], d.packages, { id: 'pkgs', empty: 'No critical or high finding has a fix.' }))];
   } else if (tab === 'bases') {
@@ -384,7 +385,7 @@ async function projectPage({ id }) {
     h('div', { class: 'card' }, table([
       { h: 'Service', s: (c) => c.service, f: (c) => [h('a', { href: '#/target/' + c.id }, c.service || c.name), h('div', {}, usage(c), c.wanted_image ? tag('Uses an old image', 'bad') : null)] },
       { h: 'Image', s: (c) => c.image_name, f: (c) => { const i = imageOf(all, c); return i ? [h('a', { href: '#/target/' + i.id }, i.name), h('div', {}, i.eol ? tag('End of life', 'bad') : null, i.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(i))] : c.image_name; } },
-      { h: 'Setting problems', n: 1, s: total, l: (c) => inTarget(c.id), f: (c) => num(total(c)) },
+      { h: 'Container findings', n: 1, s: total, l: (c) => inTarget(c.id), f: (c) => num(total(c)) },
       ...KEYS.slice(0, 2).map((k, n) => ({ h: SEV[4 - n], n: 1, s: (c) => imageOf(all, c)?.[k] || 0, l: (c) => inTarget(imageOf(all, c).id, { sev: 4 - n }), f: (c) => num(imageOf(all, c)?.[k]) })),
       { h: 'Act now', n: 1, s: (c) => imageOf(all, c)?.urgent || 0, l: (c) => inTarget(imageOf(all, c).id, { urgent: '1' }), f: (c) => num(imageOf(all, c)?.urgent) }, mapCol(mapTarget),
     ], p.containers, { id: 'project' })),
@@ -477,14 +478,14 @@ async function mapPage({ q }) {
     for (const f of chains) {
       if (!nodes.has('t:' + f.target_id) || !shown.has(f.rule)) continue;
       const k = sets.get(`${f.target_id}|${f.eco}|${f.pkg}`), v = 'v:' + f.rule;
-      if (f.class !== 'vuln') { join('t:' + f.target_id, add(v, 5, 'cve', f.rule, CLASS[f.class], { sev: f.sev, rule: f.rule, title2: f.title })); continue; } // Settings and secrets have no package.
+      if (f.class !== 'vuln') { join('t:' + f.target_id, add(v, 5, 'cve', f.rule, CLASS[f.class], { sev: f.sev, rule: f.rule, title2: f.title })); continue; } // Only vulnerabilities have a package between the target and the finding.
       join('t:' + f.target_id, add(k, 4, 'pkg', f.pkg, f.eco === 'binary' ? 'Program' : f.eco, { sev: f.sev, link: { pkg: f.pkg, eco: f.eco, class: 'vuln', ...(urgentOnly ? { urgent: '1' } : {}), group: 'none' } }));
       join(k, add(v, 5, 'cve', f.rule, f.kev ? 'Known attacks' : `EPSS ${pct(f.epss)}`, { sev: f.sev, rule: f.rule, title2: f.title }));
     }
     const up = new Set([...nodes.keys()].filter((id) => id.startsWith('v:')));
     for (const id of up) for (const e of edges) if (e.b === id) up.add(e.a); // A Set also visits entries that are added in the loop.
     for (const id of nodes.keys()) if (!up.has(id) && !id.startsWith('more:')) nodes.delete(id);
-    if (![...nodes.keys()].some((id) => id.startsWith('v:'))) { nodes.clear(); hint = `${scope.value === 'all' ? 'No target' : 'No target in use'} ${host.value && me.hosts?.length ? `on the host ${hostName(+host.value)} ` : ''}has ${cve || (onePkg ? `an open finding in ${onePkg}` : 'an urgent CVE')}.`; }
+    if (![...nodes.keys()].some((id) => id.startsWith('v:'))) { nodes.clear(); hint = `${scope.value === 'all' ? 'No target' : 'No target in use'} ${host.value && me.hosts?.length ? `on the host ${hostName(+host.value)} ` : ''}has ${cve || (onePkg ? `an open finding in ${onePkg}` : 'an urgent finding')}.`; }
   } else {
     let tid = null, pkgSel = null;
     if (sel.startsWith('k:')) { const [t, cls, eco, ...pkg] = sel.slice(2).split('|'); tid = +t; pkgSel = { class: cls, eco, pkg: pkg.join('|') }; } else if (sel.startsWith('t:')) {
@@ -494,12 +495,12 @@ async function mapPage({ q }) {
     if (tid && nodes.has('t:' + tid)) {
       const parent = 't:' + tid, list = await api('graph/' + tid), keyOf = (p) => `k:${tid}|${p.class}|${p.eco}|${p.pkg}`;
       if (pkgSel) { const i = list.findIndex((p) => keyOf(p) === sel); if (i >= CAP) list.unshift(...list.splice(i, 1)); } // The selected package must be visible.
-      capped(parent, 4, list, (p) => join(parent, add(keyOf(p), 4, p.class === 'vuln' ? 'pkg' : 'cve', p.class === 'vuln' ? p.pkg : p.class === 'secret' ? 'Secrets' : 'Settings', brief(p),
+      capped(parent, 4, list, (p) => join(parent, add(keyOf(p), 4, p.class === 'vuln' ? 'pkg' : 'cve', p.class === 'vuln' ? p.pkg : p.class === 'secret' ? 'Secrets' : p.class === 'compromise' ? 'Signs of an attack' : 'Settings', brief(p),
         { sev: worst(p), k: p, link: { ...(p.class === 'vuln' ? { pkg: p.pkg, eco: p.eco } : {}), class: p.class, tab: 'findings' }, page: 'target/' + tid })));
       if (!list.length) hint = 'This target has no findings.';
       if (pkgSel && nodes.has(sel)) {
         const p = new URLSearchParams({ target: tid, class: pkgSel.class, eco: pkgSel.eco, pkg: pkgSel.pkg }), r = await api('findings?' + p);
-        capped(sel, 5, r.items, (f) => join(sel, add('v:' + f.id, 5, 'cve', f.rule, f.kev ? 'Known attacks' : f.class !== 'vuln' ? f.location : f.fixed ? 'Fix available' : 'No fix', { sev: f.sev, rule: f.rule, f, title2: f.title })));
+        capped(sel, 5, r.items, (f) => join(sel, add('v:' + f.id, 5, 'cve', f.rule, f.kev ? 'Known attacks' : f.class !== 'vuln' ? f.location || f.pkg : f.fixed ? 'Fix available' : 'No fix', { sev: f.sev, rule: f.rule, f, title2: f.title })));
         if (r.total.n > r.items.length && mapMore.has(sel)) join(sel, add('all:' + sel, 5, 'more', `${num(r.total.n - r.items.length)} more`, 'Open the list', { href: link('target/' + tid, { tab: 'findings', class: pkgSel.class, ...(pkgSel.pkg ? { pkg: pkgSel.pkg, eco: pkgSel.eco } : {}) }) }));
       }
     }
@@ -685,6 +686,7 @@ function overview(d, x) {
   const nBase = d.base ? d.layers.slice(0, d.base.layers).reduce((s, l) => s + l.total, 0) : 0;
   if (!t.last_scan_at) return h('div', { class: 'card empty' }, ['image', 'dir'].includes(t.kind) && t.sbom_id !== t.image_id ? t.host_id ? 'The agent did not send the contents of this image yet. The first time can be some hours after the registration.' : 'The local agent did not read this target yet. It reads one target after the other, and the ones with a container come first.' : 'This target has no scan result yet.');
   const missing = ['container', 'host'].includes(t.kind) ? [] : [['secret', 'Secrets'], ['misconfig', 'Wrong settings']].filter(([k]) => !t.sources.split(',').includes(k));
+  if (c.compromise) advice.push([true, h('a', { href: find({ class: 'compromise' }) }, `${count(c.compromise, 'sign')} of an attack.`), ' Examine these first. A finding tells what you can do, and how a false alarm occurs.']);
   if (t.eol) advice.push([true, `${t.os} is end of life. It gets no more security updates, so the list of findings can be incomplete. Change to a supported version.`]);
   for (const p of d.products.filter((x) => x.soon)) advice.push([p.past, `${p.name} ${p.version}: ${p.past ? 'the support has ended' : 'the support ends on ' + day(p.eol)}. Change to a newer release series.`]);
   if (t.notice) advice.push([true, `The maker does not maintain this image anymore, so it gets no more fixes. Docker Hub has this text: "${t.notice}" Change to a different image or tag.`]);
@@ -693,9 +695,9 @@ function overview(d, x) {
   if (t.wanted_image) advice.push([true, `The name ${t.wanted_image} now points to a newer image, but this container still uses the old one. Create the container again. `, h('a', { href: link('actions', { tab: 'stale' }) }, 'Show the command')]);
   if (t.update_state === 'available') advice.push([false, `The registry has a newer image for this tag. Pull it${on(t)}: `, h('code', { class: 'mono' }, 'docker pull ' + t.name)]);
   if (t.update_state === 'no_access') advice.push([false, 'Bilgewatch cannot examine if a newer image is available. The registry does not have this image, or it needs a login. ', h('a', { href: '#/settings' }, 'Add a login')]);
-  if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1' }) }, `${num(c.urgent)} CVEs have known attacks or a high probability of an attack.`), ' Correct these first.']);
+  if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1', class: 'vuln' }) }, `${num(c.urgent)} CVEs have known attacks or a high probability of an attack.`), ' Correct these first.']);
   if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. ${t.origin === 'registry' ? 'The maker of this image must correct these. Pull a newer image when it is available.' : 'Pull a new base image and rebuild to correct these.'}`]);
-  if (t.kind === 'container' && c.total) advice.push([true, h('a', { href: find({}) }, `${count(c.total, 'setting')} of this container make${c.total === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
+  if (t.kind === 'container' && c.container) advice.push([true, h('a', { href: find({ class: 'container' }) }, `${count(c.container, 'setting')} of this container make${c.container === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
   if (x?.silent) advice.push([true, `The host sent its last report ${ago(x.last_report)}. Examine the agent on the host.`]);
   if (x?.new_kernel) advice.push([true, restartText(x)]);
   if (x && listProblem(x)) advice.push([false, listProblem(x), ' ', h('a', { href: x.old_agent ? '#/hosts' : find({ tab: 'updates' }) }, 'Show the command')]);
@@ -706,7 +708,7 @@ function overview(d, x) {
   return [
     h('div', { class: 'grid two' },
       h('section', { class: 'card' }, h('h2', {}, `Open findings: ${num(c.total)}`), sevBar(c, true), sevLegend(c),
-        h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`)),
+        h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container and the programs in it. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`)),
       h('section', { class: 'card' }, h('h2', {}, 'Details'), h('dl', {}, [
         t.kind === 'container' ? ['Image', d.related.length ? d.related.map((x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', { class: 'm' }, `${count(x.findings, 'finding')}, ${num(x.critical)} critical`)]) : t.image_name] : null,
         t.kind !== 'container' ? ['Operating system', t.os || 'Not found'] : null, t.kind !== 'container' ? ['Packages', d.ecosystems.map((e) => `${num(e.n)} ${e.eco}`).join(', ') || 'None'] : null,
@@ -803,8 +805,11 @@ async function openRule(id, ctx = {}) {
   const only = (f) => h('option', { value: f.target_id }, 'Only ' + f.target + (f.host_id && f.kind !== 'host' ? ' on ' + hostName(f.host_id) : ''));
   const where = h('select', { required: true }, places.length > 1 ? h('option', { value: '' }, 'Select where it applies') : null, places.map(only), ctx.target_id ? h('option', { value: ctx.target_id }, 'Only ' + (ctx.target || 'this target') + (ctx.host_id && ctx.kind !== 'host' ? ' on ' + hostName(ctx.host_id) : '')) : null, h('option', { value: '0' }, 'All targets'));
   const days = daysField();
+  // An exception for all files would also hide the next attack, so the user must select it.
+  const files = r.class === 'compromise' ? [...new Set((ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id) : openF).map((f) => f.pkg))] : [];
+  const what = h('select', { required: true }, files.length > 1 && !ctx.pkg ? h('option', { value: '' }, 'Select a file or package') : null, files.map((p) => h('option', { value: p, selected: p === ctx.pkg }, 'Only ' + p)), h('option', { value: '*' }, 'All files and packages with this finding'));
   const submit = act(async () => {
-    await api('ignores', 'POST', { rule: r.id, pkg: ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
+    await api('ignores', 'POST', { rule: r.id, pkg: files.length ? what.value.replace(/^\*$/, '') : ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
     dlg.close(); toast('The exception is active.'); render();
   });
   dlg.replaceChildren(h('div', {},
@@ -818,12 +823,12 @@ async function openRule(id, ctx = {}) {
     table([
       { h: 'Target', s: (f) => f.target, f: (f) => [h('a', { href: '#/target/' + f.target_id, onclick: () => dlg.close() }, f.target), h('div', {}, usage(f), f.ignore_id ? tag('Exception') : null)] },
       { h: 'Location', s: (f) => f.pkg || f.location, f: (f) => [f.pkg ? h('b', {}, f.pkg) : null, h('div', { class: 'm' }, f.location), h('div', { class: 'm' }, f.message), f.layer_command ? h('div', { class: 'm mono', title: f.layer_command }, `Layer ${f.layer_idx + 1}: ${cut(cleanCmd(f.layer_command), 90)}`) : null] },
-      { h: 'Version', s: (f) => f.installed, f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), h('div', { class: f.fixed ? 'mono' : 'm' }, f.fixed ? '→ ' + f.fixed : (f.status === 'affected' ? 'no fix' : f.status || 'no fix').replaceAll('_', ' '))] : '–' },
+      { h: 'Version', s: (f) => f.installed, f: (f) => r.class === 'compromise' ? f.installed || '–' : f.pkg ? [h('span', { class: 'mono' }, f.installed), h('div', { class: f.fixed ? 'mono' : 'm' }, f.fixed ? '→ ' + f.fixed : (f.status === 'affected' ? 'no fix' : f.status || 'no fix').replaceAll('_', ' '))] : '–' },
     ], r.findings, { empty: 'No target has this finding now.' }),
     r.refs.length || r.url ? h('details', {}, h('summary', {}, 'References'), [r.url, ...r.refs.filter((u) => u !== r.url)].filter(Boolean).slice(0, 25).map((u) => h('div', { class: 'm' }, ext(u)))) : '',
     me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
       h('p', { class: 'm', style: 'margin:0' }, 'The finding goes out of the counts until the end date.'),
-      h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception')))) : ''));
+      h('label', { class: 'f' }, 'Reason', reason), files.length ? h('label', { class: 'f' }, 'File or package', what) : null, h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception')))) : ''));
   dlg.setAttribute('aria-label', 'Finding details');
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
@@ -1043,7 +1048,7 @@ async function settings() {
     h('label', { class: 'f' }, 'Automatic scans include', sel('scan_scope', [['in_use', 'Only targets in use (images with a container, directories, host, registry images)'], ['all', 'All targets']])),
     chk('auto_scan', 'Scan new and changed images immediately'),
     h('h2', { style: 'margin-top:12px' }, 'Scanners'), h('p', { class: 'm', style: 'margin:0' }, 'The vulnerability scanner is always on.'),
-    chk('scan_runtimes', 'Programs without a package, such as PHP, Node.js or Redis (Syft and Grype, needs approximately 4 GB)'), chk('scan_secrets', 'Secrets'), chk('scan_misconfig', 'Settings of images and files'),
+    chk('scan_runtimes', 'Programs without a package, such as PHP, Node.js or Redis (Syft and Grype, needs approximately 4 GB)'), chk('scan_secrets', 'Secrets'), chk('scan_misconfig', 'Settings of images and files'), chk('scan_compromise', 'Signs of an attack: malicious packages, new programs in containers and changed system files'),
     h('h2', { style: 'margin-top:12px' }, 'Newer images'), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch asks the registry of each image one time each day. It does not send the names of images that were built here to Docker Hub.'),
     chk('check_updates', 'Look for newer images and versions'), chk('scan_upgrades', 'Scan the newer versions of images that are in use and end of life'),
     me.admin && h('div', {}, h('button', { class: 'p' }, 'Save')));

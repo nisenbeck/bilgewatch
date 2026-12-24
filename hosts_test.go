@@ -373,6 +373,8 @@ func fakeDocker(t *testing.T, sock string) *http.Server {
 			fmt.Fprintf(w, `[{"Id":"c1","Names":["/web"],"Image":"app:1","ImageID":%q,"State":"running"}]`, idA)
 		case strings.HasSuffix(p, "/containers/c1/json"):
 			io.WriteString(w, `{"Id":"c1","Name":"/web","Config":{"Image":"app:1"},"HostConfig":{"Privileged":true}}`)
+		case strings.HasSuffix(p, "/containers/c1/changes"): // The answer of the proxy
+			io.WriteString(w, `{"list":[{"path":"/tmp/miner","size":9}]}`)
 		case strings.HasSuffix(p, "/volumes"):
 			io.WriteString(w, `{"Volumes":[{"Name":"shop_db","CreatedAt":"2026-01-02T03:04:05Z","Mountpoint":"/secret"},{"Name":"aaaa","Labels":{"com.docker.volume.anonymous":""}},{"Name":"bbbb","Labels":{"com.docker.volume.anonymous":""}},{"Name":"new"}]}`)
 		case strings.HasSuffix(p, "/system/df"):
@@ -455,6 +457,26 @@ func TestAgentSends(t *testing.T) {
 	if n := x.count("SELECT COUNT(*) FROM targets WHERE kind='image' AND last_error=''"); n != 1 {
 		t.Error("the old error is still here")
 	}
+	// The agent looked into the container. A scan makes a finding, and it goes away with the program.
+	container := target{ID: int64(x.count("SELECT id FROM targets WHERE kind='container'")), Kind: "container", Name: "web", Host: 1}
+	scan := func(want int) {
+		t.Helper()
+		if err := x.a.scanTarget(t.Context(), 1, container); err != nil {
+			t.Fatal(err)
+		}
+		if n := x.count("SELECT COUNT(*) FROM findings f JOIN rules r ON r.id=f.rule WHERE f.class='compromise' AND f.sev=3 AND f.pkg='/tmp/miner' AND r.title<>'' AND f.resolved_at=0"); n != want {
+			t.Error("the finding for the new program:", n)
+		}
+	}
+	scan(1)
+	for id := range g.state.Containers {
+		g.state.Containers[id] = checkedContainer{Time: now(), Programs: &containerPrograms{List: []containerProgram{}}}
+	}
+	if err := g.save(); err != nil {
+		t.Fatal(err)
+	}
+	send("")
+	scan(0)
 	// A redirect would give the token to a different server.
 	bad := httptest.NewTLSServer(http.RedirectHandler("https://example.org/", 302))
 	defer bad.Close()

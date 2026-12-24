@@ -49,7 +49,7 @@ func now() int64 { return time.Now().Unix() }
 
 var defaultSettings = map[string]string{
 	"rescan_hours": "24", "rescan_time": "03:00", "scan_scope": "in_use", "auto_scan": "1",
-	"scan_secrets": "1", "scan_misconfig": "1", "scan_runtimes": "1", "check_updates": "1", "scan_upgrades": "1", "last_full_run": "0",
+	"scan_secrets": "1", "scan_misconfig": "1", "scan_runtimes": "1", "check_updates": "1", "scan_upgrades": "1", "scan_compromise": "1", "last_full_run": "0",
 }
 
 func (a *App) setting(k string) string {
@@ -513,19 +513,30 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		if err != nil {
 			return err
 		}
-		return a.save(scanID, t, &Report{}, containerReport(c), on, off)
+		n := containerReport(c.Inspect)
+		if a.setting("scan_compromise") != "1" {
+			off = append(off, "compromise")
+		} else if c.Programs != nil {
+			on = append(on, "compromise")
+			n.addCompromise(c.Programs.findings())
+			if c.Programs.More {
+				n.Note = "The container has a very large number of changed files, so Bilgewatch did not look for new programs in all of them."
+			}
+		}
+		return a.save(scanID, t, &Report{}, n, on, off)
 	}
 	out, kernel := filepath.Join(tmp, "report.json"), ""
 	var args []string
 	programs := ""
 	var updates *updateList
+	var system *integrity
 	switch {
 	case t.Kind == "host":
 		root, from, err := a.hostRoot(t.Host, tmp)
 		if err != nil {
 			return err
 		}
-		kernel, updates = from.Kernel, from.Updates
+		kernel, updates, system = from.Kernel, from.Updates, from.System
 		args = append(append([]string{"rootfs"}, trivyCommon(out)...), "--scanners", "vuln", "--pkg-types", "os", root)
 	case !listed:
 		args = registryArgs(t.Name, on, out)
@@ -603,6 +614,23 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	n.Note = strings.TrimSpace(n.Note + " " + updates.orphanNote(rep))
 	if s := notChecked(rep, vendors); len(s) > 0 {
 		n.Note = strings.TrimSpace(n.Note + " These packages do not come from the distribution, and Bilgewatch has no vulnerability data for them: " + joinMax(s, 8) + ". Read the security messages of their makers.")
+	}
+	switch {
+	case a.setting("scan_compromise") != "1":
+		off = append(off, "compromise")
+	case system != nil:
+		on = append(on, "compromise")
+		n.addCompromise(system.findings())
+		if system.More {
+			n.Note = strings.TrimSpace(fmt.Sprintf("%s More than %d system files are different from their package.", n.Note, maxChanged))
+		}
+	case t.Kind != "host" && a.setting("malware_since") != "":
+		on = append(on, "compromise")
+		fs, err := a.findMalware(n.Packages)
+		if err != nil {
+			return err
+		}
+		n.addCompromise(fs)
 	}
 	for id, r := range n.Rules {
 		if t.Host != 0 && r.Class != "vuln" {

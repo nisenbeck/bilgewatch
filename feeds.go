@@ -30,13 +30,14 @@ const (
 func (a *App) feedLoop(ctx context.Context) {
 	feeds := []struct {
 		name   string
+		every  int64
 		update func(context.Context) error
-	}{{"threats", a.updateFeeds}, {"lifecycles", a.updateLifecycles}}
+	}{{"threats", 20 * 3600, a.updateFeeds}, {"lifecycles", 20 * 3600, a.updateLifecycles}, {"malware", 3000, a.updateMalware}}
 	for {
 		var problems []string
 		for _, f := range feeds {
 			last, _ := strconv.ParseInt(a.setting("feed_"+f.name), 10, 64)
-			if now()-last <= 20*3600 {
+			if now()-last <= f.every {
 				continue
 			}
 			if err := f.update(ctx); err != nil {
@@ -44,7 +45,9 @@ func (a *App) feedLoop(ctx context.Context) {
 				problems = append(problems, f.name+": "+err.Error())
 				continue
 			}
-			log.Printf("feed %s updated", f.name)
+			if f.every > 3600 || last == 0 {
+				log.Printf("feed %s updated", f.name)
+			}
 			a.setSetting("feed_"+f.name, strconv.FormatInt(now(), 10))
 		}
 		a.setSetting("feeds_error", strings.Join(problems, "; "))
@@ -57,7 +60,11 @@ func (a *App) feedLoop(ctx context.Context) {
 }
 
 func fetch(ctx context.Context, url string, f func(io.Reader) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	return fetchLarge(ctx, url, 100<<20, 3*time.Minute, f)
+}
+
+func fetchLarge(ctx context.Context, url string, limit int64, wait time.Duration, f func(io.Reader) error) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -68,10 +75,12 @@ func fetch(ctx context.Context, url string, f func(io.Reader) error) error {
 		return err
 	}
 	defer r.Body.Close()
-	if r.StatusCode != 200 {
+	if r.StatusCode == 404 {
+		return fmt.Errorf("%s: %w", url, errNotFound)
+	} else if r.StatusCode != 200 {
 		return fmt.Errorf("%s: %s", url, r.Status)
 	}
-	return f(io.LimitReader(r.Body, 100<<20))
+	return f(io.LimitReader(r.Body, limit))
 }
 
 type epssRow struct {

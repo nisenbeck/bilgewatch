@@ -69,8 +69,9 @@ services:
       - /var/lib/dpkg:/host/var/lib/dpkg:ro
       - /var/lib/apt/lists:/host/var/lib/apt/lists:ro
       - /etc/apt/preferences.d:/host/etc/apt/preferences.d:ro
-      # Programme, die nicht von apt kommen. Zum Abschalten die Zeilen entfernen.
-      - /usr/local:/host/usr/local:ro
+      # Vergleich der Programme mit den Prüfsummen ihrer Pakete, dazu Programme, die nicht von apt kommen.
+      # Zum Abschalten die Zeilen entfernen.
+      - /usr:/host/usr:ro
       - /opt:/host/opt:ro
 
       # Verzeichnisse: Jeder Ordner unter /scan wird ein eigenes Scan-Ziel.

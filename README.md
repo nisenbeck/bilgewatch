@@ -40,7 +40,7 @@ Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also 
 
 ### Priorität
 
-"Act now" enthält CVEs, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) bereits ausgenutzt werden, sowie CVEs mit Severity High oder Critical und einer Angriffswahrscheinlichkeit ab 10 % laut [EPSS](https://www.first.org/epss/). Ziele mit offenem Port stehen oben. Das Support-Ende kommt von [endoflife.date](https://endoflife.date). Alle drei Quellen werden täglich geladen, abschaltbar mit `THREAT_FEEDS=off`.
+"Act now" enthält Anzeichen eines Angriffs ab Severity High, CVEs, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) bereits ausgenutzt werden, sowie CVEs mit Severity High oder Critical und einer Angriffswahrscheinlichkeit ab 10 % laut [EPSS](https://www.first.org/epss/). Ziele mit offenem Port stehen oben. Das Support-Ende kommt von [endoflife.date](https://endoflife.date). Alle drei Quellen werden täglich geladen, abschaltbar mit `THREAT_FEEDS=off`.
 
 Führt die Distribution eine CVE nur als Medium, zählt sie trotzdem als dringend, wenn der allgemeine CVSS-Wert mindestens 9 beträgt und die Angriffswahrscheinlichkeit ab 10 % liegt.
 
@@ -64,6 +64,18 @@ Ein Image kann das neueste zu seinem Tag und trotzdem veraltet sein, weil der He
 Bilgewatch prüft die Einstellungen aller Container: privilegierter Modus, eingebundener Docker-Socket, sensible Host-Verzeichnisse, geteilte Namespaces, gefährliche Capabilities, im Netz erreichbare Ports und abgeschaltetes Seccomp oder AppArmor.
 
 Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. Wer das akzeptiert, legt dafür eine Ausnahme an.
+
+### Anzeichen eines Angriffs
+
+Schwachstellen zeigen, wo jemand einbrechen könnte. Drei weitere Prüfungen suchen nach Spuren, dass es schon passiert ist:
+
+- **Bösartige Pakete:** Bilgewatch vergleicht die Paketlisten aller Images und Verzeichnisse mit den [Meldungen der OpenSSF](https://github.com/ossf/malicious-packages), also gekaperten oder untergeschobenen Paketen bei npm, PyPI, RubyGems und anderen. Der Abgleich läuft lokal, die Namen der eigenen Pakete verlassen den Server nicht. Der erste Abruf lädt rund 270 MB, danach holt Bilgewatch stündlich nur die Änderungen. Kommt eine Meldung dazu, werden betroffene Ziele neu gescannt. Mit `THREAT_FEEDS=off` entfällt diese Prüfung.
+- **Neue Programme in Containern:** Der Agent fragt Docker etwa stündlich, was sich in jedem laufenden Container seit dem Start geändert hat, und meldet ausführbare Dateien, die nicht aus dem Image stammen. Liegt so eine Datei in einem temporären Ordner, ist sie versteckt oder ersetzt sie ein Programm des Images, bekommt das Finding die Severity High, sonst Medium.
+- **Veränderte Systemdateien:** Einmal am Tag vergleicht der Agent Programme und Bibliotheken des Servers mit den Prüfsummen ihrer Debian- oder Ubuntu-Pakete. Bei einer Abweichung prüft er stündlich nach.
+
+Ein Finding ist kein Beweis. Container, die beim Start Software nachinstallieren, lösen die zweite Prüfung aus, von Hand ersetzte Programme die dritte. Für bekannte Dateien legt man eine Ausnahme an, am besten nur für die einzelne Datei.
+
+Ein EDR ersetzt das nicht. Bilgewatch sieht nur Dateien, und zwar mit bis zu einem Tag Verzögerung. Es erkennt keine Prozesse, keine Netzwerkverbindungen und keine Angriffe, die nur im Speicher ablaufen. In Containern fehlen Volumes, tmpfs und Skripte ohne Ausführungsrecht, zum Beispiel PHP-Webshells. Auf dem Server fehlen Dateien, die zu keinem Paket gehören. Wer dort root ist, kann außerdem die Prüfsummen oder den Agenten selbst fälschen.
 
 ### Zählweise
 
@@ -222,7 +234,7 @@ docker compose logs bilgewatch | grep audit:
 ## Sicherheit
 
 - Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
-- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Von Volumes gibt er Name, Datum und Größe weiter, nicht den Inhalt oder den Speicherort.
+- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Von Volumes gibt er Name, Datum und Größe weiter, nicht den Inhalt oder den Speicherort. Für die Suche nach neuen Programmen liest er die Liste der geänderten Dateien eines Containers und gibt davon nur Pfad und Größe der ausführbaren weiter.
 - Bilgewatch selbst hat weder Zugriff auf Docker noch auf Dateien des Servers. Es liest die Berichte des Agenten aus einem gemeinsamen Ordner und zeigt Befehle für Docker nur zum Kopieren an.
 - In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann Sicherungen weder ändern noch direkt löschen. Ein übernommener Scanner könnte aber über 14 Tage hinweg alle guten Stände durch wertlose verdrängen. Dagegen hilft nur eine Kopie auf einem anderen Rechner.
 - Alle Container laufen mit schreibgeschütztem Dateisystem. Bis auf `backup`, der eine Capability zum Schreiben braucht, haben sie keine. Bilgewatch und der lokale Agent haben je ein Speicherlimit (`MEM_LIMIT`) und brechen ab, wenn weniger als 1 GB Plattenplatz frei ist.
@@ -243,6 +255,7 @@ Ausgehende Verbindungen:
 | grype.anchore.io | Grype-Datenbank |
 | cisa.gov, epss.empiricalsecurity.com, endoflife.date | Bedrohungsdaten und Support-Zeiträume |
 | raw.githubusercontent.com | offizielle Kopie der CISA-Liste, falls cisa.gov den Server abweist |
+| osv-vulnerabilities.storage.googleapis.com | Liste bösartiger Pakete |
 | Registries der vorhandenen Images | Suche nach neueren Images und Versionen, Scan von Registry-Images und Kandidaten |
 | hub.docker.com | Hinweise, ob ein Image von Docker Hub noch gepflegt wird |
 | Maven Central | möglich beim Scan von Java-Archiven und `pom.xml` |
