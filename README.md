@@ -4,6 +4,8 @@ Weboberfläche, die zeigt, welche Schwachstellen in den Images, Containern, Verz
 
 Gescannt wird mit [Trivy](https://trivy.dev). [Syft](https://github.com/anchore/syft) und [Grype](https://github.com/anchore/grype) ergänzen Programme, die ohne Paket im Image liegen und die Trivy deshalb nicht findet, etwa PHP, Node.js und Redis in den offiziellen Images.
 
+Wie die Teile zusammenspielen, zeigt [So funktioniert Bilgewatch](docs/funktionsweise.md) mit Diagrammen.
+
 ## Start
 
 ```sh
@@ -24,7 +26,8 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 | Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs. Das Kartensymbol in den Tabellen springt direkt zu einem Ziel, einem Paket oder einer CVE |
 | Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende und Aufräumliste, teils mit fertigem Docker-Befehl |
 | Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
-| Hosts | Andere Server mit Agent hinzufügen, freigeben und entfernen |
+| Hosts | Alle überwachten Server. Andere Server mit Agent hinzufügen, freigeben und entfernen |
+| Host updates | Welche Pakete könnte apt auf welchem Server aktualisieren, und welche bekommen gar keine Updates mehr? |
 | Findings | Suche und Filter über alle Ziele, CSV-Export |
 | Packages | In welchen Images steckt Paket X in welcher Version? |
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
@@ -52,6 +55,7 @@ Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. W
 ### Zählweise
 
 - Eine CVE in einem Quellpaket eines Ziels ist ein Finding. `trivy` auf der Kommandozeile zählt jedes Binärpaket einzeln und meldet deshalb mehr.
+- "Fix available" heißt, dass die Distribution ein Paket mit dem Fix hat. "Fixed upstream" steht bei Programmen und Bibliotheken in einem Image, für die es zwar eine korrigierte Version gibt, die der Hersteller des Images aber erst übernehmen muss.
 - Kernel-CVEs erscheinen nur für den laufenden Kernel des Hosts. In Images stammen sie aus Header-Paketen und werden weggelassen. Die Übersicht des Ziels nennt die Anzahl.
 - Tragen mehrere Tags dasselbe Image, ist jeder Tag ein eigenes Ziel.
 - "New" sind Findings, die nach dem ersten Scan eines Ziels dazugekommen sind.
@@ -70,9 +74,19 @@ Der Agent läuft ohne Sonderrechte. Dateien, die weder root gehören noch für a
 
 **Der Host** ist für Debian und Ubuntu vorbereitet.
 
+### Fehlende Updates der Server
+
+Debian und Ubuntu laden die Paketlisten ihrer Quellen von selbst, normalerweise zweimal am Tag. Der Agent vergleicht sie mit den installierten Paketen. Er startet kein `apt-get` und installiert nichts. Sind die Listen älter als drei Tage, steht "Old lists" am Server, denn dann können Updates fehlen.
+
+- "Security" heißt, dass das Update aus einer Sicherheitsquelle der Distribution kommt.
+- "On hold" sind Pakete mit `apt-mark hold` oder mit eigener Regel in `/etc/apt/preferences.d`. Sie zählen nicht als fehlend.
+- "Without a source" sind Pakete, die in keiner Quelle mehr stehen, meist Reste eines älteren Release. Ihre Schwachstellen behebt kein Update. Was niemand mehr braucht, entfernt `apt-get autoremove --purge`, den Rest einzeln prüfen. Selbst installierte `.deb`-Dateien stehen ebenfalls dort.
+- Bei den Schwachstellen eines Servers gilt ein Fix nur dann als verfügbar, wenn die Paketquellen des Servers ihn anbieten. Gibt es ihn nur in der Distribution, steht dort "Fix not in sources" und im Detail die Version.
+- Updates, die Ubuntu erst an einen Teil der Rechner verteilt, erscheinen, sobald sie für alle freigegeben sind.
+
 ## Andere Server
 
-Ein Agent prüft stündlich, ob sich auf seinem Server etwas geändert hat, und schickt dann einen Bericht, mindestens aber einmal am Tag. Darin steht die Paketliste. Findet er Docker, kommen Images und Container dazu, auch wenn Docker erst später installiert wird. Bilgewatch baut nie eine Verbindung zu diesen Servern auf und kann dort nichts auslösen. Voraussetzung sind Debian ab 11 oder Ubuntu ab 22.04 mit systemd auf amd64.
+Ein Agent prüft stündlich, ob sich auf seinem Server etwas geändert hat, und schickt dann einen Bericht, mindestens aber einmal am Tag. Darin stehen die Paketliste und die fehlenden Updates. Findet er Docker, kommen Images und Container dazu, auch wenn Docker erst später installiert wird. Bilgewatch baut nie eine Verbindung zu diesen Servern auf und kann dort nichts auslösen. Voraussetzung sind Debian ab 11 oder Ubuntu ab 22.04 mit systemd auf amd64.
 
 Derselbe Agent läuft im Container `local-agent` auch für den Server, auf dem Bilgewatch selbst installiert ist. Alle Server werden damit auf die gleiche Weise geprüft. Der lokale Agent schaut jede Minute nach neuen Containern und braucht keine Freigabe.
 

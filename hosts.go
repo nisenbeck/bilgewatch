@@ -284,7 +284,11 @@ func (a *App) queueReports() error {
 }
 
 func contentOf(rep agentReport) string {
-	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files["var/lib/dpkg/status"]))
+	updates := ""
+	if rep.Updates.good() { // A new update can correct a finding. See limitFixes.
+		updates = fmt.Sprint(rep.Updates.Items)
+	}
+	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files["var/lib/dpkg/status"]) + updates)
 }
 
 func (a *App) keepReport(id int64, rep agentReport) error {
@@ -306,12 +310,8 @@ func (a *App) keepReport(id int64, rep agentReport) error {
 	if id == 0 {
 		a.noteLocal(rep)
 	}
-	system := ""
-	if m := prettyName.FindSubmatch(rep.Files["etc/os-release"]); m != nil {
-		system = strings.ToValidUTF8(string(m[1]), "")
-	}
 	if _, err := a.db.Exec("UPDATE hosts SET hostname=?,kernel=?,os=?,last_ip=?,last_report=?,version=?,docker=?,docker_error=? WHERE id=?",
-		rep.Hostname, rep.Kernel, system, rep.IP, now(), rep.Version, rep.Docker, rep.DockerError, id); err != nil {
+		rep.Hostname, rep.Kernel, systemName(rep), rep.IP, now(), rep.Version, rep.Docker, rep.DockerError, id); err != nil {
 		return err
 	}
 	keep := map[string]bool{}
@@ -569,10 +569,39 @@ func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
 	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
 		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentProtocol, silentHours)
 	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
+	if err == nil {
+		out["local"], err = a.localHost()
+	}
 	if err == nil && a.cfg.AgentURL != "" {
 		out["update"], err = agentCommand(a.cfg.AgentURL, "update")
 	}
 	return out, err
+}
+
+// localHost describes this server like the other hosts. Its data comes from the last report of the local agent.
+func (a *App) localHost() (map[string]any, error) {
+	rep, err := a.hostReport(0)
+	if err != nil && !errors.Is(err, errNoReport) {
+		return nil, err
+	}
+	h, err := row(a.db, `SELECT 0 id,'active' state,(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='image' AND present=1) images,(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='container' AND present=1) containers,
+		(SELECT id FROM targets WHERE host_id=0 AND kind='host' AND present=1) target_id,(SELECT pkg_count FROM targets WHERE host_id=0 AND kind='host' AND present=1) pkg_count`)
+	if err != nil {
+		return nil, err
+	}
+	h["name"], h["kernel"], h["docker"], h["docker_error"], h["os"], h["last_report"] = a.cfg.HostLabel, rep.Kernel, b2i(rep.Docker), rep.DockerError, systemName(rep), 0
+	if st, err := os.Stat(a.hostFile(0)); err == nil {
+		h["last_report"] = st.ModTime().Unix()
+		h["silent"] = b2i(time.Since(st.ModTime()) > localSilent)
+	}
+	return h, nil
+}
+
+func systemName(rep agentReport) string {
+	if m := prettyName.FindSubmatch(rep.Files["etc/os-release"]); m != nil {
+		return strings.ToValidUTF8(string(m[1]), "")
+	}
+	return ""
 }
 
 func (a *App) postHostCode(_ http.ResponseWriter, r *http.Request) (any, error) {

@@ -173,8 +173,17 @@ func uiData(a *App) error {
 	add(exec("UPDATE targets SET tried_image_id=image_id WHERE host_id>0"))
 	add(finding(31, "vuln", "CVE-2026-0003", "openssl", "debian", "3.0.1", "3.0.9", 3, "", "b1", n-3*day, 0))
 	add(finding(21, "vuln", "CVE-2026-0001", "openssl", "debian", "3.5.1", "3.5.2", 4, "", "", n-3*day, 0))
+	add(finding(22, "vuln", "CVE-2026-0011", "openssl1.1", "debian", "1.1.1w-0+deb11u1", "", 3, "", "", n-3*day, 0))
+	add(exec("UPDATE findings SET status='fixed in 3.5.6-1, not in the package sources' WHERE pkg='openssl1.1'"))
 	add(finding(22, "vuln", "CVE-2026-0007", "zlib", "ubuntu", "1.3.0", "", 2, "", "", n-3*day, 0))
 	add(a.keepReport(3, agentReport{Token: "t3", Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
+	for id, l := range []*updateList{
+		{Time: n - 3600, Items: []aptUpdate{{Name: "curl", Installed: "8.14.1-2", Version: "8.14.1-2+deb13u2", Security: true}, {Name: "tzdata", Installed: "2026a-1", Version: "2026b-1"}}},
+		{Time: n - 9*day, Items: []aptUpdate{{Name: "docker-ce", Installed: "5:28.0.1-1~debian.13~trixie", Version: "5:29.1.3-1~debian.13~trixie", Held: true}, {Name: "openssl", Installed: "3.5.1-1", Version: "3.5.2-1~deb13u1", Security: true}}, Orphans: []orphan{{"libssl1.1", "1.1.1w-0+deb11u1"}}},
+	} {
+		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
+		add(writePrivate(a.hostFile(int64(id)), agentReport{Token: []string{"", "t1"}[id], Updates: l}))
+	}
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

@@ -37,7 +37,7 @@ var trivyHash, syftHash string
 
 // agentProtocol changes if servers must get a new agent. A new Trivy or Syft is not a reason: the list
 // of packages from an older version is still good.
-const agentProtocol = "2"
+const agentProtocol = "3"
 
 func agentVersion() string {
 	return agentProtocol + "-" + trivyHash[:min(8, len(trivyHash))] + "-" + syftHash[:min(8, len(syftHash))]
@@ -72,6 +72,8 @@ type agent struct {
 	pause            time.Duration
 	bin              string
 	binErr           error
+	aptKey           string // The state of the files for aptList.
+	aptList          updateList
 }
 
 type sentState struct {
@@ -340,6 +342,9 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 		rep.Files = nil // The Compose file does not give these files to the agent, or the system has no dpkg.
 	} else if err != nil {
 		return rep, fmt.Errorf("only Debian, Ubuntu and systems with dpkg are possible: %w", err)
+	}
+	if rep.Files != nil {
+		rep.Updates = g.updates(rep.Files["var/lib/dpkg/status"])
 	}
 	if _, err := os.Stat(g.docker); err != nil && g.spool == "" {
 		return rep, nil
@@ -776,6 +781,9 @@ func showAgent(ctx context.Context, out io.Writer) error {
 	fmt.Fprintf(out, "The agent sends:\n  Host name: %s\n  Kernel: %s\n", rep.Hostname, rep.Kernel)
 	for n, b := range rep.Files {
 		fmt.Fprintf(out, "  File: /%s (%d bytes)\n", n, len(b))
+	}
+	if rep.Updates != nil {
+		fmt.Fprintf(out, "  %d packages with an available update, and %d packages without a source\n", len(rep.Updates.Items), len(rep.Updates.Orphans))
 	}
 	switch {
 	case !rep.Docker:

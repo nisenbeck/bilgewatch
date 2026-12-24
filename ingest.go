@@ -52,6 +52,8 @@ type agentReport struct {
 	Version  string            `json:"version"`
 	Files    map[string][]byte `json:"files,omitempty"`
 
+	Updates *updateList `json:"updates,omitempty"` // Empty if the system has no package lists of apt.
+
 	Docker      bool              `json:"docker"`
 	DockerError string            `json:"docker_error,omitempty"`
 	Inventory   *inventory        `json:"inventory,omitempty"` // Empty if there is no Docker, or if it does not answer.
@@ -411,6 +413,9 @@ func (r *agentReport) check(local bool) error {
 	r.Hostname, r.Kernel, r.Version = plain(r.Hostname), plain(r.Kernel), plain(r.Version)
 	r.DockerError = cutText(r.DockerError, 300)
 	if err := checkFiles(r.Files); err != nil && !(local && len(r.Files) == 0) {
+		return err
+	}
+	if err := r.Updates.check(); err != nil {
 		return err
 	}
 	if len(r.Failed) > maxTargets {

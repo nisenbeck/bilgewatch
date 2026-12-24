@@ -48,6 +48,8 @@ PAGES = {
     "other-host-late": "#/target/33",
     "other-host-project": "#/project/1%2Fshop",
     "audit": "#/audit",
+    "host-updates": "#/updates",
+    "one-host-updates": "#/target/21?tab=updates",
     "excluded": "#/target/12",
     "settings": "#/settings",
 }
@@ -389,6 +391,13 @@ def test_agent_update(open_page):
     expect(page.locator("main pre")).to_contain_text("sudo ./bilgewatch-agent update")
 
 
+def test_own_server_in_hosts(open_page):
+    page = open_page("#/hosts")
+    own = page.locator("main tbody tr").nth(0)
+    expect(own).to_contain_text("This server")
+    expect(own.locator("button")).to_have_count(0)
+
+
 def test_add_host(open_page):
     page = open_page("#/hosts", bypass_csp=True)
     page.click('main button:has-text("Add host")')
@@ -415,6 +424,72 @@ def test_accept_host(open_page):
     page.on("dialog", lambda d: d.accept())
     page.click('main tr:has-text("database") button:has-text("Delete")')
     expect(page.locator('main tbody a:text-is("database")')).to_have_count(0)
+
+
+def test_accept_new_host_after_copy(open_page):
+    page = open_page("#/hosts")
+    state = {}  # A host that does not exist on the server, so the other tests do not see it.
+
+    def add_host(route):
+        answer = route.fetch()
+        data = answer.json()
+        data["items"] = [x for x in data["items"] if x["state"] == "active"]
+        if state:
+            data["items"].append({**data["items"][0], "id": 99, "name": "new1", "hostname": "new1", "state": state["now"], "refused_ip": ""})
+        route.fulfill(response=answer, json=data)
+
+    def accept(route):
+        state["now"] = "active"
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/hosts", add_host)
+    page.route("**/api/hosts/99", accept)
+    page.click('main button:has-text("Add host")')
+    page.click('dialog button:text-is("Copy")')
+    expect(page.locator("dialog #toast.on")).to_have_count(1)
+    state["now"] = "pending"
+    page.click('dialog button:has-text("Accept the host")', timeout=15000)
+    expect(page.locator("#toast.on")).to_contain_text("The host is accepted")
+    expect(page.locator('main button:text-is("Accept")')).to_have_count(0)
+    expect(page.locator('main tbody a:text-is("new1")')).to_have_count(1)
+
+
+def test_host_updates(open_page):
+    page = open_page("#/updates")
+    hosts, items = page.locator("main .card").nth(0), page.locator("main .card").nth(1)
+    expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists", re.S), "1", "1", "1", "1", "9 d ago"])
+    expect(hosts.locator('tr:has-text("mail")')).to_contain_text("No data")
+    expect(items.locator("tbody tr")).to_have_count(4)
+    expect(items.locator("tbody tr").nth(0)).to_contain_text(re.compile("curl.*Security", re.S))
+    expect(items.locator('tr:has-text("docker-ce")')).to_contain_text("On hold")
+    page.select_option("#host select", label="web1")
+    expect(items.locator("tbody tr")).to_have_count(2)
+    hosts.locator('a:text-is("web1")').click()
+    expect(page.locator("main tbody tr")).to_have_count(3)
+    expect(page.locator("main")).to_contain_text("libssl1.1")
+    expect(page.locator("main")).to_contain_text("The host loaded its package lists 9 d ago")
+
+
+def test_kinds_of_fixes(open_page):
+    page = open_page("#/target/21?tab=findings&group=none")
+    expect(page.locator('main tr:has-text("CVE-2026-0001")')).to_contain_text("Fix available")
+    page = open_page("#/target/22?tab=findings&group=none")
+    expect(page.locator('main tr:has-text("CVE-2026-0011")')).to_contain_text("Fix not in sources")
+    page.goto(page.url + "&fix=no_source")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    page.click("main tbody tr")
+    expect(page.locator("dialog")).to_contain_text("fixed in 3.5.6-1, not in the package sources")
+    page = open_page("#/target/3?tab=findings&group=none")
+    expect(page.locator('main tr:has-text("CVE-2026-0002")')).to_contain_text("Fixed upstream")
+
+
+def test_host_advice(open_page):
+    """Updates do not correct the findings of a package from an older release."""
+    page = open_page("#/target/21")
+    expect(page.locator("main")).to_contain_text("2 updates are missing on the host. Install the updates to correct 1 finding.")
+    expect(page.locator("main")).to_contain_text("1 package is not in a package source anymore")
+    page.click('main a:has-text("2 updates are missing")')
+    expect(page.locator("main tbody tr")).to_have_count(3)
 
 
 def test_restore_command(open_page):

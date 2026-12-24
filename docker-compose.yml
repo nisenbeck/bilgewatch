@@ -62,11 +62,13 @@ services:
       # Verbindungen gehen auch mit "ro". Der Agent kann den Socket aber nicht ersetzen.
       - docker-ro:/run/docker-ro:ro
 
-      # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
-      # Zum Abschalten die drei Zeilen entfernen.
+      # Host-Pakete: Für den Abgleich reichen die ersten drei Pfade.
+      # Die Paketlisten von apt zeigen, welche Updates fehlen. Zum Abschalten die Zeilen entfernen.
       - /etc/os-release:/host/etc/os-release:ro
       - /etc/debian_version:/host/etc/debian_version:ro
       - /var/lib/dpkg:/host/var/lib/dpkg:ro
+      - /var/lib/apt/lists:/host/var/lib/apt/lists:ro
+      - /etc/apt/preferences.d:/host/etc/apt/preferences.d:ro
 
       # Verzeichnisse: Jeder Ordner unter /scan wird ein eigenes Scan-Ziel.
       # Die Dateien müssen für alle lesbar sein oder root gehören.

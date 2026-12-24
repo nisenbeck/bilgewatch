@@ -91,6 +91,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("DELETE /api/ignores/{id}", a.change("Exception removed", a.deleteIgnore))
 	api.HandleFunc("GET /api/exclusions", handle(a.getExclusions))
 	api.HandleFunc("GET /api/hosts", handle(a.getHosts))
+	api.HandleFunc("GET /api/updates", handle(a.getUpdates))
 	api.HandleFunc("POST /api/hosts/codes", a.change("Code for a new host made", a.postHostCode))
 	api.HandleFunc("PATCH /api/hosts/{id}", a.change("Host changed", a.patchHost))
 	api.HandleFunc("DELETE /api/hosts/{id}", a.change("Host deleted", a.deleteHost))
@@ -218,7 +219,9 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 const (
 	// urgent: known attacks, or high severity with a high probability of an attack.
-	urgent   = "(f.class='vuln' AND (r.kev=1 OR (f.sev>=3 AND r.epss>=0.1)))"
+	urgent = "(f.class='vuln' AND (r.kev=1 OR (f.sev>=3 AND r.epss>=0.1)))"
+	// noSource: the distribution has a fix, but the host cannot get it with an update. See limitFixes.
+	noSource = "(f.status LIKE 'fixed in %')"
 	isNew    = "(f.baseline=0 AND f.first_seen>=unixepoch()-7*86400)"
 	fromOpen = " FROM findings f JOIN targets t ON t.id=f.target_id JOIN rules r ON r.id=f.rule WHERE t.present=1 AND t.enabled=1 "
 	open     = " AND f.resolved_at=0 AND f.ignore_id=0 "
@@ -254,7 +257,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	many("split", "SELECT f.fixed='' AND f.class='vuln' nofix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
-	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX(f.fixed<>'') fixable,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
@@ -467,6 +470,8 @@ func filter(q url.Values) (string, []any, error) {
 		w += " AND f.fixed<>''"
 	case "no":
 		w += " AND f.fixed='' AND f.class='vuln'"
+	case "no_source":
+		w += " AND " + noSource
 	case "can":
 		w += " AND NOT(f.fixed='' AND f.class='vuln')"
 	}
@@ -553,13 +558,13 @@ func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, err
 		}
 		out["items"], err = rows(a.db, `SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,MAX(r.cvss) cvss,COUNT(DISTINCT f.target_id) targets,
-			COUNT(*) findings,MAX(f.fixed<>'') fixable,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
+			COUNT(*) findings,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,MAX(`+noSource+`) no_source,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
 		return out, err
 	}
 	if out["total"], err = row(a.db, "SELECT COUNT(*) n"+from+w, args...); err != nil {
 		return nil, err
 	}
-	out["items"], err = rows(a.db, `SELECT f.id,f.rule,f.class,f.sev,f.pkg,f.eco,f.installed,f.fixed,f.status,f.location,f.message,f.first_seen,f.resolved_at,r.title,r.kev,r.epss,r.cvss,f.fixed<>'' fixable,t.id target_id,t.name target,t.host_id,t.kind,1 targets,`+isNew+` is_new`+
+	out["items"], err = rows(a.db, `SELECT f.id,f.rule,f.class,f.sev,f.pkg,f.eco,f.installed,f.fixed,f.status,f.location,f.message,f.first_seen,f.resolved_at,r.title,r.kev,r.epss,r.cvss,(f.fixed<>'')*(1+(f.location='')) fixable,`+noSource+` no_source,t.id target_id,t.name target,t.host_id,t.kind,1 targets,`+isNew+` is_new`+
 		from+w+" ORDER BY "+order+",f.id"+limit, args...)
 	return out, err
 }
@@ -582,7 +587,7 @@ func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	rs, err := a.db.Query(`SELECT t.kind,t.name,t.running>0,f.class,f.rule,CASE f.sev WHEN 4 THEN 'CRITICAL' WHEN 3 THEN 'HIGH' WHEN 2 THEN 'MEDIUM' WHEN 1 THEN 'LOW' ELSE 'UNKNOWN' END,
-		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch'),COALESCE((SELECT h.name FROM hosts h WHERE h.id=t.host_id),?)`+fromFor(r.URL.Query())+where+" ORDER BY f.sev DESC,t.name", append([]any{a.cfg.HostLabel}, args...)...)
+		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch'),COALESCE((SELECT h.name FROM hosts h WHERE h.id=t.host_id),?),f.status`+fromFor(r.URL.Query())+where+" ORDER BY f.sev DESC,t.name", append([]any{a.cfg.HostLabel}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -590,7 +595,7 @@ func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="findings.csv"`)
 	c := csv.NewWriter(w)
-	head := []string{"target_type", "target", "running", "class", "id", "severity", "package", "installed", "fixed", "location", "title", "cvss", "epss", "kev", "first_seen", "host"}
+	head := []string{"target_type", "target", "running", "class", "id", "severity", "package", "installed", "fixed", "location", "title", "cvss", "epss", "kev", "first_seen", "host", "status"}
 	c.Write(head)
 	rec, ptr := make([]string, len(head)), make([]any, len(head))
 	for i := range rec {

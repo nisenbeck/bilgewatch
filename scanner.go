@@ -586,6 +586,13 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			rep.Results = append(rep.Results, res)
 		}
 	}
+	if t.Kind == "host" {
+		list, err := a.hostReport(t.Host)
+		if err != nil {
+			return err
+		}
+		list.Updates.limitFixes(rep)
+	}
 	n := normalize(rep, kernel)
 	n.Warning = warning
 	for id, r := range n.Rules {
