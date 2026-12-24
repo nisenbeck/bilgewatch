@@ -250,7 +250,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
 	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX(f.fixed<>'') fixable,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
-	many("top_targets", "SELECT t.id,t.name,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
+	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
 	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0"+hostSQL(q)+") findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0"+hostSQL(q))
 	if err == nil {
@@ -306,17 +306,17 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if out["upgrades"], err = a.upgradeList("", id); err != nil {
 		return nil, err
 	}
-	// Another image is a base image if its layers are the start of this image.
+	// Another image of the same host is a base image if its layers are the start of this image.
 	// The longest match is the nearest base image.
 	if diff != "" {
-		base, err := rows(a.db, `SELECT id,name,length(diff_ids)-length(replace(diff_ids,',',''))+1 layers FROM targets WHERE id<>? AND present=1 AND diff_ids<>'' AND substr(?,1,length(diff_ids)+1)=diff_ids||',' ORDER BY length(diff_ids) DESC,name LIMIT 1`, id, diff)
+		base, err := rows(a.db, `SELECT id,name,length(diff_ids)-length(replace(diff_ids,',',''))+1 layers FROM targets WHERE id<>? AND host_id=? AND present=1 AND diff_ids<>'' AND substr(?,1,length(diff_ids)+1)=diff_ids||',' ORDER BY length(diff_ids) DESC,name LIMIT 1`, id, t["host_id"], diff)
 		if err != nil {
 			return nil, err
 		}
 		if len(base) > 0 {
 			out["base"] = base[0]
 		}
-		if out["derived"], err = rows(a.db, `SELECT id,name FROM targets WHERE id<>? AND present=1 AND substr(diff_ids,1,?)=? ORDER BY name LIMIT 50`, id, len(diff)+1, diff+","); err != nil {
+		if out["derived"], err = rows(a.db, `SELECT id,name FROM targets WHERE id<>? AND host_id=? AND present=1 AND substr(diff_ids,1,?)=? ORDER BY name LIMIT 50`, id, t["host_id"], len(diff)+1, diff+","); err != nil {
 			return nil, err
 		}
 	}
@@ -324,8 +324,8 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	// Connect a container with its image, and an image with its containers.
-	if out["related"], err = rows(a.db, "SELECT id,kind,name,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id"+open+") findings,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.sev=4"+open+") critical FROM targets t WHERE present=1 AND ((?1='container' AND kind='image' AND name IN(?2,?2||':latest')) OR (?1='image' AND kind='container' AND (image_name=?3 OR image_name||':latest'=?3))) ORDER BY name",
-		t["kind"], t["image_name"], t["name"]); err != nil {
+	if out["related"], err = rows(a.db, "SELECT id,kind,name,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id"+open+") findings,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.sev=4"+open+") critical FROM targets t WHERE present=1 AND host_id=?4 AND ((?1='container' AND kind='image' AND name IN(?2,?2||':latest')) OR (?1='image' AND kind='container' AND (image_name=?3 OR image_name||':latest'=?3))) ORDER BY name",
+		t["kind"], t["image_name"], t["name"], t["host_id"]); err != nil {
 		return nil, err
 	}
 	out["scans"], err = rows(a.db, "SELECT * FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 30", id)
@@ -350,7 +350,7 @@ func (a *App) addTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ref = withTag(ref)
 	t := now()
 	var id int64
-	if err := a.db.QueryRow(`INSERT INTO targets(kind,name,in_use,first_seen,last_seen) VALUES('registry',?,1,?,?) ON CONFLICT(kind,name) DO UPDATE SET last_seen=excluded.last_seen RETURNING id`, ref, t, t).Scan(&id); err != nil {
+	if err := a.db.QueryRow(`INSERT INTO targets(kind,name,in_use,first_seen,last_seen) VALUES('registry',?,1,?,?) ON CONFLICT(host_id,kind,name) DO UPDATE SET last_seen=excluded.last_seen RETURNING id`, ref, t, t).Scan(&id); err != nil {
 		return nil, err
 	}
 	note(r, "%s", ref)
@@ -553,7 +553,7 @@ func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if out["total"], err = row(a.db, "SELECT COUNT(*) n"+from+w, args...); err != nil {
 		return nil, err
 	}
-	out["items"], err = rows(a.db, `SELECT f.id,f.rule,f.class,f.sev,f.pkg,f.eco,f.installed,f.fixed,f.status,f.location,f.message,f.first_seen,f.resolved_at,r.title,r.kev,r.epss,r.cvss,f.fixed<>'' fixable,t.id target_id,t.name target,1 targets,`+isNew+` is_new`+
+	out["items"], err = rows(a.db, `SELECT f.id,f.rule,f.class,f.sev,f.pkg,f.eco,f.installed,f.fixed,f.status,f.location,f.message,f.first_seen,f.resolved_at,r.title,r.kev,r.epss,r.cvss,f.fixed<>'' fixable,t.id target_id,t.name target,t.host_id,t.kind,1 targets,`+isNew+` is_new`+
 		from+w+" ORDER BY "+order+",f.id"+limit, args...)
 	return out, err
 }
@@ -576,7 +576,7 @@ func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	rs, err := a.db.Query(`SELECT t.kind,t.name,t.running>0,f.class,f.rule,CASE f.sev WHEN 4 THEN 'CRITICAL' WHEN 3 THEN 'HIGH' WHEN 2 THEN 'MEDIUM' WHEN 1 THEN 'LOW' ELSE 'UNKNOWN' END,
-		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch')`+fromFor(r.URL.Query())+where+" ORDER BY f.sev DESC,t.name", args...)
+		f.pkg,f.installed,f.fixed,f.location,r.title,r.cvss,r.epss,r.kev,date(f.first_seen,'unixepoch'),COALESCE((SELECT h.name FROM hosts h WHERE h.id=t.host_id),?)`+fromFor(r.URL.Query())+where+" ORDER BY f.sev DESC,t.name", append([]any{a.cfg.HostLabel}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -584,7 +584,7 @@ func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="findings.csv"`)
 	c := csv.NewWriter(w)
-	head := []string{"target_type", "target", "running", "class", "id", "severity", "package", "installed", "fixed", "location", "title", "cvss", "epss", "kev", "first_seen"}
+	head := []string{"target_type", "target", "running", "class", "id", "severity", "package", "installed", "fixed", "location", "title", "cvss", "epss", "kev", "first_seen", "host"}
 	c.Write(head)
 	rec, ptr := make([]string, len(head)), make([]any, len(head))
 	for i := range rec {
@@ -613,7 +613,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	v["refs"] = json.RawMessage(v["refs"].(string))
-	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.kind,t.running,t.in_use,t.exposed,l.idx layer_idx,l.command layer_command
+	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,l.idx layer_idx,l.command layer_command
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
 		GROUP BY f.id ORDER BY t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
 	return v, err
@@ -647,7 +647,7 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, err := rows(a.db, "SELECT p.name,p.version,p.eco,p.location,p.licenses,t.id target_id,t.name target,t.running,(SELECT idx FROM layers l WHERE l.target_id=t.id AND l.diff_id=p.layer LIMIT 1) layer_idx,"+
+	items, err := rows(a.db, "SELECT p.name,p.version,p.eco,p.location,p.licenses,t.id target_id,t.name target,t.host_id,t.kind,t.running,(SELECT idx FROM layers l WHERE l.target_id=t.id AND l.diff_id=p.layer LIMIT 1) layer_idx,"+
 		"COALESCE((SELECT f.pkg FROM findings f WHERE f.target_id=t.id AND f.class='vuln' AND f.eco=p.eco AND f.pkg IN(p.src,p.name)"+open+"LIMIT 1),'') risk"+
 		from+fmt.Sprintf(" ORDER BY "+order+",p.rowid LIMIT %d OFFSET %d", pageSize, max(0, page)*pageSize), args...)
 	return map[string]any{"total": total, "items": items, "page_size": pageSize}, err
@@ -656,7 +656,7 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 // ---- Scans ----
 
 func (a *App) getScans(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.db, `SELECT s.*,t.name,t.kind FROM scans s JOIN targets t ON t.id=s.target_id
+	return rows(a.db, `SELECT s.*,t.name,t.host_id,t.kind FROM scans s JOIN targets t ON t.id=s.target_id
 		ORDER BY CASE s.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,CASE WHEN s.status='queued' THEN s.id END,s.finished_at DESC,s.id DESC LIMIT 300`)
 }
 
@@ -743,16 +743,16 @@ func untilText(t int64) string {
 }
 
 func (a *App) targetName(id int64) (name string, err error) {
-	err = a.db.QueryRow("SELECT name FROM targets WHERE id=?", id).Scan(&name)
+	err = a.db.QueryRow("SELECT t.name||CASE WHEN t.kind<>'host' AND h.id>0 THEN ' on '||h.name ELSE '' END FROM targets t LEFT JOIN hosts h ON h.id=t.host_id WHERE t.id=?", id).Scan(&name)
 	return name, err
 }
 
 func (a *App) getExclusions(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.db, "SELECT id,kind,name,excluded_reason,excluded_by,excluded_at,excluded_until FROM targets WHERE enabled=0 AND present=1 ORDER BY name")
+	return rows(a.db, "SELECT id,kind,name,host_id,excluded_reason,excluded_by,excluded_at,excluded_until FROM targets WHERE enabled=0 AND present=1 ORDER BY name")
 }
 
 func (a *App) getIgnores(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.db, `SELECT i.*,t.name target,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
+	return rows(a.db, `SELECT i.*,t.name target,t.host_id,t.kind,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
 		FROM ignores i LEFT JOIN targets t ON t.id=i.target_id LEFT JOIN rules r ON r.id=i.rule ORDER BY i.id DESC`)
 }
 

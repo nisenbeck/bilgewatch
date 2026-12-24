@@ -31,7 +31,7 @@ func proxyPermits(r *http.Request) bool {
 	return !strings.Contains(p, "..") && !strings.Contains(p, "//") && proxyAllowed.MatchString(p)
 }
 
-func runSocketProxy(ctx context.Context, upstream, listen string) error {
+func runSocketProxy(ctx context.Context, upstream, listen string, mode os.FileMode) error {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = "http", "docker"
@@ -63,7 +63,7 @@ func runSocketProxy(ctx context.Context, upstream, listen string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(listen, 0o600); err != nil {
+	if err := os.Chmod(listen, mode); err != nil {
 		return err
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
@@ -196,7 +196,8 @@ type containerTarget struct {
 	Project, Service, Workdir string
 	// Wanted is the image name if this name now points to a different image:
 	// somebody pulled or built it, but the container still uses the old one.
-	Wanted string
+	Wanted  string
+	Inspect containerInspect
 }
 
 type inventory struct {
@@ -211,6 +212,7 @@ type imageTarget struct {
 	Name, ImageID string
 	Created, Size int64
 	Containers    []containerRef
+	Info          imageInspect // Only in the report of an agent.
 }
 
 func (d *Docker) Inventory(ctx context.Context) (*inventory, error) {
@@ -241,7 +243,7 @@ func (d *Docker) Inventory(ctx context.Context) (*inventory, error) {
 			l = c.compose(im)
 		}
 		inv.Containers = append(inv.Containers, containerTarget{Name: c.name(), Hash: x.hash(), ImageName: c.Image, Running: c.State == "running", Exposed: exposed[c.ID],
-			Project: l.Project, Service: l.Service, Workdir: l.Workdir})
+			Project: l.Project, Service: l.Service, Workdir: l.Workdir, Inspect: x})
 		kept, wanted = append(kept, c), append(wanted, x.Config.Image)
 	}
 	for _, im := range imgs {

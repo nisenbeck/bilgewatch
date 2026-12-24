@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -150,22 +151,68 @@ var migrations = []string{
 	`CREATE TABLE hosts(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, hostname TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', token TEXT NOT NULL UNIQUE,
 		ip TEXT NOT NULL, pin_ip INTEGER NOT NULL DEFAULT 1, last_ip TEXT NOT NULL DEFAULT '', refused_ip TEXT NOT NULL DEFAULT '', refused_at INTEGER NOT NULL DEFAULT 0,
 		os TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', code_by TEXT NOT NULL, enrolled_at INTEGER NOT NULL,
-		accepted_by TEXT NOT NULL DEFAULT '', accepted_at INTEGER NOT NULL DEFAULT 0, last_report INTEGER NOT NULL DEFAULT 0);
+		accepted_by TEXT NOT NULL DEFAULT '', accepted_at INTEGER NOT NULL DEFAULT 0, last_report INTEGER NOT NULL DEFAULT 0,
+		version TEXT NOT NULL DEFAULT '', docker INTEGER NOT NULL DEFAULT 0, docker_error TEXT NOT NULL DEFAULT '', dangling INTEGER NOT NULL DEFAULT 0, dangling_size INTEGER NOT NULL DEFAULT 0);
 	CREATE TABLE host_codes(hash TEXT PRIMARY KEY, until INTEGER NOT NULL, created_by TEXT NOT NULL);
-	ALTER TABLE targets ADD COLUMN host_id INTEGER NOT NULL DEFAULT 0;`,
+	-- Two hosts can have an image with the same name. SQLite cannot change a UNIQUE rule, so the table is made again.
+	-- sbom_id is the image of which the contents are here. Only images of other hosts use it.
+	CREATE TABLE targets_new(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, image_id TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, created INTEGER
+		NOT NULL DEFAULT 0, containers TEXT NOT NULL DEFAULT '[]', running INTEGER NOT NULL DEFAULT 0, in_use INTEGER NOT NULL DEFAULT 0, present INTEGER NOT
+		NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, scanned_image_id TEXT NOT NULL DEFAULT
+		'', last_scan_at INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '', eol INTEGER NOT NULL DEFAULT 0,
+		diff_ids TEXT NOT NULL DEFAULT '', pkg_count INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', sources TEXT NOT NULL DEFAULT '', warning TEXT
+		NOT NULL DEFAULT '', image_name TEXT NOT NULL DEFAULT '', exposed INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', update_state TEXT NOT
+		NULL DEFAULT '', update_checked INTEGER NOT NULL DEFAULT 0, project TEXT NOT NULL DEFAULT '', service TEXT NOT NULL DEFAULT '', workdir TEXT NOT NULL
+		DEFAULT '', wanted_image TEXT NOT NULL DEFAULT '', upgrade_checked INTEGER NOT NULL DEFAULT 0, tried_image_id TEXT NOT NULL DEFAULT '',
+		excluded_reason TEXT NOT NULL DEFAULT '', excluded_by TEXT NOT NULL DEFAULT '', excluded_at INTEGER NOT NULL DEFAULT 0, excluded_until INTEGER NOT
+		NULL DEFAULT 0, host_id INTEGER NOT NULL DEFAULT 0, sbom_id TEXT NOT NULL DEFAULT '', UNIQUE(host_id,kind,name));
+	INSERT INTO targets_new(id, kind, name, image_id, size, created, containers, running, in_use, present, enabled, first_seen, last_seen, scanned_image_id, last_scan_at,
+		last_error, os, eol, diff_ids, pkg_count, note, sources, warning, image_name, exposed, origin, update_state, update_checked, project, service,
+		workdir, wanted_image, upgrade_checked, tried_image_id, excluded_reason, excluded_by, excluded_at, excluded_until)
+		SELECT id, kind, name, image_id, size, created, containers, running, in_use, present, enabled, first_seen, last_seen, scanned_image_id, last_scan_at,
+		last_error, os, eol, diff_ids, pkg_count, note, sources, warning, image_name, exposed, origin, update_state, update_checked, project, service,
+		workdir, wanted_image, upgrade_checked, tried_image_id, excluded_reason, excluded_by, excluded_at, excluded_until FROM targets;
+	DROP TABLE targets;
+	ALTER TABLE targets_new RENAME TO targets;`,
 }
 
+// migrate uses one connection without foreign keys. If they were on, a step that makes a table
+// again would delete all rows that point to the table.
 func migrate(db *sql.DB) error {
-	var v int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+	ctx := context.Background()
+	c, err := db.Conn(ctx)
+	if err != nil {
 		return err
 	}
+	defer c.Close()
+	var v int
+	if err := c.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v >= len(migrations) {
+		return nil
+	}
+	if _, err := c.ExecContext(ctx, "PRAGMA foreign_keys=0"); err != nil {
+		return err
+	}
+	defer c.ExecContext(ctx, "PRAGMA foreign_keys=1")
 	for ; v < len(migrations); v++ {
-		tx, err := db.Begin()
+		tx, err := c.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(migrations[v] + fmt.Sprintf(";PRAGMA user_version=%d", v+1)); err != nil {
+		const check = "SELECT COUNT(*) FROM pragma_foreign_key_check"
+		var before, after int
+		if err = tx.QueryRow(check).Scan(&before); err == nil {
+			_, err = tx.Exec(migrations[v] + fmt.Sprintf(";PRAGMA user_version=%d", v+1))
+		}
+		if err == nil {
+			err = tx.QueryRow(check).Scan(&after)
+		}
+		if err == nil && after > before {
+			err = fmt.Errorf("%d rows point to nothing", after-before)
+		}
+		if err != nil {
 			tx.Rollback()
 			return fmt.Errorf("migration %d: %w", v+1, err)
 		}

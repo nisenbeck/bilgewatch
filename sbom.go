@@ -39,7 +39,8 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	var name, image string
 	var programs int
-	if err := a.db.QueryRow("SELECT name,CASE WHEN kind IN('registry','candidate') THEN image_id ELSE scanned_image_id END,(SELECT COUNT(*) FROM packages p WHERE p.target_id=t.id AND p.eco=?) FROM targets t WHERE id=?", ecoBinary, id).Scan(&name, &image, &programs); err != nil {
+	var host int64
+	if err := a.db.QueryRow("SELECT name,CASE WHEN kind IN('registry','candidate') THEN image_id ELSE scanned_image_id END,(SELECT COUNT(*) FROM packages p WHERE p.target_id=t.id AND p.eco=?),host_id FROM targets t WHERE id=?", ecoBinary, id).Scan(&name, &image, &programs, &host); err != nil {
 		return nil, err
 	}
 	f, err := os.Open(a.reportPath(id))
@@ -81,11 +82,20 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	var extra []byte
 	if programs > 0 {
 		// An incomplete SBOM without a message would be wrong.
-		if _, err := os.Stat(a.sbomPath(image)); err != nil {
+		list := a.sbomPath(image)
+		if host != 0 {
+			list = filepath.Join(dir, "programs.json")
+			if rep, err := a.hostImage(host, image); err == nil {
+				if err := os.WriteFile(list, rep.Programs, 0o600); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if _, err := os.Stat(list); err != nil {
 			return nil, httpError{409, "The list of programs without a package is not available. Scan the target again."}
 		}
 		out := filepath.Join(dir, "syft.json")
-		if err := a.runTool(ctx, dir, "syft", "convert", a.sbomPath(image), "--output", format.syft+"="+out); err != nil {
+		if err := a.runTool(ctx, dir, "syft", "convert", list, "--output", format.syft+"="+out); err != nil {
 			return nil, err
 		}
 		if extra, err = os.ReadFile(out); err != nil {

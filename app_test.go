@@ -413,7 +413,7 @@ func TestProxyRemovesSecrets(t *testing.T) {
 	defer up.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go runSocketProxy(ctx, d+"/up.sock", d+"/ro.sock")
+	go runSocketProxy(ctx, d+"/up.sock", d+"/ro.sock", 0o600)
 	cl := http.Client{Transport: unixTransport(d + "/ro.sock")}
 	for _, p := range []string{"/containers/json?all=1", "/v1.52/containers/abc/json"} {
 		var r *http.Response
@@ -529,7 +529,7 @@ func TestBasesAndCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	imgs, err := a.imageRows()
+	imgs, err := a.imageRows("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +537,7 @@ func TestBasesAndCleanup(t *testing.T) {
 	if b[2].name != "base:1" || b[3].name != "app:1" || b[1] != nil {
 		t.Errorf("bases: %+v", b)
 	}
-	c, err := a.cleanup(imgs, b)
+	c, err := a.cleanup(imgs, b, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,10 +548,10 @@ func TestBasesAndCleanup(t *testing.T) {
 	}
 	// An excluded image still keeps its layers on the disk.
 	a.db.Exec("UPDATE targets SET enabled=0 WHERE id=2")
-	if imgs, err = a.imageRows(); err != nil {
+	if imgs, err = a.imageRows(""); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := a.cleanup(imgs, nearestBases(imgs)); c.(map[string]any)["reclaimable"] != int64(35) {
+	if c, _ := a.cleanup(imgs, nearestBases(imgs), nil); c.(map[string]any)["reclaimable"] != int64(35) {
 		t.Errorf("excluded: %+v", c)
 	}
 }

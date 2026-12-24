@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -32,12 +33,16 @@ const (
 var (
 	agentURL   = regexp.MustCompile(`^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$`)
 	hostName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	spoolName  = regexp.MustCompile(`^(enroll|refused|report)-([0-9a-f]+)\.json$`)
+	spoolName  = regexp.MustCompile(`^(?:(enroll)-([0-9a-f]{64})|(refused|report)-([0-9]{1,18})|(image)-([0-9]{1,18})-[A-Z0-9]{26})\.json$`)
 	prettyName = regexp.MustCompile(`(?m)^PRETTY_NAME="?([^"\n]{1,100})`)
 )
 
-func (a *App) hostFile(id int64) string {
-	return filepath.Join(a.cfg.DataDir, "hosts", strconv.FormatInt(id, 10)+".json")
+func (a *App) hostDir(id int64) string {
+	return filepath.Join(a.cfg.DataDir, "hosts", strconv.FormatInt(id, 10))
+}
+func (a *App) hostFile(id int64) string { return filepath.Join(a.hostDir(id), "report.json") }
+func (a *App) hostImageFile(id int64, image string) string {
+	return filepath.Join(a.hostDir(id), "images", filepath.Base(strings.TrimPrefix(image, "sha256:"))+".json")
 }
 
 // writeAuth tells the ingest which codes and tokens are valid.
@@ -93,18 +98,19 @@ func (a *App) agentLoop(ctx context.Context) {
 
 // readSpool handles all files from the ingest. Each file goes away, also if it is not valid.
 func (a *App) readSpool() {
-	es, _ := os.ReadDir(a.cfg.AgentIn) // Sorted: a registration comes before a report.
+	es, _ := os.ReadDir(a.cfg.AgentIn)
+	// A registration comes before a report, and a report comes before its images.
+	order := func(e os.DirEntry) int {
+		return slices.IndexFunc([]string{"enroll", "report", "image"}, func(p string) bool { return strings.HasPrefix(e.Name(), p) })
+	}
+	slices.SortStableFunc(es, func(x, y os.DirEntry) int { return order(x) - order(y) })
 	for _, e := range es {
 		m := spoolName.FindStringSubmatch(e.Name())
 		if m == nil {
 			continue
 		}
 		path := filepath.Join(a.cfg.AgentIn, e.Name())
-		rep, err := readReport(path)
-		if err == nil {
-			err = a.takeReport(m[1], m[2], rep)
-		}
-		if err != nil {
+		if err := a.takeFile(m[1]+m[3]+m[5], m[2]+m[4]+m[6], path); err != nil {
 			log.Printf("agent file %s: %v", e.Name(), err)
 		}
 		if err := os.RemoveAll(path); err != nil {
@@ -113,55 +119,124 @@ func (a *App) readSpool() {
 	}
 }
 
-// readReport must also be safe if an attacker controls the ingest: no links, no pipes, no large files.
-func readReport(path string) (rep agentReport, err error) {
+// readSpoolFile must also be safe if an attacker controls the ingest: no links, no pipes, no large files.
+func readSpoolFile(path string, v any) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return rep, err
+		return err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return rep, err
+		return err
 	}
-	const limit = 48 << 20
+	const limit = maxReport + maxReport/4 // The ingest writes the text again, and this can make it longer.
 	if !st.Mode().IsRegular() || st.Size() > limit {
-		return rep, errors.New("this is not a normal file, or it is too large")
+		return errors.New("this is not a normal file, or it is too large")
 	}
-	err = json.NewDecoder(io.LimitReader(f, limit)).Decode(&rep)
-	rep.Hostname, rep.Kernel, rep.IP = plain(rep.Hostname), plain(rep.Kernel), rep.IP[:min(len(rep.IP), 45)]
-	return rep, err
+	return json.NewDecoder(io.LimitReader(f, limit)).Decode(v)
 }
 
-func (a *App) takeReport(kind, key string, rep agentReport) error {
+func (a *App) takeFile(kind, key, path string) error {
+	if free, ok := freeSpace(a.cfg.DataDir); ok && free < minFree {
+		return errDiskFull
+	}
+	if kind == "image" {
+		var rep imageReport
+		if err := errors.Join(readSpoolFile(path, &rep), rep.check()); err != nil {
+			return err
+		}
+		return a.takeImage(key, rep)
+	}
+	var rep agentReport
+	if err := readSpoolFile(path, &rep); err != nil {
+		return err
+	}
+	rep.IP = clientAddress(rep.IP)
+	if kind != "refused" {
+		if err := rep.check(); err != nil {
+			return err
+		}
+	}
 	if kind == "enroll" {
 		return a.enrollHost(key, rep)
 	}
-	id, err := strconv.ParseInt(key, 10, 64)
+	id, state, err := a.hostByToken(key, rep.Token)
 	if err != nil {
-		return err
-	}
-	var state, content, name string
-	err = a.db.QueryRow("SELECT state,content,name FROM hosts WHERE id=? AND token=?", id, rep.Token).Scan(&state, &content, &name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("this host is not registered anymore")
-	} else if err != nil {
 		return err
 	}
 	if kind == "refused" {
 		_, err := a.db.Exec("UPDATE hosts SET refused_ip=?,refused_at=? WHERE id=?", rep.IP, now(), id)
 		return err
 	}
-	if err := checkFiles(rep.Files); err != nil {
-		return err
-	}
 	if err := a.keepReport(id, rep); err != nil {
 		return err
 	}
-	if state == "active" && content != contentOf(rep) {
-		return a.queueHost(id, "new package list", "")
+	if state != "active" {
+		return nil
 	}
-	return nil
+	return a.applyHost(id, rep)
+}
+
+func (a *App) hostByToken(key, token string) (id int64, state string, err error) {
+	if id, err = strconv.ParseInt(key, 10, 64); err != nil {
+		return 0, "", err
+	}
+	err = a.db.QueryRow("SELECT state FROM hosts WHERE id=? AND token=?", id, token).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errors.New("this host is not registered anymore")
+	}
+	return id, state, err
+}
+
+var errNoReport = errors.New("there is no report from this host yet")
+
+const maxHostSpace = 2 << 30
+
+// takeImage keeps the contents of an image if the last report of the host has the image.
+func (a *App) takeImage(key string, rep imageReport) error {
+	id, _, err := a.hostByToken(key, rep.Token)
+	if err != nil {
+		return err
+	}
+	a.hostMu.Lock()
+	defer a.hostMu.Unlock()
+	list, err := a.hostReport(id)
+	if err != nil {
+		return err
+	}
+	if list.Inventory == nil || !slices.ContainsFunc(list.Inventory.Images, func(im imageTarget) bool { return im.ImageID == rep.ImageID }) {
+		return errors.New("the last report of the host does not have this image")
+	}
+	size := int64(len(rep.List) + len(rep.Programs))
+	es, _ := os.ReadDir(filepath.Join(a.hostDir(id), "images"))
+	for _, e := range es {
+		if st, err := e.Info(); err == nil {
+			size += st.Size()
+		}
+	}
+	if size > maxHostSpace {
+		return errors.New("the host uses too much space")
+	}
+	rep.Token = ""
+	if err := os.MkdirAll(filepath.Join(a.hostDir(id), "images"), 0o700); err != nil {
+		return err
+	}
+	if err := writePrivate(a.hostImageFile(id, rep.ImageID), rep); err != nil {
+		return err
+	}
+	if _, err := a.db.Exec("UPDATE targets SET sbom_id=image_id,last_error=CASE WHEN last_scan_at=0 THEN '' ELSE last_error END WHERE host_id=? AND kind='image' AND image_id=?", id, rep.ImageID); err != nil {
+		return err
+	}
+	return a.queueReports()
+}
+
+// queueReports starts scans for new data. The setting is the same as for the images of this server.
+func (a *App) queueReports() error {
+	if a.setting("auto_scan") != "1" {
+		return nil
+	}
+	return a.queueNew()
 }
 
 func contentOf(rep agentReport) string {
@@ -169,9 +244,12 @@ func contentOf(rep agentReport) string {
 }
 
 func (a *App) keepReport(id int64, rep agentReport) error {
-	if err := os.MkdirAll(filepath.Dir(a.hostFile(id)), 0o700); err != nil {
+	a.hostMu.Lock()
+	defer a.hostMu.Unlock()
+	if err := os.MkdirAll(a.hostDir(id), 0o700); err != nil {
 		return err
 	}
+	rep.Token, rep.Code = "", ""
 	if err := writePrivate(a.hostFile(id), rep); err != nil {
 		return err
 	}
@@ -179,25 +257,110 @@ func (a *App) keepReport(id int64, rep agentReport) error {
 	if m := prettyName.FindSubmatch(rep.Files["etc/os-release"]); m != nil {
 		system = strings.ToValidUTF8(string(m[1]), "")
 	}
-	_, err := a.db.Exec("UPDATE hosts SET hostname=?,kernel=?,os=?,content=?,last_ip=?,last_report=?,refused_ip='',refused_at=0 WHERE id=?", rep.Hostname, rep.Kernel, system, contentOf(rep), rep.IP, now(), id)
-	return err
-}
-
-func (a *App) queueHost(id int64, trigger, by string) error {
-	var target int64
-	if err := a.db.QueryRow("SELECT id FROM targets WHERE host_id=? AND kind='host' AND enabled=1", id).Scan(&target); errors.Is(err, sql.ErrNoRows) {
-		return nil // The target is excluded.
-	} else if err != nil {
+	if _, err := a.db.Exec("UPDATE hosts SET hostname=?,kernel=?,os=?,last_ip=?,last_report=?,version=?,docker=?,docker_error=?,refused_ip='',refused_at=0 WHERE id=?",
+		rep.Hostname, rep.Kernel, system, rep.IP, now(), rep.Version, rep.Docker, rep.DockerError, id); err != nil {
 		return err
 	}
-	return a.queueOne(target, trigger, by)
+	if rep.Docker && rep.Inventory == nil {
+		return nil // Docker does not answer now. Keep the images.
+	}
+	keep := map[string]bool{}
+	if rep.Inventory != nil {
+		for _, im := range rep.Inventory.Images {
+			keep[a.hostImageFile(id, im.ImageID)] = true
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(a.hostDir(id), "images", "*"))
+	for _, f := range files {
+		if !keep[f] {
+			os.Remove(f)
+		}
+	}
+	return nil
+}
+
+// applyHost makes targets from the last report of an active host.
+func (a *App) applyHost(id int64, rep agentReport) error {
+	tx, err := a.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	// The packages of the host have no image ID. A hash of the report has the same function.
+	r, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2 FROM hosts WHERE id=?3 AND state='active'
+		ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,last_seen=excluded.last_seen,present=1`, contentOf(rep), t, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return nil // An admin deleted the host at this moment.
+	}
+	if !rep.Docker || rep.Inventory != nil {
+		if err := saveInventory(tx, id, rep.Inventory, t); err != nil {
+			return err
+		}
+	}
+	if inv := rep.Inventory; inv != nil {
+		if _, err := tx.Exec("UPDATE hosts SET dangling=?,dangling_size=? WHERE id=?", inv.Dangling, inv.DanglingSize, id); err != nil {
+			return err
+		}
+		for _, im := range inv.Images {
+			q, args := "UPDATE targets SET sbom_id=image_id WHERE host_id=? AND kind='image' AND name=?", []any{id, im.Name}
+			if _, err := os.Stat(a.hostImageFile(id, im.ImageID)); err != nil {
+				if rep.Failed[im.ImageID] == "" {
+					continue
+				}
+				q, args = "UPDATE targets SET last_error=? WHERE host_id=? AND kind='image' AND name=?", []any{"The agent cannot read the image: " + rep.Failed[im.ImageID], id, im.Name}
+			}
+			if _, err := tx.Exec(q, args...); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return errors.Join(a.queueReports(), a.snapshot())
+}
+
+func (a *App) hostReport(id int64) (rep agentReport, err error) {
+	b, err := os.ReadFile(a.hostFile(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return rep, errNoReport
+	} else if err != nil {
+		return rep, err
+	}
+	return rep, json.Unmarshal(b, &rep)
+}
+
+func (a *App) hostImage(id int64, image string) (rep imageReport, err error) {
+	b, err := os.ReadFile(a.hostImageFile(id, image))
+	if errors.Is(err, os.ErrNotExist) {
+		return rep, errors.New("the agent did not send the contents of this image yet")
+	} else if err != nil {
+		return rep, err
+	}
+	return rep, json.Unmarshal(b, &rep)
+}
+
+func (a *App) hostContainer(id int64, name string) (containerInspect, error) {
+	rep, err := a.hostReport(id)
+	if err != nil {
+		return containerInspect{}, err
+	}
+	if rep.Inventory != nil {
+		for _, c := range rep.Inventory.Containers {
+			if c.Name == name {
+				return c.Inspect, nil
+			}
+		}
+	}
+	return containerInspect{}, errNotFound
 }
 
 // enrollHost uses a code one time. The host stays without a scan until an admin accepts it.
 func (a *App) enrollHost(code string, rep agentReport) error {
-	if err := checkFiles(rep.Files); err != nil {
-		return err
-	}
 	if len(rep.Token) != 64 {
 		return errors.New("the token is not valid")
 	}
@@ -223,14 +386,8 @@ func (a *App) enrollHost(code string, rep agentReport) error {
 
 // hostRoot unpacks the last package list, so that Trivy can read it like the files of this server.
 func (a *App) hostRoot(id int64, tmp string) (root, kernel string, err error) {
-	b, err := os.ReadFile(a.hostFile(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", "", errors.New("there is no package list from this host yet")
-	} else if err != nil {
-		return "", "", err
-	}
-	var rep agentReport
-	if err := json.Unmarshal(b, &rep); err != nil {
+	rep, err := a.hostReport(id)
+	if err != nil {
 		return "", "", err
 	}
 	root = filepath.Join(tmp, "root")
@@ -253,7 +410,7 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 	if a.cfg.AgentURL == "" {
 		return nil
 	}
-	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,accepted_at FROM hosts ORDER BY name")
+	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error FROM hosts ORDER BY name")
 	if err != nil {
 		return err
 	}
@@ -266,6 +423,8 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 			add("#/hosts", "Hosts", "The host %s sent a report from the new address %s. Bilgewatch refused it.", name, h["refused_ip"])
 		case now()-last > silentHours*3600:
 			add("#/hosts", "Hosts", "The host %s sent no report since %s.", name, time.Unix(last, 0).Format("2006-01-02 at 15:04"))
+		case h["docker_error"] != "":
+			add("#/hosts", "Hosts", "Docker on the host %s does not answer to the agent: %s", name, h["docker_error"])
 		}
 	}
 	return nil
@@ -274,9 +433,13 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 // ---- API ----
 
 func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,
-		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, silentHours)
-	return map[string]any{"on": a.cfg.AgentURL != "", "items": hs}, err
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version<>? old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
+		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentVersion(), silentHours)
+	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
+	if err == nil && a.cfg.AgentURL != "" {
+		out["update"], err = agentCommand(a.cfg.AgentURL, "update")
+	}
+	return out, err
 }
 
 func (a *App) postHostCode(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -298,10 +461,18 @@ func (a *App) postHostCode(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err := a.writeAuth(); err != nil {
 		return nil, err
 	}
-	const file = "bilgewatch-agent.sh"
-	return map[string]any{"until": until, "minutes": codeMinutes, "command": fmt.Sprintf("curl -fsSo %s %s/agent.sh && echo '%s  %s' | sha256sum -c && sudo sh %s install %s %s",
-		file, a.cfg.AgentURL, hashOf(string(agentScript)), file, file, a.cfg.AgentURL, code)}, nil
+	cmd, err := agentCommand(a.cfg.AgentURL, "install "+a.cfg.AgentURL+" "+code)
+	return map[string]any{"until": until, "minutes": codeMinutes, "command": cmd}, err
 }
+
+// agentCommand loads the agent, compares its checksum and starts it. The checksum comes from this program
+// and not from the ingest, so a changed ingest cannot give a different file to a server.
+func agentCommand(url, args string) (string, error) {
+	hash, err := selfHash()
+	return fmt.Sprintf("curl -fsSo %[1]s %[2]s/agent/%[1]s && echo '%[3]s  %[1]s' | sha256sum -c && chmod +x %[1]s && sudo ./%[1]s %[4]s", "bilgewatch-agent", url, hash, args), err
+}
+
+var selfHash = sync.OnceValues(func() (string, error) { return fileHash("/proc/self/exe") })
 
 func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id, err := pathID(r)
@@ -367,7 +538,6 @@ func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if in.Accept && state != "active" {
 		t := now()
 		exec("UPDATE hosts SET state='active',accepted_by=?,accepted_at=? WHERE id=?", a.user(r), t, id)
-		exec("INSERT INTO targets(kind,name,host_id,in_use,first_seen,last_seen) SELECT 'host',?,?,1,?,? WHERE NOT EXISTS(SELECT 1 FROM targets WHERE host_id=?)", name, id, t, t, id)
 		changes = append([]string{"accepted"}, changes...)
 	}
 	if err != nil {
@@ -383,7 +553,23 @@ func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	if slices.Contains(changes, "accepted") {
-		return okay, a.queueHost(id, "new target", a.user(r))
+		rep, err := a.hostReport(id)
+		if errors.Is(err, errNoReport) {
+			return okay, nil // For example after a restore on a new server. The next report has all data.
+		} else if err != nil {
+			return nil, err
+		}
+		if err := a.applyHost(id, rep); err != nil {
+			return nil, err
+		}
+		// Without automatic scans, the admin still sees a result for the host. The images stay for a manual scan.
+		if a.setting("auto_scan") != "1" {
+			var target int64
+			if err := a.db.QueryRow("SELECT id FROM targets WHERE host_id=? AND kind='host'", id).Scan(&target); err != nil {
+				return nil, err
+			}
+			return okay, a.queueOne(target, "new target", a.user(r))
+		}
 	}
 	return okay, nil
 }
@@ -403,8 +589,7 @@ func (a *App) deleteHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if _, derr := a.db.Exec("DELETE FROM targets WHERE host_id=?", id); derr != nil {
 		err = errors.Join(err, derr)
 	}
-	if rerr := os.Remove(a.hostFile(id)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-		err = errors.Join(err, rerr)
-	}
-	return okay, errors.Join(err, a.snapshot())
+	a.hostMu.Lock()
+	defer a.hostMu.Unlock()
+	return okay, errors.Join(err, os.RemoveAll(a.hostDir(id)), a.snapshot())
 }

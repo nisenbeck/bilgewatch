@@ -78,11 +78,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	var err error
+	if filepath.Base(os.Args[0]) == "bilgewatch-agent" {
+		if err := agentMain(ctx, os.Args[1:]); err != nil {
+			log.SetFlags(0)
+			log.Fatal("bilgewatch-agent: ", err)
+		}
+		return
+	}
 	switch cmd {
 	case "serve":
 		err = serve(ctx, loadConfig())
 	case "socket-proxy":
-		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"))
+		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"), 0o600)
 	case "backup-keeper":
 		err = runBackupKeeper(ctx, env("BACKUP_DIR", "/backup"), env("KEEPER_LISTEN", "/run/backup/backup.sock"))
 	case "agent-ingest":

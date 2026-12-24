@@ -1,10 +1,13 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,34 +25,37 @@ const (
 	dpkg      = "Package: openssl\nStatus: install ok installed\nVersion: 3.5.1\n\n"
 )
 
-func archive(entries ...any) []byte {
-	var b bytes.Buffer
-	z := gzip.NewWriter(&b)
-	t := tar.NewWriter(z)
-	for _, e := range entries {
-		h, text := e.(tar.Header), ""
-		if h.Typeflag == 0 {
-			h.Typeflag = tar.TypeReg
-		}
-		text, h.Linkname = h.Linkname, map[bool]string{true: h.Linkname}[h.Typeflag != tar.TypeReg]
-		if h.Typeflag == tar.TypeReg {
-			h.Size = int64(len(text))
-		}
-		t.WriteHeader(&h)
-		if h.Typeflag == tar.TypeReg {
-			t.Write([]byte(text))
-		}
+func packed(v any) []byte {
+	b, ok := v.([]byte)
+	if !ok {
+		b, _ = json.Marshal(v)
 	}
-	t.Close()
+	var out bytes.Buffer
+	z := gzip.NewWriter(&out)
+	z.Write(b)
 	z.Close()
-	return b.Bytes()
+	return out.Bytes()
 }
 
-// entry has the text in the field Linkname, so that a test fits in one line.
-func entry(name, text string) tar.Header { return tar.Header{Name: name, Linkname: text} }
+func testReport(status string) agentReport {
+	return agentReport{Hostname: "web1", Kernel: "6.12.1", Version: "1", Files: map[string][]byte{"etc/os-release": []byte(osRelease), "etc/debian_version": []byte("13.1\n"), "var/lib/dpkg/status": []byte(status)}}
+}
 
-func goodList(status string) []byte {
-	return archive(entry("etc/os-release", osRelease), entry("etc/debian_version", "13.1\n"), entry("var/lib/dpkg/status", status))
+func goodList(status string) []byte { return packed(testReport(status)) }
+
+var idA, idB = "sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64)
+
+func dockerReport(images ...imageTarget) agentReport {
+	r := testReport(dpkg)
+	r.Docker, r.Inventory = true, &inventory{Images: images, Dangling: 2, DanglingSize: 1000}
+	r.Inventory.Containers = []containerTarget{{Name: "web", Hash: "h1", ImageName: images[0].Name, Running: true, Project: "shop", Service: "web", Workdir: "/srv/shop"}}
+	return r
+}
+
+func testImage(id string) imageReport {
+	r := imageReport{ImageID: id, List: json.RawMessage(`{"bomFormat":"CycloneDX"}`)}
+	r.Meta.DiffIDs = []string{idA}
+	return r
 }
 
 type agentTest struct {
@@ -103,7 +109,9 @@ func (x *agentTest) code() string {
 
 func (x *agentTest) enroll(token, ip, name string) {
 	x.Helper()
-	x.send("/v1/enroll", goodList(dpkg), 200, "Authorization", "Bearer "+token, "X-Enroll-Code", x.code(), "X-Real-IP", ip, "X-Agent-Hostname", name, "X-Agent-Kernel", "6.12.1")
+	rep := testReport(dpkg)
+	rep.Hostname = name
+	x.send("/v1/enroll", packed(rep), 200, "Authorization", "Bearer "+token, "X-Enroll-Code", x.code(), "X-Real-IP", ip)
 }
 
 func (x *agentTest) count(q string, args ...any) (n int) {
@@ -145,16 +153,16 @@ func TestHostLife(t *testing.T) {
 
 	// The same list again starts no scan, and a different list starts one.
 	x.a.db.Exec("UPDATE scans SET status='done'")
+	x.a.db.Exec("UPDATE targets SET tried_image_id=image_id,last_scan_at=1")
 	x.ingest.last = map[string]time.Time{}
-	kern := append(slices.Clone(auth), "X-Agent-Kernel", "6.12.1")
-	x.send("/v1/report", goodList(dpkg), 200, kern...)
-	x.send("/v1/report", goodList(dpkg), 429, kern...)
+	x.send("/v1/report", goodList(dpkg), 200, auth...)
+	x.send("/v1/report", goodList(dpkg), 429, auth...)
 	if n := x.count("SELECT COUNT(*) FROM scans WHERE status='queued'"); n != 0 {
 		t.Error("the list is the same, but there is a scan")
 	}
 	x.ingest.last = map[string]time.Time{}
-	x.send("/v1/report", goodList(dpkg+"Package: new\nVersion: 1\n"), 200, kern...)
-	if n := x.count("SELECT COUNT(*) FROM scans WHERE trigger='new package list'"); n != 1 {
+	x.send("/v1/report", goodList(dpkg+"Package: new\nVersion: 1\n"), 200, auth...)
+	if n := x.count("SELECT COUNT(*) FROM scans WHERE trigger='packages changed'"); n != 1 {
 		t.Error("the list is new, but there is no scan")
 	}
 
@@ -205,11 +213,11 @@ func TestEnrollCode(t *testing.T) {
 	x := hostsApp(t)
 	code := x.code()
 	hdr := func(c, token string) []string {
-		return []string{"X-Enroll-Code", c, "Authorization", "Bearer " + token, "X-Agent-Hostname", "a<b>\x01c", "X-Real-IP", "192.0.2.7"}
+		return []string{"X-Enroll-Code", c, "Authorization", "Bearer " + token, "X-Real-IP", "192.0.2.7"}
 	}
 	x.send("/v1/enroll", goodList(dpkg), 401, hdr(strings.Repeat("A", 26), tokenA)...)
 	x.send("/v1/enroll", goodList(dpkg), 401, hdr(code, "short")...)
-	x.send("/v1/enroll", []byte("no archive"), 400, hdr(code, tokenA)...)
+	x.send("/v1/enroll", []byte("no report"), 400, hdr(code, tokenA)...)
 	x.send("/v1/enroll", goodList(dpkg), 200, hdr(code, tokenA)...)
 	x.send("/v1/enroll", goodList(dpkg), 401, hdr(code, tokenB)...) // One time only.
 	old := x.code()
@@ -222,30 +230,286 @@ func TestEnrollCode(t *testing.T) {
 	x.send("/v1/enroll", goodList(dpkg), 401, hdr(old, tokenB)...)
 }
 
-func TestListOnlyHasKnownFiles(t *testing.T) {
-	good := []any{entry("etc/os-release", osRelease), entry("var/lib/dpkg/status", dpkg)}
-	if _, err := readList(bytes.NewReader(archive(good...))); err != nil {
-		t.Error(err)
-	}
-	for name, e := range map[string]tar.Header{
-		"path":      entry("../../etc/passwd", "x"),
-		"absolute":  entry("/etc/os-release", "x"),
-		"other":     entry("etc/shadow", "x"),
-		"twice":     entry("etc/os-release", "x"),
-		"too large": entry("etc/debian_version", strings.Repeat("1", 2000)),
-		"link":      {Name: "etc/debian_version", Typeflag: tar.TypeSymlink, Linkname: "/etc/shadow"},
-		"folder":    {Name: "etc/debian_version", Typeflag: tar.TypeDir},
+func TestReportIsChecked(t *testing.T) {
+	for name, change := range map[string]func(*agentReport){
+		"path":            func(r *agentReport) { r.Files["../../etc/passwd"] = nil },
+		"other file":      func(r *agentReport) { r.Files["etc/shadow"] = nil },
+		"large file":      func(r *agentReport) { r.Files["etc/debian_version"] = make([]byte, 2000) },
+		"no packages":     func(r *agentReport) { delete(r.Files, "var/lib/dpkg/status") },
+		"image name":      func(r *agentReport) { r.Inventory.Images[0].Name = "a;reboot" },
+		"image option":    func(r *agentReport) { r.Inventory.Images[0].Name = "--privileged" },
+		"image ID":        func(r *agentReport) { r.Inventory.Images[0].ImageID = "sha256:../../../x" },
+		"image twice":     func(r *agentReport) { r.Inventory.Images = append(r.Inventory.Images, r.Inventory.Images[0]) },
+		"container name":  func(r *agentReport) { r.Inventory.Containers[0].Name = "a b" },
+		"container image": func(r *agentReport) { r.Inventory.Containers[0].ImageName = "$(id)" },
+		"new image":       func(r *agentReport) { r.Inventory.Containers[0].Wanted = "a\nb" },
+		"folder":          func(r *agentReport) { r.Inventory.Containers[0].Workdir = "/srv\n/x" },
+		"container twice": func(r *agentReport) {
+			r.Inventory.Containers = append(r.Inventory.Containers, r.Inventory.Containers[0])
+		},
+		"container of it":   func(r *agentReport) { r.Inventory.Images[0].Containers = []containerRef{{Name: "<b>"}} },
+		"too many images":   func(r *agentReport) { r.Inventory.Images = make([]imageTarget, maxTargets+1) },
+		"images, no Docker": func(r *agentReport) { r.Docker = false },
+		"failed ID":         func(r *agentReport) { r.Failed = map[string]string{"x": "y"} },
 	} {
-		if _, err := readList(bytes.NewReader(archive(append(slices.Clone(good), e)...))); err == nil {
+		r := dockerReport(imageTarget{Name: "app:1", ImageID: idA})
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		change(&r)
+		if r.check() == nil {
 			t.Error(name)
 		}
 	}
-	if _, err := readList(bytes.NewReader(archive(good[0]))); err == nil {
-		t.Error("the list of packages is missing")
+	r := testReport(dpkg)
+	r.Hostname = "a<b>\x01c"
+	if r.check() != nil || r.Hostname != "a-b-c" {
+		t.Error(r.Hostname)
 	}
-	// 200 MB of zeros are small in the archive. The reader must stop.
-	if _, err := readList(bytes.NewReader(archive(entry("var/lib/dpkg/status", string(make([]byte, 200<<20)))))); err == nil {
-		t.Error("archive bomb")
+	for name, change := range map[string]func(*imageReport){
+		"ID": func(r *imageReport) { r.ImageID = "../x" }, "no list": func(r *imageReport) { r.List = nil }, "layer": func(r *imageReport) { r.Meta.DiffIDs = []string{"x,y"} },
+	} {
+		r := testImage(idA)
+		if change(&r); r.check() == nil {
+			t.Error(name)
+		}
+	}
+	// 200 MB of zeros are small in the upload. The ingest must stop.
+	x := hostsApp(t)
+	x.send("/v1/enroll", packed(make([]byte, 200<<20)), 400, "Authorization", "Bearer "+tokenA, "X-Enroll-Code", x.code())
+	x.send("/v1/enroll", make([]byte, maxUpload+1), 400, "Authorization", "Bearer "+tokenA, "X-Enroll-Code", x.code())
+}
+
+func (x *agentTest) dockerHost(token, name string, images ...imageTarget) []string {
+	x.Helper()
+	x.enroll(token, "192.0.2.7", name)
+	id := x.count("SELECT MAX(id) FROM hosts")
+	x.admin("PATCH", fmt.Sprintf("/api/hosts/%d", id), `{"accept":true}`, 200)
+	auth := []string{"Authorization", "Bearer " + token, "X-Real-IP", "192.0.2.7"}
+	x.send("/v1/report", packed(dockerReport(images...)), 200, auth...)
+	return auth
+}
+
+func TestDockerHost(t *testing.T) {
+	x := hostsApp(t)
+	x.a.db.Exec("INSERT INTO targets(id,kind,name,image_id,in_use,first_seen,last_seen,diff_ids) VALUES(50,'image','app:1','sha256:local',1,1,1,?)", idA)
+	auth := x.dockerHost(tokenA, "web1", imageTarget{Name: "app:1", ImageID: idA, Containers: []containerRef{{Name: "web", State: "running"}}}, imageTarget{Name: "tool:1", ImageID: idB})
+	other := x.dockerHost(tokenB, "web2", imageTarget{Name: "app:1", ImageID: idB})
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE kind='image' AND name='app:1' AND present=1"); n != 3 {
+		t.Error("three hosts have this image:", n)
+	}
+	if n := x.count("SELECT COUNT(*) FROM scans s JOIN targets t ON t.id=s.target_id WHERE t.kind='image' AND t.host_id>0"); n != 0 {
+		t.Error("without contents, a scan is not possible")
+	}
+	x.send("/v1/image", packed(testImage(idA)), 200, auth...)
+	if n := x.count("SELECT COUNT(*) FROM scans s JOIN targets t ON t.id=s.target_id WHERE t.kind='image' AND t.host_id=1 AND t.name='app:1'"); n != 1 {
+		t.Error("no scan for the image:", n)
+	}
+	// An image that the host does not have, and the token of a different host.
+	x.send("/v1/image", packed(testImage("sha256:"+strings.Repeat("c", 64))), 200, auth...)
+	if es, _ := os.ReadDir(filepath.Join(x.a.hostDir(1), "images")); len(es) != 1 {
+		t.Error(es)
+	}
+	x.send("/v1/image", packed(testImage(idA)), 200, other...)
+	if es, _ := os.ReadDir(filepath.Join(x.a.hostDir(2), "images")); len(es) != 0 {
+		t.Error(es)
+	}
+	x.send("/v1/image", packed(testImage(idA)), 401, "Authorization", "Bearer "+strings.Repeat("c", 64))
+
+	// The page of an image only shows containers and base images of the same host.
+	x.a.db.Exec("UPDATE targets SET diff_ids=? WHERE host_id=1 AND name='tool:1'", idA+","+idB)
+	id := x.count("SELECT id FROM targets WHERE host_id=1 AND name='tool:1'")
+	if s := x.admin("GET", fmt.Sprintf("/api/targets/%d", id), "", 200); strings.Contains(s, `"base"`) {
+		t.Error("the image of a different host is not a base image")
+	}
+	if s := x.admin("GET", "/api/targets/50", "", 200); !strings.Contains(s, `"related":[]`) || !strings.Contains(s, `"derived":[]`) {
+		t.Error(s)
+	}
+	var act struct {
+		Cleanup struct {
+			Items    []map[string]any
+			Dangling []map[string]float64
+		}
+	}
+	json.Unmarshal([]byte(x.admin("GET", "/api/actions?host=1", "", 200)), &act)
+	if len(act.Cleanup.Items) != 1 || len(act.Cleanup.Dangling) != 1 || act.Cleanup.Dangling[0]["n"] != 2 {
+		t.Errorf("%+v", act)
+	}
+
+	// Docker does not answer: the images stay. Without Docker they go away.
+	r := testReport(dpkg)
+	r.Docker, r.DockerError = true, "connection refused"
+	x.ingest.last = map[string]time.Time{}
+	x.send("/v1/report", packed(r), 200, auth...)
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND present=1"); n != 4 {
+		t.Error("the images must stay:", n)
+	}
+	if p, _ := x.a.problems(0); !slices.ContainsFunc(p, func(p problem) bool { return strings.Contains(p.Text, "connection refused") }) {
+		t.Error(p)
+	}
+	x.ingest.last = map[string]time.Time{}
+	x.send("/v1/report", goodList(dpkg), 200, auth...)
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND present=1"); n != 1 {
+		t.Error("only the host must stay:", n)
+	}
+	if es, _ := os.ReadDir(filepath.Join(x.a.hostDir(1), "images")); len(es) != 0 {
+		t.Error(es)
+	}
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id<>1 AND present=1 AND kind='image'"); n != 2 {
+		t.Error("the images of other hosts must stay:", n)
+	}
+}
+
+// fakeDocker answers like the Docker of a small server.
+func fakeDocker(t *testing.T, sock string) *http.Server {
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case strings.HasSuffix(p, "/images/json"):
+			fmt.Fprintf(w, `[{"Id":%q,"RepoTags":["app:1"],"Size":1000}]`, idA)
+		case strings.HasSuffix(p, "/containers/json"):
+			fmt.Fprintf(w, `[{"Id":"c1","Names":["/web"],"Image":"app:1","ImageID":%q,"State":"running"}]`, idA)
+		case strings.HasSuffix(p, "/containers/c1/json"):
+			io.WriteString(w, `{"Id":"c1","Name":"/web","Config":{"Image":"app:1"},"HostConfig":{"Privileged":true}}`)
+		case strings.HasSuffix(p, "/json"):
+			fmt.Fprintf(w, `{"Id":%q}`, idA)
+		default:
+			io.WriteString(w, "OK")
+		}
+	})}
+	go s.Serve(l)
+	return s
+}
+
+// The real agent sends to the real ingest with TLS. Only the scanners are not real.
+func TestAgentSends(t *testing.T) {
+	x := hostsApp(t)
+	srv := httptest.NewTLSServer(x.in)
+	defer srv.Close()
+	d := t.TempDir()
+	for n, s := range map[string]string{"etc/os-release": osRelease, "var/lib/dpkg/status": dpkg} {
+		os.MkdirAll(filepath.Dir(filepath.Join(d, "root", n)), 0o700)
+		os.WriteFile(filepath.Join(d, "root", n), []byte(s), 0o600)
+	}
+	for _, p := range []string{"state/bin", "programs"} {
+		os.MkdirAll(filepath.Join(d, p), 0o700)
+	}
+	x.ingest.programs = d + "/programs"
+	os.WriteFile(d+"/programs/trivy", []byte("trivy"), 0o600)
+	os.WriteFile(d+"/programs/syft", []byte("changed"), 0o600)
+	trivyHash, syftHash = hashOf("trivy"), hashOf("syft")
+	defer func() { trivyHash, syftHash = "", "" }()
+	g := &agent{app: &App{cfg: Config{DataDir: d + "/state", DockerHost: "unix://" + d + "/docker.sock"}}, url: srv.URL, token: tokenA, root: d + "/root", docker: d + "/docker.sock", cl: srv.Client(), pause: time.Millisecond}
+	send := func(want string) {
+		t.Helper()
+		x.ingest.last, g.bin, g.binErr = map[string]time.Time{}, "", nil
+		if err := g.send(t.Context()); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Fatalf("%v, want %q", err, want)
+		}
+		x.a.readSpool()
+	}
+	send("does not know this server")
+	x.enroll(tokenA, "127.0.0.1", "web1")
+	x.admin("PATCH", "/api/hosts/1", `{"accept":true}`, 200)
+	send("")
+	if n := x.count("SELECT docker FROM hosts"); n != 0 {
+		t.Error("there is no Docker")
+	}
+
+	// Now somebody installs Docker. The agent finds it without a new installation.
+	docker := fakeDocker(t, d+"/docker.sock")
+	defer docker.Close()
+	send("1 images have no list")
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND present=1"); n != 3 {
+		t.Error("host, image and container:", n)
+	}
+	if b, _ := os.ReadFile(d + "/state/bin/trivy"); string(b) != "trivy" {
+		t.Error("the scanner is missing")
+	}
+	if _, err := os.Stat(d + "/state/bin/syft"); err == nil {
+		t.Error("a scanner with a wrong checksum")
+	}
+	send("1 images have no list") // The next report has the error.
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE kind='image' AND last_error LIKE '%correct checksum%'"); n != 1 {
+		t.Error("the error of the agent is missing")
+	}
+
+	os.WriteFile(d+"/programs/syft", []byte("syft"), 0o600)
+	b, _ := json.Marshal(testImage(idA))
+	os.WriteFile(d+"/state/images/"+idA[7:]+".json", b, 0o600)
+	os.WriteFile(d+"/state/tools.txt", []byte(agentVersion()), 0o600)
+	send("")
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE kind='image' AND sbom_id=image_id"); n != 1 {
+		t.Error("the contents of the image are missing")
+	}
+	send("")
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE kind='image' AND last_error=''"); n != 1 {
+		t.Error("the old error is still here")
+	}
+	// A redirect would give the token to a different server.
+	bad := httptest.NewTLSServer(http.RedirectHandler("https://example.org/", 302))
+	defer bad.Close()
+	c := agentClient()
+	c.Transport = bad.Client().Transport
+	g.cl, g.url, g.state.Sent = c, bad.URL, time.Time{}
+	if err := g.post(t.Context(), "/v1/report", nil); err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Error(err)
+	}
+}
+
+func TestAgentUnits(t *testing.T) {
+	for n, u := range agentUnits("https://agents.example.org") {
+		if strings.Contains(u, "Docker.sock") || n == ".service" && (!strings.Contains(u, "User=bilgewatch-agent") || strings.Contains(u, "/var/run/docker.sock")) {
+			t.Error(n, u)
+		}
+	}
+	for _, args := range [][]string{nil, {"install"}, {"send", "x"}, {"--help"}} {
+		if agentMain(t.Context(), args) == nil {
+			t.Error(args)
+		}
+	}
+}
+
+// The new table of targets must keep all data that refers to it.
+func TestMigrationKeepsResults(t *testing.T) {
+	path := t.TempDir() + "/old.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range append([]string{schema}, migrations[:len(migrations)-1]...) {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version=%d;
+		INSERT INTO targets(id,kind,name,first_seen,last_seen,excluded_reason) VALUES(7,'image','app:1',1,1,'why'),(9,'container','app:1',1,1,'');
+		INSERT INTO rules(id,class) VALUES('CVE-1','vuln');
+		INSERT INTO findings(target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(7,'a','vuln','CVE-1',4,1,1);
+		INSERT INTO scans(target_id,status,trigger,queued_at) VALUES(7,'done','x',1);
+		INSERT INTO packages VALUES(7,'ssl','1','debian','','','','');`, len(migrations)-1)); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if db, err = openDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for q, want := range map[string]int{"SELECT COUNT(*) FROM targets WHERE host_id=0": 2, "SELECT id FROM targets WHERE excluded_reason='why'": 7, "SELECT target_id FROM findings": 7, "SELECT target_id FROM scans": 7, "SELECT target_id FROM packages": 7, "PRAGMA foreign_keys": 1} {
+		var n int
+		if err := db.QueryRow(q).Scan(&n); err != nil || n != want {
+			t.Error(q, n, err)
+		}
+	}
+	// The other tables must still refer to the new table.
+	if _, err := db.Exec("INSERT INTO findings(target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(1234,'a','vuln','CVE-1',4,1,1)"); err == nil {
+		t.Error("the connection between the tables is missing")
+	}
+	if db.Exec("DELETE FROM targets WHERE id=7"); db.QueryRow("SELECT COUNT(*) FROM findings").Scan(new(int)) != nil {
+		t.Error("findings")
 	}
 }
 
@@ -264,10 +528,11 @@ func TestSpoolIsNotTrusted(t *testing.T) {
 	rep := agentReport{Token: hashOf(tokenA), Files: map[string][]byte{"etc/os-release": []byte("x"), "var/lib/dpkg/status": []byte("x"), "../../evil": []byte("x")}}
 	b, _ := json.Marshal(rep)
 	os.WriteFile(in+"/report-01.json", b, 0o600)
+	b, _ = json.Marshal(imageReport{Token: hashOf(tokenA), ImageID: "sha256:../../x", List: json.RawMessage("{}")})
+	os.WriteFile(in+"/image-1-ABCDEFGHIJKLMNOPQRSTUVWXYZ.json", b, 0o600)
 	b, _ = json.Marshal(agentReport{Code: "x", Token: hashOf(tokenB), Files: map[string][]byte{"etc/os-release": []byte("x"), "var/lib/dpkg/status": []byte("x")}})
-	os.WriteFile(in+"/enroll-abc.json", b, 0o600) // This code does not exist.
-	os.WriteFile(in+"/report-1a.json", b, 0o600)  // No number.
-	os.WriteFile(in+"/refused-1.json", b, 0o600)  // The token of a different host.
+	os.WriteFile(in+"/enroll-"+idA[7:]+".json", b, 0o600) // This code does not exist.
+	os.WriteFile(in+"/refused-1.json", b, 0o600)          // The token of a different host.
 	done := make(chan bool)
 	go func() { x.a.readSpool(); close(done) }()
 	select {
@@ -281,7 +546,7 @@ func TestSpoolIsNotTrusted(t *testing.T) {
 	if _, err := os.Stat(secret); err != nil {
 		t.Error("the target of a link must stay")
 	}
-	if b, _ := os.ReadFile(x.a.hostFile(1)); !strings.Contains(string(b), hashOf(tokenA)) || strings.Contains(string(b), "evil") {
+	if b, _ := os.ReadFile(x.a.hostFile(1)); !strings.Contains(string(b), "web1") || strings.Contains(string(b), "evil") {
 		t.Error("a bad file replaced the good report")
 	}
 	if x.count("SELECT COUNT(*) FROM hosts WHERE refused_ip=''") != 1 {

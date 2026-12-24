@@ -56,12 +56,11 @@ func (a *App) sbomPath(imageID string) string {
 	return filepath.Join(a.cfg.DataDir, "sbom", filepath.Base(id)+".json")
 }
 
-// scanRuntimes returns the programs without a package as one more result of the report.
+// listPrograms returns the file with the programs without a package.
 // The SBOM of an image never changes. For this reason Syft reads each image only once.
-func (a *App) scanRuntimes(ctx context.Context, tmp string, t target, imageID string) (rResult, error) {
-	res := rResult{Class: "lang-pkgs", Type: ecoBinary}
+func (a *App) listPrograms(ctx context.Context, tmp string, t target, imageID string) (string, error) {
 	if imageID == "" {
-		return res, errors.New("the image has no ID")
+		return "", errors.New("the image has no ID")
 	}
 	sbom := a.sbomPath(imageID)
 	if _, err := os.Stat(sbom); err != nil {
@@ -79,16 +78,22 @@ func (a *App) scanRuntimes(ctx context.Context, tmp string, t target, imageID st
 			err = read()
 		}
 		if err != nil {
-			return res, err
+			return "", err
 		}
 		want := ""
 		if isRemote(t.Kind) {
 			want = imageID // Syft pulls the tag again and can get a different image.
 		}
 		if err := keepBinaries(full, sbom, want); err != nil {
-			return res, err
+			return "", err
 		}
 	}
+	return sbom, nil
+}
+
+// matchPrograms returns the programs and their CVEs as one more result of the report.
+func (a *App) matchPrograms(ctx context.Context, tmp, sbom string) (rResult, error) {
+	res := rResult{Class: "lang-pkgs", Type: ecoBinary}
 	b, err := os.ReadFile(sbom)
 	if err != nil {
 		return res, err

@@ -41,6 +41,7 @@ type App struct {
 	sbomMu        sync.Mutex
 	backupMu      sync.Mutex
 	authMu        sync.Mutex
+	hostMu        sync.Mutex // The files of the other hosts.
 }
 
 func now() int64 { return time.Now().Unix() }
@@ -117,38 +118,13 @@ func (a *App) discover(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	if dockerErr == nil {
-		if _, err := tx.Exec("UPDATE targets SET present=0,running=0,in_use=0,exposed=0,containers='[]' WHERE kind IN('image','container')"); err != nil {
+		if err := saveInventory(tx, 0, inv, ts); err != nil {
 			return err
-		}
-		for _, im := range inv.Images {
-			running, exposed := 0, false
-			for _, c := range im.Containers {
-				if c.State == "running" {
-					running++
-					exposed = exposed || c.Exposed
-				}
-			}
-			cs, _ := json.Marshal(im.Containers)
-			if _, err := tx.Exec(`INSERT INTO targets(kind,name,image_id,size,created,containers,running,in_use,exposed,first_seen,last_seen)
-				VALUES('image',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,name) DO UPDATE SET update_checked=CASE WHEN image_id=excluded.image_id THEN update_checked ELSE 0 END,
-				image_id=excluded.image_id,exposed=excluded.exposed,size=excluded.size,
-				created=excluded.created,containers=excluded.containers,running=excluded.running,in_use=excluded.in_use,last_seen=excluded.last_seen,present=1`,
-				im.Name, im.ImageID, im.Size, im.Created, string(cs), running, len(im.Containers) > 0, exposed, ts, ts); err != nil {
-				return err
-			}
-		}
-		for _, c := range inv.Containers {
-			if _, err := tx.Exec(`INSERT INTO targets(kind,name,image_id,image_name,running,in_use,exposed,project,service,workdir,wanted_image,first_seen,last_seen) VALUES('container',?,?,?,?,1,?,?,?,?,?,?,?)
-				ON CONFLICT(kind,name) DO UPDATE SET image_id=excluded.image_id,image_name=excluded.image_name,running=excluded.running,in_use=1,exposed=excluded.exposed,
-				project=excluded.project,service=excluded.service,workdir=excluded.workdir,wanted_image=excluded.wanted_image,last_seen=excluded.last_seen,present=1`,
-				c.Name, c.Hash, c.ImageName, c.Running, c.Running && c.Exposed, c.Project, c.Service, c.Workdir, c.Wanted, ts, ts); err != nil {
-				return err
-			}
 		}
 	}
 	upsert := func(kind, name string) error {
 		_, err := tx.Exec(`INSERT INTO targets(kind,name,in_use,first_seen,last_seen) VALUES(?,?,1,?,?)
-			ON CONFLICT(kind,name) DO UPDATE SET present=1,in_use=1,last_seen=excluded.last_seen`, kind, name, ts, ts)
+			ON CONFLICT(host_id,kind,name) DO UPDATE SET present=1,in_use=1,last_seen=excluded.last_seen`, kind, name, ts, ts)
 		return err
 	}
 	if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0 WHERE kind IN('dir','host') AND host_id=0"); err != nil {
@@ -178,6 +154,42 @@ func (a *App) discover(ctx context.Context) error {
 	return dockerErr
 }
 
+// saveInventory writes the images and containers of one host. Without an inventory, the host has no Docker.
+func saveInventory(tx *sql.Tx, host int64, inv *inventory, ts int64) error {
+	if _, err := tx.Exec("UPDATE targets SET present=0,running=0,in_use=0,exposed=0,containers='[]' WHERE kind IN('image','container') AND host_id=?", host); err != nil || inv == nil {
+		return err
+	}
+	for _, im := range inv.Images {
+		running, exposed := 0, false
+		for _, c := range im.Containers {
+			if c.State == "running" {
+				running++
+				exposed = exposed || c.Exposed
+			}
+		}
+		cs, _ := json.Marshal(append([]containerRef{}, im.Containers...))
+		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,size,created,containers,running,in_use,exposed,first_seen,last_seen)
+			VALUES(?,'image',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(host_id,kind,name) DO UPDATE SET update_checked=CASE WHEN image_id=excluded.image_id THEN update_checked ELSE 0 END,
+			image_id=excluded.image_id,exposed=excluded.exposed,size=excluded.size,
+			created=excluded.created,containers=excluded.containers,running=excluded.running,in_use=excluded.in_use,last_seen=excluded.last_seen,present=1`,
+			host, im.Name, im.ImageID, im.Size, im.Created, string(cs), running, len(im.Containers) > 0, exposed, ts, ts); err != nil {
+			return err
+		}
+	}
+	for _, c := range inv.Containers {
+		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,image_name,running,in_use,exposed,project,service,workdir,wanted_image,first_seen,last_seen) VALUES(?,'container',?,?,?,?,1,?,?,?,?,?,?,?)
+			ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,image_name=excluded.image_name,running=excluded.running,in_use=1,exposed=excluded.exposed,
+			project=excluded.project,service=excluded.service,workdir=excluded.workdir,wanted_image=excluded.wanted_image,last_seen=excluded.last_seen,present=1`,
+			host, c.Name, c.Hash, c.ImageName, c.Running, c.Running && c.Exposed, c.Project, c.Service, c.Workdir, c.Wanted, ts, ts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hasContent is false for an image of another host if its agent did not send the contents yet.
+const hasContent = " AND (t.host_id=0 OR t.kind<>'image' OR t.sbom_id=t.image_id)"
+
 func scopeSQL(scope string) string {
 	if scope == "in_use" {
 		return " AND t.in_use=1"
@@ -199,16 +211,16 @@ func viewSQL(q url.Values) string { return scopeSQL(q.Get("scope")) + hostSQL(q)
 // It tries each image only one time. After a failure, the next scheduled rescan tries again.
 func (a *App) queueNew() error {
 	_, err := a.db.Exec(`INSERT INTO scans(target_id,status,trigger,queued_at)
-		SELECT t.id,'queued',CASE WHEN t.last_scan_at=0 THEN 'new target' WHEN t.kind='container' THEN 'configuration changed' ELSE 'image changed' END,? FROM targets t
-		WHERE t.present=1 AND t.enabled=1 AND (NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id) OR (t.kind IN('image','container') AND t.tried_image_id<>t.image_id AND t.tried_image_id<>''))
-		AND NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running'))`+scopeSQL(a.setting("scan_scope")), now())
+		SELECT t.id,'queued',CASE WHEN t.last_scan_at=0 THEN 'new target' WHEN t.kind='container' THEN 'configuration changed' WHEN t.kind='host' THEN 'packages changed' ELSE 'image changed' END,? FROM targets t
+		WHERE t.present=1 AND t.enabled=1 AND (NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id) OR ((t.kind IN('image','container') OR t.kind='host' AND t.host_id>0) AND t.tried_image_id<>t.image_id AND t.tried_image_id<>''))
+		AND NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running'))`+hasContent+scopeSQL(a.setting("scan_scope")), now())
 	a.kick()
 	return err
 }
 
 func (a *App) queueAll(trigger, by string) (int64, error) {
 	r, err := a.db.Exec(`INSERT INTO scans(target_id,status,trigger,requested_by,queued_at) SELECT t.id,'queued',?,?,? FROM targets t
-		WHERE t.present=1 AND t.enabled=1 AND NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running'))`+scopeSQL(a.setting("scan_scope")), trigger, by, now())
+		WHERE t.present=1 AND t.enabled=1 AND NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running'))`+hasContent+scopeSQL(a.setting("scan_scope")), trigger, by, now())
 	if err != nil {
 		return 0, err
 	}
@@ -442,7 +454,7 @@ func (a *App) runNext(ctx context.Context) bool {
 }
 
 // scanPlan tells which scanners run for a target, and which scanners the settings turn off.
-func (a *App) scanPlan(kind string) (on, off []string) {
+func (a *App) scanPlan(kind string, host int64) (on, off []string) {
 	if kind == "container" {
 		return []string{"container"}, nil
 	}
@@ -450,7 +462,7 @@ func (a *App) scanPlan(kind string) (on, off []string) {
 	for _, x := range []struct {
 		name, setting string
 		applies       bool
-	}{{"secret", "scan_secrets", kind != "host"}, {"misconfig", "scan_misconfig", kind != "host"}, {"runtime", "scan_runtimes", kind == "image" || isRemote(kind)}} {
+	}{{"secret", "scan_secrets", kind != "host" && host == 0}, {"misconfig", "scan_misconfig", kind != "host" && host == 0}, {"runtime", "scan_runtimes", kind == "image" || isRemote(kind)}} {
 		if x.applies && a.setting(x.setting) == "1" {
 			on = append(on, x.name)
 		} else {
@@ -460,9 +472,13 @@ func (a *App) scanPlan(kind string) (on, off []string) {
 	return on, off
 }
 
+func trivyCommon(out string) []string {
+	return []string{"--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "45m", "--format", "json", "--list-all-pkgs", "--output", out}
+}
+
 func (a *App) trivyArgs(t target, on []string, out, root string) []string {
 	misconf := slices.Contains(on, "misconfig")
-	args := []string{"--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "45m", "--format", "json", "--list-all-pkgs", "--output", out}
+	args := trivyCommon(out)
 	scanners := []string{"vuln"}
 	if slices.Contains(on, "secret") {
 		scanners = append(scanners, "secret")
@@ -535,15 +551,21 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	on, off := a.scanPlan(t.Kind)
+	on, off := a.scanPlan(t.Kind, t.Host)
 	if t.Kind == "container" {
-		c, err := a.docker.Inspect(ctx, t.Name)
+		var c containerInspect
+		var err error
+		if t.Host != 0 {
+			c, err = a.hostContainer(t.Host, t.Name)
+		} else {
+			c, err = a.docker.Inspect(ctx, t.Name)
+		}
 		if err != nil {
 			return err
 		}
 		return a.save(scanID, t, &Report{}, containerReport(c), on, off)
 	}
-	if t.Kind == "image" {
+	if t.Kind == "image" && t.Host == 0 {
 		if free, ok := freeSpace(tmp); ok {
 			if need := t.Size + t.Size/5 + minFree; free < need {
 				return fmt.Errorf("not enough disk space: the scan needs approximately %d MB, but only %d MB are free", need>>20, free>>20)
@@ -561,7 +583,21 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			}
 		}
 	}
-	if err := a.runTrivy(ctx, tmp, a.trivyArgs(t, on, out, root)); err != nil {
+	args, programs := a.trivyArgs(t, on, out, root), ""
+	var from imageReport
+	if t.Kind == "image" && t.Host != 0 {
+		var err error
+		if from, err = a.hostImage(t.Host, t.ImageID); err != nil {
+			return err
+		}
+		list := filepath.Join(tmp, "list.json")
+		programs = filepath.Join(tmp, "programs.json")
+		if err := errors.Join(os.WriteFile(list, from.List, 0o600), os.WriteFile(programs, from.Programs, 0o600)); err != nil {
+			return err
+		}
+		args = append([]string{"sbom"}, append(trivyCommon(out), "--scanners", "vuln", list)...)
+	}
+	if err := a.runTrivy(ctx, tmp, args); err != nil {
 		return err
 	}
 	f, err := os.Open(out)
@@ -573,13 +609,24 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	if err != nil {
 		return err
 	}
+	if programs != "" { // The list of packages has no build instructions.
+		from.Meta.OS = rep.Metadata.OS
+		rep.Metadata = from.Meta
+	}
 	warning := ""
 	if slices.Contains(on, "runtime") {
 		id := t.ImageID
 		if isRemote(t.Kind) {
 			id = rep.Metadata.ImageID
 		}
-		res, err := a.scanRuntimes(ctx, tmp, t, id)
+		var err error
+		if programs == "" {
+			programs, err = a.listPrograms(ctx, tmp, t, id)
+		}
+		var res rResult
+		if err == nil {
+			res, err = a.matchPrograms(ctx, tmp, programs)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -44,6 +44,9 @@ PAGES = {
     "exceptions": "#/exceptions",
     "hosts": "#/hosts",
     "other-host": "#/target/21",
+    "other-host-image": "#/target/31",
+    "other-host-late": "#/target/33",
+    "other-host-project": "#/project/1%2Fshop",
     "audit": "#/audit",
     "excluded": "#/target/12",
     "settings": "#/settings",
@@ -288,7 +291,7 @@ def test_reader_sees_no_controls(open_page, name):
     page = open_page(PAGES[name], user="guest")
     page.wait_for_timeout(150)
     assert "did not load" not in page.inner_text("main")
-    texts = page.locator("main button:not([data-sort])").all_inner_texts()
+    texts = page.locator("main button:not([data-sort]):not(.node)").all_inner_texts()
     assert [t for t in texts if CHANGES.search(t)] == []
     assert page.locator("main form :enabled").count() == 0
     expect(page.locator("#status")).to_contain_text("guest (read only)")
@@ -326,15 +329,16 @@ def test_host_filter(open_page):
     page = open_page("#/inventory")
     every = page.locator("main tbody tr").count()
     page.select_option("#host select", label="web1")
-    expect(page.locator("main tbody tr")).to_have_count(1)
+    expect(page.locator("main tbody tr")).to_have_count(5)
     assert every > 5
     page.click('nav a:has-text("Findings")')
     expect(page.locator("main h1")).to_have_text("Findings")
-    assert rows(page) == 1
+    assert rows(page) == 2
     page.click('nav a:has-text("Dashboard")')
     expect(tile(page, "Act now").locator(".v")).to_have_text("1")
     page.click('nav a:has-text("Map")')
-    expect(page.locator(".node")).to_have_count(1)
+    expect(page.locator('.node[aria-label^="Host"]')).to_have_count(1)
+    expect(page.locator(".node")).to_have_count(7)
     page.click('nav a:has-text("Packages")')
     expect(page.locator("main h1")).to_have_text("Packages")
     for tab in ["", "?tab=cleanup", "?tab=bases"]:
@@ -354,12 +358,42 @@ def test_map_shows_all_hosts(open_page):
     expect(page.locator('.node:has-text("CVE-2026-0001")')).to_be_visible()
 
 
+def test_two_hosts_with_the_same_names(open_page):
+    """Both servers have the image node:20 and the project shop. The interface must not mix them."""
+    page = open_page("#/target/34")
+    expect(page.locator("main .head")).to_contain_text("web1")
+    page.click('main dd a:text-is("node:20")')
+    expect(page).to_have_url(re.compile("#/target/31$"))
+    page.go_back()
+    page.click('main a:text-is("shop")')
+    expect(page.locator("main pre")).to_contain_text("cd '/opt/shop'")
+    page.click('main a:has-text("Show on the map")')
+    expect(page.locator('.node[aria-pressed="true"]')).to_have_attribute("data-node", "p:1/shop")
+    expect(page.locator('.node:not(.off)[aria-label^="Image"]')).to_have_attribute("data-node", "t:31")
+    base = page.url.split("#")[0]
+    page.goto(base + "#/actions?tab=stale")
+    commands = page.locator("main pre").inner_text()
+    assert re.search(r"On the host docker-host:\n\(cd '/srv/shop'.*\n\n# On the host web1:\n\(cd '/opt/shop'", commands), commands
+    page.goto(base + "#/actions")
+    expect(page.locator("main pre")).to_contain_text("# On the host web1:\ndocker pull node:20")
+    page.goto(base + "#/actions?tab=cleanup")
+    expect(page.locator("main")).to_contain_text("web1: 3 old images without a name")
+
+
+def test_agent_update(open_page):
+    page = open_page("#/hosts")
+    expect(page.locator('main tr:has-text("mail")')).to_contain_text("Old agent")
+    expect(page.locator('main tr:has-text("web1")')).not_to_contain_text("Old agent")
+    expect(page.locator('main tr:has-text("web1")')).to_contain_text("3 images, 1 container")
+    expect(page.locator("main pre")).to_contain_text("sudo ./bilgewatch-agent update")
+
+
 def test_add_host(open_page):
     page = open_page("#/hosts", bypass_csp=True)
     page.click('main button:has-text("Add host")')
     dialog = page.locator("dialog[open]")
-    expect(dialog).to_contain_text("https://agents.example.org/agent.sh")
-    assert re.search(r"[0-9a-f]{64}  bilgewatch-agent.sh' \| sha256sum -c && sudo sh bilgewatch-agent.sh install https://agents.example.org [A-Z0-9]{26}", dialog.inner_text())
+    expect(dialog).to_contain_text("https://agents.example.org/agent/bilgewatch-agent")
+    assert re.search(r"[0-9a-f]{64}  bilgewatch-agent' \| sha256sum -c && chmod \+x bilgewatch-agent && sudo \./bilgewatch-agent install https://agents.example.org [A-Z0-9]{26}", dialog.inner_text())
     assert Axe().run(page, options={"runOnly": ["wcag2a", "wcag2aa"]}).response["violations"] == []
 
 

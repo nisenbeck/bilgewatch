@@ -183,7 +183,7 @@ func (a *App) queueUpgrades() error {
 func (a *App) queueCandidate(name, trigger, by string) error {
 	var id int64
 	if err := a.db.QueryRow(`INSERT INTO targets(kind,name,present,first_seen,last_seen) VALUES('candidate',?,0,?,?)
-		ON CONFLICT(kind,name) DO UPDATE SET last_seen=excluded.last_seen RETURNING id`, name, now(), now()).Scan(&id); err != nil {
+		ON CONFLICT(host_id,kind,name) DO UPDATE SET last_seen=excluded.last_seen RETURNING id`, name, now(), now()).Scan(&id); err != nil {
 		return err
 	}
 	return a.queueOne(id, trigger, by)
@@ -218,7 +218,7 @@ func (a *App) postUpgrades(_ http.ResponseWriter, r *http.Request) (any, error) 
 // upgradeList returns the images with a newer version. If id is not zero, it returns only this target.
 func (a *App) upgradeList(scope string, id int64) ([]map[string]any, error) {
 	const counts = "(SELECT f.target_id," + sevCount + ",COUNT(*) total FROM findings f WHERE f.class='vuln'" + open + "GROUP BY 1)"
-	rs, err := rows(a.db, `SELECT t.id,t.name,t.kind,t.running,t.in_use,t.exposed,t.last_scan_at,`+eolPast+` eol,COALESCE(x.critical,0) critical,COALESCE(x.high,0) high,COALESCE(x.total,0) total,
+	rs, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.last_scan_at,`+eolPast+` eol,COALESCE(x.critical,0) critical,COALESCE(x.high,0) high,COALESCE(x.total,0) total,
 		u.name c_name,COALESCE(c.id,0) c_id,COALESCE(c.last_scan_at,0) c_scan,COALESCE(c.last_error,'') c_error,COALESCE(y.critical,0) c_critical,COALESCE(y.high,0) c_high,COALESCE(y.total,0) c_total,
 		COALESCE((SELECT s.status FROM scans s WHERE s.target_id=c.id AND s.status IN('queued','running') LIMIT 1),'') c_status
 		FROM upgrades u JOIN targets t ON t.id=u.target_id LEFT JOIN targets c ON c.kind='candidate' AND c.name=u.name

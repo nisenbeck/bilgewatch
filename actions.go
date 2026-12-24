@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,6 +21,7 @@ const (
 
 type imageRow struct {
 	id      int64
+	host    int64
 	name    string
 	imageID string
 	inUse   bool
@@ -27,8 +29,11 @@ type imageRow struct {
 	diffs   []string
 }
 
-func (a *App) imageRows() ([]imageRow, error) {
-	rs, err := a.db.Query("SELECT t.id,t.name,t.image_id,t.in_use,t.enabled,t.diff_ids FROM targets t WHERE t.present=1 AND t.kind='image' ORDER BY t.name")
+// layer returns a key for a layer. Two hosts can have the same layer, but each host has its own copy.
+func (r *imageRow) layer(d string) string { return strconv.FormatInt(r.host, 10) + " " + d }
+
+func (a *App) imageRows(scope string) ([]imageRow, error) {
+	rs, err := a.db.Query("SELECT t.id,t.host_id,t.name,t.image_id,t.in_use,t.enabled,t.diff_ids FROM targets t WHERE t.present=1 AND t.kind='image'" + scope + " ORDER BY t.name")
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +42,7 @@ func (a *App) imageRows() ([]imageRow, error) {
 	for rs.Next() {
 		var r imageRow
 		var d string
-		if err := rs.Scan(&r.id, &r.name, &r.imageID, &r.inUse, &r.enabled, &d); err != nil {
+		if err := rs.Scan(&r.id, &r.host, &r.name, &r.imageID, &r.inUse, &r.enabled, &d); err != nil {
 			return nil, err
 		}
 		if d != "" {
@@ -48,18 +53,18 @@ func (a *App) imageRows() ([]imageRow, error) {
 	return out, rs.Err()
 }
 
-// nearestBases finds for each image the image with the longest equal start of the layer list.
+// nearestBases finds for each image the image of the same host with the longest equal start of the layer list.
 func nearestBases(imgs []imageRow) map[int64]*imageRow {
 	byLayers := map[string]*imageRow{}
 	for i := range imgs {
-		if k := strings.Join(imgs[i].diffs, ","); k != "" && byLayers[k] == nil {
+		if k := imgs[i].layer(strings.Join(imgs[i].diffs, ",")); len(imgs[i].diffs) > 0 && byLayers[k] == nil {
 			byLayers[k] = &imgs[i]
 		}
 	}
 	out := map[int64]*imageRow{}
 	for _, im := range imgs {
 		for n := len(im.diffs) - 1; n > 0; n-- {
-			if b := byLayers[strings.Join(im.diffs[:n], ",")]; b != nil {
+			if b := byLayers[im.layer(strings.Join(im.diffs[:n], ","))]; b != nil {
 				out[im.id] = b
 				break
 			}
@@ -73,7 +78,7 @@ func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
 	scope := viewSQL(q)
 	out := map[string]any{}
 	var err error
-	if out["updates"], err = rows(a.db, `SELECT t.id,t.name,t.running,t.in_use,t.kind,t.exposed,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.fixable,0) fixable,t.created FROM targets t
+	if out["updates"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.running,t.in_use,t.kind,t.exposed,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.fixable,0) fixable,t.created FROM targets t
 		LEFT JOIN (SELECT f.target_id,`+sevCount+`,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable FROM findings f WHERE 1=1`+open+`GROUP BY 1) c ON c.target_id=t.id
 		WHERE t.present=1 AND t.enabled=1 AND t.update_state='available'`+scope+" ORDER BY critical DESC,high DESC"); err != nil {
 		return nil, err
@@ -82,30 +87,25 @@ func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
 		fromOpen+open+scope+" AND f.class='vuln' AND f.fixed<>'' AND f.sev>=3 GROUP BY f.pkg,f.eco ORDER BY urgent DESC,findings DESC LIMIT 100"); err != nil {
 		return nil, err
 	}
-	if out["eol"], err = rows(a.db, `SELECT t.id,t.name,t.kind,t.running,t.in_use,p.name what,p.version,l.eol,l.latest FROM target_products p JOIN targets t ON t.id=p.target_id JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
-		WHERE t.present=1 AND t.enabled=1 AND l.eol<>'' AND l.eol<=date('now','+180 days')`+scope+` UNION ALL SELECT t.id,t.name,t.kind,t.running,t.in_use,t.os,'','1970-01-01',''`+present+"AND t.eol=1"+scope+" ORDER BY l.eol,t.name"); err != nil {
+	if out["eol"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,p.name what,p.version,l.eol,l.latest FROM target_products p JOIN targets t ON t.id=p.target_id JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
+		WHERE t.present=1 AND t.enabled=1 AND l.eol<>'' AND l.eol<=date('now','+180 days')`+scope+` UNION ALL SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.os,'','1970-01-01',''`+present+"AND t.eol=1"+scope+" ORDER BY l.eol,t.name"); err != nil {
 		return nil, err
 	}
 	if out["upgrades"], err = a.upgradeList(scope, 0); err != nil {
 		return nil, err
 	}
-	if out["stale"], err = rows(a.db, "SELECT t.id,t.name,t.kind,t.running,t.in_use,t.exposed,t.project,t.service,t.workdir,t.image_name,t.wanted_image"+present+"AND t.wanted_image<>''"+hostSQL(q)+" ORDER BY t.running DESC,t.name"); err != nil {
+	if out["stale"], err = rows(a.db, "SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.project,t.service,t.workdir,t.image_name,t.wanted_image"+present+"AND t.wanted_image<>''"+hostSQL(q)+" ORDER BY t.running DESC,t.name"); err != nil {
 		return nil, err
 	}
-	imgs, err := a.imageRows()
+	imgs, err := a.imageRows(hostSQL(q))
 	if err != nil {
 		return nil, err
-	}
-	// Only the server with Bilgewatch has images.
-	if h := q.Get("host"); h != "" && h != "0" {
-		out["bases"], out["cleanup"] = []any{}, map[string]any{"items": []any{}, "reclaimable": 0, "dangling": 0, "dangling_size": 0}
-		return out, nil
 	}
 	bases := nearestBases(imgs)
 	if out["bases"], err = a.baseActions(imgs, bases, q.Get("scope") == "in_use"); err != nil {
 		return nil, err
 	}
-	out["cleanup"], err = a.cleanup(imgs, bases)
+	out["cleanup"], err = a.cleanup(imgs, bases, q)
 	return out, err
 }
 
@@ -133,6 +133,7 @@ func (a *App) baseActions(imgs []imageRow, bases map[int64]*imageRow, inUseOnly 
 	}
 	type entry struct {
 		ID       int64    `json:"id"`
+		Host     int64    `json:"host_id"`
 		Name     string   `json:"name"`
 		Images   []string `json:"images"`
 		Findings int      `json:"findings"`
@@ -146,7 +147,7 @@ func (a *App) baseActions(imgs []imageRow, bases map[int64]*imageRow, inUseOnly 
 		}
 		e := byBase[b.id]
 		if e == nil {
-			e = &entry{ID: b.id, Name: b.name}
+			e = &entry{ID: b.id, Host: b.host, Name: b.name}
 			byBase[b.id] = e
 		}
 		e.Images = append(e.Images, im.name)
@@ -167,20 +168,21 @@ func (a *App) baseActions(imgs []imageRow, bases map[int64]*imageRow, inUseOnly 
 
 // cleanup lists images without a container. A layer only becomes free space
 // when no image that stays uses it.
-func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow) (any, error) {
+func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow, q url.Values) (any, error) {
 	size := map[string]int64{}
-	rs, err := a.db.Query("SELECT diff_id,MAX(size) FROM layers GROUP BY diff_id")
+	rs, err := a.db.Query("SELECT t.host_id,l.diff_id,MAX(l.size) FROM layers l JOIN targets t ON t.id=l.target_id GROUP BY 1,2")
 	if err != nil {
 		return nil, err
 	}
 	defer rs.Close()
 	for rs.Next() {
+		var im imageRow
 		var d string
 		var n int64
-		if err := rs.Scan(&d, &n); err != nil {
+		if err := rs.Scan(&im.host, &d, &n); err != nil {
 			return nil, err
 		}
-		size[d] = n
+		size[im.layer(d)] = n
 	}
 	if err := rs.Err(); err != nil {
 		return nil, err
@@ -188,6 +190,7 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow) (any, error) {
 	used, owner, shared := map[string]bool{}, map[string]string{}, map[string]bool{}
 	for _, im := range imgs {
 		for _, d := range im.diffs {
+			d = im.layer(d)
 			used[d] = used[d] || im.inUse
 			if o, ok := owner[d]; ok && o != im.imageID {
 				shared[d] = true
@@ -201,9 +204,9 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow) (any, error) {
 			children[b.id] = append(children[b.id], im.name)
 		}
 	}
-	items, err := rows(a.db, `SELECT t.id,t.name,t.image_id,t.size,t.created,t.origin,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.n,0) findings FROM targets t
+	items, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.image_id,t.size,t.created,t.origin,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.n,0) findings FROM targets t
 		LEFT JOIN (SELECT target_id,COUNT(*) n,COUNT(CASE WHEN sev=4 THEN 1 END) critical,COUNT(CASE WHEN sev=3 THEN 1 END) high FROM findings f WHERE 1=1`+open+`GROUP BY 1) c ON c.target_id=t.id
-		WHERE t.present=1 AND t.kind='image' AND t.in_use=0 ORDER BY t.size DESC`)
+		WHERE t.present=1 AND t.kind='image' AND t.in_use=0`+hostSQL(q)+` ORDER BY t.size DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -214,8 +217,10 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow) (any, error) {
 	free, counted := int64(0), map[string]bool{}
 	for _, it := range items {
 		id := it["id"].(int64)
+		im := byID[id]
 		own, seen := int64(0), map[string]bool{}
-		for _, d := range byID[id].diffs {
+		for _, d := range im.diffs {
+			d = im.layer(d)
 			if !shared[d] && !seen[d] {
 				own += size[d]
 			}
@@ -226,9 +231,16 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow) (any, error) {
 		}
 		it["own"], it["base_for"] = own, children[id]
 	}
+	dangling, err := rows(a.db, "SELECT t.id host_id,t.dangling n,t.dangling_size size FROM (SELECT id,id host_id,name,dangling,dangling_size FROM hosts WHERE state='active' AND dangling>0) t WHERE 1=1"+hostSQL(q)+" ORDER BY t.name")
+	if err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return map[string]any{"items": items, "reclaimable": free, "dangling": a.dangling, "dangling_size": a.danglingSize}, nil
+	if h := q.Get("host"); a.dangling > 0 && (hostSQL(q) == "" || h == "0") {
+		dangling = append([]map[string]any{{"host_id": 0, "n": a.dangling, "size": a.danglingSize}}, dangling...)
+	}
+	return map[string]any{"items": items, "reclaimable": free, "dangling": dangling}, nil
 }
 
 // ---- Compare ----
@@ -240,7 +252,7 @@ func (a *App) getCompare(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if err != nil {
 			return nil, bad("Select two targets.")
 		}
-		return row(a.db, `SELECT t.id,t.name,t.os,t.size,t.created,t.pkg_count,t.last_scan_at,`+eolPast+` eol,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.class='vuln'`+open+`) vulns FROM targets t WHERE t.id=?`, id)
+		return row(a.db, `SELECT t.id,t.name,t.host_id,t.os,t.size,t.created,t.pkg_count,t.last_scan_at,`+eolPast+` eol,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.class='vuln'`+open+`) vulns FROM targets t WHERE t.id=?`, id)
 	}
 	x, err := side("a")
 	if err != nil {

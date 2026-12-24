@@ -162,8 +162,19 @@ func uiData(a *App) error {
 		(2,'mail','mail','active','t2','2001:db8:1234:5678:9abc:def0:1234:5678','2001:db8:1234:5678:9abc:def0:1234:5678','',0,'Ubuntu 24.04.3 LTS','6.8.0-90-generic','nico',?2,'nico',?2,?2)`, n-3600, n-5*day))
 	add(exec("INSERT INTO hosts(id,name,hostname,token,ip,last_ip,os,kernel,code_by,enrolled_at,last_report) VALUES(3,'db1','db1','t3','192.0.2.9','192.0.2.9','Debian GNU/Linux 12 (bookworm)','6.1.0-30-amd64','nico',?1,?1)", n-120))
 	add(exec("INSERT INTO targets(id,kind,name,host_id,os,in_use,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES(21,'host','web1',1,'debian 13',1,?1,?1,?1,412,'vuln'),(22,'host','mail',2,'ubuntu 24.04',1,?1,?1,?1,633,'vuln')", n-5*day))
+	// The host web1 has Docker, and a project and an image with the same names as this server.
+	add(exec("UPDATE hosts SET docker=1,version=?,dangling=3,dangling_size=900000000 WHERE id=1", agentVersion()))
+	add(exec(`INSERT INTO targets(id,kind,name,host_id,os,image_id,sbom_id,image_name,project,service,workdir,wanted_image,diff_ids,containers,running,in_use,update_state,origin,size,created,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES
+		(31,'image','node:20',1,'debian 12','sha256:31','sha256:31','','','','','','b1,n1','[{"name":"shop-web-1","state":"running"}]',1,1,'available','registry',100000000,?1,?1,?1,?2,40,'vuln'),
+		(32,'image','unused:1',1,'debian 12','sha256:32','sha256:32','','','','','','b1,u1','[]',0,0,'','registry',50000000,?1,?1,?1,?2,40,'vuln'),
+		(33,'image','late:1',1,'','sha256:33','','','','','','','','[]',0,1,'','',50000000,?1,?1,?1,0,0,''),
+		(34,'container','shop-web-1',1,'','c34','','node:20','shop','web','/opt/shop','node:20','','[]',1,1,'','',0,0,?1,?1,?2,0,'runtime')`, n-5*day, n-3600))
+	add(exec("INSERT INTO scans(target_id,status,trigger,queued_at,started_at,finished_at) SELECT id,'done','new target',?1,?1,?1 FROM targets WHERE host_id>0 AND last_scan_at>0", n-3600))
+	add(exec("UPDATE targets SET tried_image_id=image_id WHERE host_id>0"))
+	add(finding(31, "vuln", "CVE-2026-0003", "openssl", "debian", "3.0.1", "3.0.9", 3, "", "b1", n-3*day, 0))
 	add(finding(21, "vuln", "CVE-2026-0001", "openssl", "debian", "3.5.1", "3.5.2", 4, "", "", n-3*day, 0))
 	add(finding(22, "vuln", "CVE-2026-0007", "zlib", "ubuntu", "1.3.0", "", 2, "", "", n-3*day, 0))
+	add(a.keepReport(3, agentReport{Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

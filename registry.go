@@ -462,18 +462,33 @@ func (a *App) checkRegistries(ctx context.Context) {
 }
 
 func (a *App) checkUpdates(ctx context.Context) {
-	ts, err := rows(a.db, "SELECT id,name,image_id FROM targets WHERE kind='image' AND present=1 AND enabled=1 AND update_checked<? ORDER BY in_use DESC,id", now()-20*3600)
+	ts, err := rows(a.db, "SELECT id,name,image_id,host_id FROM targets WHERE kind='image' AND present=1 AND enabled=1 AND update_checked<? ORDER BY in_use DESC,id", now()-20*3600)
 	if err != nil {
 		log.Printf("registry check: %v", err)
 		return
 	}
+	reports := map[int64]agentReport{}
 	for _, t := range ts {
 		if ctx.Err() != nil || a.setting("check_updates") != "1" { // A user can turn the check off while it runs.
 			return
 		}
 		name := t["name"].(string)
 		var im imageInspect
-		if err := a.docker.get(ctx, "/images/"+t["image_id"].(string)+"/json", nil, &im); err != nil {
+		if host := t["host_id"].(int64); host != 0 {
+			rep, ok := reports[host]
+			if !ok {
+				rep, _ = a.hostReport(host) // Without a report, there is no inventory.
+				reports[host] = rep
+			}
+			if rep.Inventory == nil {
+				continue
+			}
+			i := slices.IndexFunc(rep.Inventory.Images, func(x imageTarget) bool { return x.Name == name && x.ImageID == t["image_id"] })
+			if i < 0 {
+				continue
+			}
+			im = rep.Inventory.Images[i].Info
+		} else if err := a.docker.get(ctx, "/images/"+t["image_id"].(string)+"/json", nil, &im); err != nil {
 			continue // The image is gone or Docker does not answer. The next check tries again.
 		}
 		origin, state := imageOrigin(name, im), ""

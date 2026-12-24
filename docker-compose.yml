@@ -42,6 +42,29 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
+  # Annahme für die Agenten anderer Server. Läuft nur mit COMPOSE_PROFILES=agents.
+  # Nur dieser Dienst ist ohne SSO erreichbar. Er hat keine Datenbank, keinen Zugriff
+  # auf Docker und kein gemeinsames Netz mit Bilgewatch. Er legt nur Dateien ab.
+  agents:
+    image: ghcr.io/nisenbeck/bilgewatch:latest
+    build: .
+    command: agent-ingest
+    profiles: [agents]
+    ports:
+      - "127.0.0.1:${AGENT_PORT:-8089}:8080"
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - agent-in:/agents/in
+      - agent-auth:/agents/auth:ro
+    networks: [agents]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    pids_limit: 64
+    restart: unless-stopped
+
   bilgewatch:
     image: ghcr.io/nisenbeck/bilgewatch:latest
     build: .
@@ -60,6 +83,7 @@ services:
       HOST_LABEL: ${HOST_LABEL:-docker-host}
       THREAT_FEEDS: ${THREAT_FEEDS:-on}
       PROXY_SECRET: ${PROXY_SECRET:-}
+      AGENT_URL: ${AGENT_URL:-}
       TZ: ${TZ:-Europe/Berlin}
       # Nur nötig, wenn vorhandene Docker-Logins übernommen werden sollen.
       # Sonst Zugänge in der Oberfläche unter Settings eintragen.
@@ -71,6 +95,9 @@ services:
       # Sicherungen für die Liste und den Befehl "restore". Schreiben darf nur der Dienst "backup".
       - ./backup:/backup:ro
       - backup-io:/run/backup:ro
+      # Berichte anderer Server, und die Prüfsummen der gültigen Zugänge für die Annahme.
+      - agent-in:/agents/in
+      - agent-auth:/agents/auth
 
       # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
       # Zum Abschalten die drei Zeilen entfernen.
@@ -98,3 +125,8 @@ volumes:
   data:
   docker-ro:
   backup-io:
+  agent-in:
+  agent-auth:
+
+networks:
+  agents:
