@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	_ "embed"
@@ -152,11 +153,14 @@ func (a *App) credentialFor(host string) *credential {
 }
 
 func writePrivate(path string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false) // The escape makes a text up to six times longer, and nothing here goes into HTML.
+	if err := e.Encode(v); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".part", b, 0o600); err != nil {
+	if err := os.WriteFile(path+".part", b.Bytes(), 0o600); err != nil {
+		os.Remove(path + ".part")
 		return err
 	}
 	return os.Rename(path+".part", path)
@@ -336,6 +340,8 @@ func (a *App) remoteDigest(ctx context.Context, n imageName) (string, error) {
 	return d, nil
 }
 
+const maxTags = 50000
+
 var nextLink = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="?next"?`)
 
 // remoteTags reads all pages of the tag list. Some registries send the oldest tags first.
@@ -347,9 +353,13 @@ func (a *App) remoteTags(ctx context.Context, n imageName) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		tags, path = append(tags, more...), next
+		more = slices.DeleteFunc(more, func(s string) bool {
+			return len(s) > 128 || strings.HasSuffix(s, ".sig") || strings.HasPrefix(s, "sha256-")
+		})
+		if tags, path = append(tags, more...), next; len(tags) > maxTags {
+			return nil, errors.New("the registry sends too many tags")
+		}
 	}
-	tags = slices.DeleteFunc(tags, func(s string) bool { return strings.HasSuffix(s, ".sig") || strings.HasPrefix(s, "sha256-") })
 	sortTags(tags)
 	return tags, nil
 }
@@ -461,12 +471,40 @@ func (a *App) checkRegistries(ctx context.Context) {
 	}
 }
 
+// remoteTime limits the questions for the images of other hosts in one check.
+const remoteTime = 30 * time.Minute
+
+// knownRegistries returns the registries that Bilgewatch asks about images of other hosts. An attacker on
+// one of these hosts can report each name. Without this limit, the attacker could select the servers to
+// which Bilgewatch connects.
+func (a *App) knownRegistries() (map[string]bool, error) {
+	out := map[string]bool{dockerHub: true}
+	cs, err := a.credentials()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		out[c.Host] = true
+	}
+	ts, err := rows(a.db, "SELECT name FROM targets WHERE host_id=0 AND present=1 AND (kind='registry' OR kind='image' AND origin='registry')")
+	for _, t := range ts {
+		out[parseName(t["name"].(string)).Host] = true
+	}
+	return out, err
+}
+
 func (a *App) checkUpdates(ctx context.Context) {
-	ts, err := rows(a.db, "SELECT id,name,image_id,host_id FROM targets WHERE kind='image' AND present=1 AND enabled=1 AND update_checked<? ORDER BY in_use DESC,id", now()-20*3600)
+	ts, err := rows(a.db, "SELECT id,name,image_id,host_id FROM targets WHERE kind='image' AND present=1 AND enabled=1 AND update_checked<? ORDER BY host_id>0,in_use DESC,id", now()-20*3600)
 	if err != nil {
 		log.Printf("registry check: %v", err)
 		return
 	}
+	known, err := a.knownRegistries()
+	if err != nil {
+		log.Printf("registry check: %v", err)
+		return
+	}
+	end := time.Now().Add(remoteTime)
 	reports := map[int64]agentReport{}
 	for _, t := range ts {
 		if ctx.Err() != nil || a.setting("check_updates") != "1" { // A user can turn the check off while it runs.
@@ -474,25 +512,27 @@ func (a *App) checkUpdates(ctx context.Context) {
 		}
 		name := t["name"].(string)
 		var im imageInspect
-		if host := t["host_id"].(int64); host != 0 {
-			rep, ok := reports[host]
-			if !ok {
-				rep, _ = a.hostReport(host) // Without a report, there is no inventory.
-				reports[host] = rep
-			}
-			if rep.Inventory == nil {
-				continue
-			}
-			i := slices.IndexFunc(rep.Inventory.Images, func(x imageTarget) bool { return x.Name == name && x.ImageID == t["image_id"] })
-			if i < 0 {
-				continue
-			}
-			im = rep.Inventory.Images[i].Info
-		} else if err := a.docker.get(ctx, "/images/"+t["image_id"].(string)+"/json", nil, &im); err != nil {
-			continue // The image is gone or Docker does not answer. The next check tries again.
+		host := t["host_id"].(int64)
+		if host != 0 && time.Now().After(end) {
+			return // The next check continues with the others.
 		}
+		rep, ok := reports[host]
+		if !ok {
+			rep, _ = a.hostReport(host) // Without a report, there is no inventory.
+			reports[host] = rep
+		}
+		if rep.Inventory == nil {
+			continue
+		}
+		i := slices.IndexFunc(rep.Inventory.Images, func(x imageTarget) bool { return x.Name == name && x.ImageID == t["image_id"] })
+		if i < 0 {
+			continue
+		}
+		im = rep.Inventory.Images[i].Info
 		origin, state := imageOrigin(name, im), ""
-		if origin == "registry" {
+		if origin == "registry" && host != 0 && !known[parseName(name).Host] {
+			state = "not_checked"
+		} else if origin == "registry" {
 			var dns *net.DNSError
 			d, err := a.remoteDigest(ctx, parseName(name))
 			switch {

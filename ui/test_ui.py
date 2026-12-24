@@ -372,10 +372,11 @@ def test_two_hosts_with_the_same_names(open_page):
     expect(page.locator('.node:not(.off)[aria-label^="Image"]')).to_have_attribute("data-node", "t:31")
     base = page.url.split("#")[0]
     page.goto(base + "#/actions?tab=stale")
-    commands = page.locator("main pre").inner_text()
-    assert re.search(r"On the host docker-host:\n\(cd '/srv/shop'.*\n\n# On the host web1:\n\(cd '/opt/shop'", commands), commands
+    expect(page.locator("main pre")).to_have_text([re.compile(r"^\(cd '/srv/shop'"), re.compile(r"^\(cd '/opt/shop'")])
+    expect(page.locator(".cmd-card")).to_contain_text("Command for the Compose projects on the host web1")
     page.goto(base + "#/actions")
-    expect(page.locator("main pre")).to_contain_text("# On the host web1:\ndocker pull node:20")
+    expect(page.locator("main pre").nth(1)).to_have_text("docker pull node:20")
+    expect(page.locator(".cmd-card b").nth(1)).to_have_text("Command for the selected images on the host web1")
     page.goto(base + "#/actions?tab=cleanup")
     expect(page.locator("main")).to_contain_text("web1: 3 old images without a name")
 
@@ -453,3 +454,42 @@ def test_few_status_requests(open_page):
     assert minutes(5) == 0, "a hidden page must not ask"
     page.evaluate("Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))")
     assert minutes(2) >= 1, "a visible page must ask again"
+
+
+def test_host_filter_does_not_hide_the_selection(open_page):
+    """The map shows the selected target, also if the filter is on a different host."""
+    page = open_page("#/map?sel=t:31")
+    page.select_option("#host select", "0")
+    expect(page.locator('.node[aria-pressed="true"]')).to_have_attribute("data-node", "t:31")
+    base = page.url.split("#")[0]
+    page.select_option("#host select", label="mail")
+    page.goto(base + "#/map?cve=CVE-2026-0003")
+    page.click('main button:text-is("Show all hosts")')
+    expect(page.locator('.node[data-node="t:31"]')).to_be_visible()
+    # A link of a problem must not end on an empty page.
+    page.select_option("#host select", label="mail")
+    page.goto(base + "#/")
+    page.click('main .note a:text-is("Show them")')
+    expect(page.locator("#host select")).to_have_value("")
+
+
+def test_host_select_keeps_the_focus(open_page):
+    page = open_page("#/inventory")
+    page.focus("#host select")
+    page.evaluate("location.hash = '#/findings'")
+    expect(page.locator("main h1")).to_have_text("Findings")
+    assert page.evaluate("document.activeElement.closest('#host') !== null")
+
+
+def test_remove_the_message_about_an_address(open_page):
+    page = open_page("#/hosts")
+    expect(page.locator("main .note.bad")).to_contain_text("198.51.100.4")
+    expect(page.locator('main button:text-is("Remove this message")')).to_be_visible()
+
+
+def test_missing_checks_are_visible(open_page):
+    page = open_page("#/target/31")
+    expect(page.locator("main dl")).to_contain_text("Secrets, Wrong settings")
+    expect(page.locator("main")).to_contain_text("Pull it on web1")
+    page.goto(page.url.split("#")[0] + "#/target/2")
+    expect(page.locator("main dl")).not_to_contain_text("Not examined")

@@ -73,9 +73,9 @@ func uiData(a *App) error {
 			size = 0
 		}
 		if err := exec(`INSERT INTO targets(id,kind,name,os,image_id,scanned_image_id,tried_image_id,image_name,project,service,workdir,wanted_image,diff_ids,containers,running,in_use,exposed,eol,present,update_state,origin,last_error,
-			size,created,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'vuln,secret,misconfig,runtime')`,
+			size,created,first_seen,last_seen,last_scan_at,pkg_count,sources,sbom_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'vuln,secret,misconfig,runtime',?)`,
 			t.id, t.kind, t.name, t.os, id, id, id, t.image, t.project, t.service, t.workdir, t.wanted, t.diffs, t.conList, t.running, t.inUse, t.exposed, t.eol, t.present, t.state, t.origin, t.err,
-			size, n-int64(t.id)*20*day, n-60*day, n, n-3600, 40); err != nil {
+			size, n-int64(t.id)*20*day, n-60*day, n, n-3600, 40, id); err != nil {
 			return err
 		}
 		if err := exec("INSERT INTO scans(target_id,status,trigger,queued_at,started_at,finished_at,critical,high,medium) VALUES(?,'done','schedule',?,?,?,1,2,3)", t.id, n-3700, n-3650, n-3600); err != nil {
@@ -174,7 +174,7 @@ func uiData(a *App) error {
 	add(finding(31, "vuln", "CVE-2026-0003", "openssl", "debian", "3.0.1", "3.0.9", 3, "", "b1", n-3*day, 0))
 	add(finding(21, "vuln", "CVE-2026-0001", "openssl", "debian", "3.5.1", "3.5.2", 4, "", "", n-3*day, 0))
 	add(finding(22, "vuln", "CVE-2026-0007", "zlib", "ubuntu", "1.3.0", "", 2, "", "", n-3*day, 0))
-	add(a.keepReport(3, agentReport{Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
+	add(a.keepReport(3, agentReport{Token: "t3", Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

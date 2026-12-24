@@ -14,7 +14,7 @@ docker compose up -d
 
 Das Image kommt von `ghcr.io/nisenbeck/bilgewatch`. Ist es privat, braucht der Server vorher einmalig `docker login ghcr.io` mit einem Token (classic), der `read:packages` darf. Selbst bauen geht mit `docker compose up -d --build`.
 
-Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start scannt Bilgewatch einmal alle Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 8 GB auf der Platte frei sein.
+Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der lokale Agent alle Images ein, die mit einem Container zuerst. Bilgewatch scannt davon die Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 10 GB auf der Platte frei sein.
 
 ## Seiten
 
@@ -60,19 +60,21 @@ Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. W
 
 **Registry-Images** im Inventory unter "Add registry image" eintragen.
 
-**Verzeichnisse** in `docker-compose.yml` unterhalb von `/scan` mounten. Jeder Ordner wird ein eigenes Ziel:
+**Verzeichnisse** in `docker-compose.yml` beim Dienst `local-agent` unterhalb von `/scan` mounten. Jeder Ordner wird ein eigenes Ziel:
 
 ```yaml
 - /srv/compose:/scan/compose:ro
 ```
 
-Der Scanner läuft ohne Sonderrechte. Dateien, die weder root gehören noch für alle lesbar sind, kann er nicht prüfen.
+Der Agent läuft ohne Sonderrechte. Dateien, die weder root gehören noch für alle lesbar sind, kann er nicht prüfen. Er liest die Verzeichnisse einmal am Tag neu ein und sofort, wenn man in der Oberfläche einen Scan startet.
 
 **Der Host** ist für Debian und Ubuntu vorbereitet.
 
 ## Andere Server
 
-Ein Agent schickt stündlich die Paketliste seines Servers. Findet er Docker, kommen Images und Container dazu, auch wenn Docker erst später installiert wird. Bilgewatch baut nie eine Verbindung zu diesen Servern auf und kann dort nichts auslösen. Voraussetzung sind Debian oder Ubuntu mit systemd auf amd64.
+Ein Agent prüft stündlich, ob sich auf seinem Server etwas geändert hat, und schickt dann einen Bericht, mindestens aber einmal am Tag. Darin steht die Paketliste. Findet er Docker, kommen Images und Container dazu, auch wenn Docker erst später installiert wird. Bilgewatch baut nie eine Verbindung zu diesen Servern auf und kann dort nichts auslösen. Voraussetzung sind Debian ab 11 oder Ubuntu ab 22.04 mit systemd auf amd64.
+
+Derselbe Agent läuft im Container `local-agent` auch für den Server, auf dem Bilgewatch selbst installiert ist. Alle Server werden damit auf die gleiche Weise geprüft. Der lokale Agent schaut jede Minute nach neuen Containern und braucht keine Freigabe.
 
 Die Berichte nimmt der Dienst `agents` entgegen. Er braucht einen eigenen Hostnamen ohne SSO. In `.env` eintragen und danach `docker compose up -d` ausführen:
 
@@ -107,14 +109,23 @@ Auf dem Server selbst:
 
 ```sh
 /usr/local/lib/bilgewatch-agent/bilgewatch-agent show              # Was wird übertragen?
-systemctl start bilgewatch-agent                                   # Sofort senden
+sudo systemctl start bilgewatch-agent                              # Sofort prüfen, senden nur bei Änderungen
 journalctl -u bilgewatch-agent                                     # Protokoll
 sudo /usr/local/lib/bilgewatch-agent/bilgewatch-agent uninstall    # Entfernen
 ```
 
 Der Agent aktualisiert sich nicht selbst. Passt seine Version nicht mehr zu Bilgewatch, steht auf der Seite Hosts "Old agent" und darunter der Befehl für das Update.
 
-Auf anderen Servern sucht Bilgewatch nicht nach Secrets und nach Fehlern im Aufbau der Images. Dafür müsste deren Inhalt übertragen werden. Schwachstellen, Support-Ende, Container-Einstellungen und neuere Images funktionieren wie auf dem eigenen Host.
+Nach Secrets und Fehlern im Aufbau der Images sucht der Agent auf dem Server selbst. Übertragen werden davon nur Fundstelle und Regel, nicht der gefundene Text.
+
+Verzeichnisse auf einem anderen Server trägt man dort mit `sudo systemctl edit bilgewatch-agent` ein. Mehrere trennt ein Doppelpunkt, und der Benutzer des Agenten muss sie lesen können. Unter `/home` geht das wegen der Absicherung des Dienstes nicht.
+
+```ini
+[Service]
+Environment=BILGEWATCH_DIRS=/srv/app:/opt/tool
+```
+
+Ob es für die Images anderer Server Neueres gibt, fragt Bilgewatch nur bei Docker Hub, bei Registries mit gespeichertem Zugang und bei solchen, die auch der eigene Server benutzt. Kandidaten für neuere Versionen scannt es dort nicht von selbst.
 
 ## Private Registries
 
@@ -168,14 +179,17 @@ docker compose logs bilgewatch | grep audit:
 ## Sicherheit
 
 - Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
-- Aus Container-Daten entfernt der Proxy Umgebungsvariablen, Labels und Befehle, bevor der Scanner sie sieht. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Bilgewatch kann Docker nicht verändern und zeigt Befehle deshalb nur zum Kopieren an.
+- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch.
+- Bilgewatch selbst hat weder Zugriff auf Docker noch auf Dateien des Servers. Es liest die Berichte des Agenten aus einem gemeinsamen Ordner und zeigt Befehle für Docker nur zum Kopieren an.
 - In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann Sicherungen weder ändern noch direkt löschen. Ein übernommener Scanner könnte aber über 14 Tage hinweg alle guten Stände durch wertlose verdrängen. Dagegen hilft nur eine Kopie auf einem anderen Rechner.
-- Alle Container laufen mit schreibgeschütztem Dateisystem und ohne Capabilities. Der Scanner hat ein Speicherlimit (`MEM_LIMIT`) und bricht ab, wenn weniger als 1 GB Plattenplatz frei ist.
-- Scanner verarbeiten fremde Dateien. Sollte ein präpariertes Image eine Lücke in Trivy, Syft oder Grype ausnutzen, käme es an die gespeicherten Registry-Zugänge und an den Inhalt aller lokalen Images.
-- Der Dienst `agents` ist als einziger ohne SSO erreichbar. Er hat keine Datenbank, keinen Zugriff auf Docker und kein gemeinsames Netz mit Bilgewatch. Er prüft die Berichte und legt sie in einem Ordner ab. Bilgewatch prüft sie dort noch einmal, weil es auch diesem Dienst nicht traut.
+- Alle Container laufen mit schreibgeschütztem Dateisystem. Bis auf `backup`, der eine Capability zum Schreiben braucht, haben sie keine. Bilgewatch und der lokale Agent haben je ein Speicherlimit (`MEM_LIMIT`) und brechen ab, wenn weniger als 1 GB Plattenplatz frei ist.
+- Scanner verarbeiten fremde Dateien. Sollte ein präpariertes lokales Image eine Lücke in Trivy oder Syft ausnutzen, käme es im lokalen Agenten an den Inhalt aller lokalen Images und Verzeichnisse und ins Internet, aber nicht an die Datenbank und die Registry-Zugänge. Registry-Images und Kandidaten liest Bilgewatch selbst ein. Eine Lücke dort beträfe die Zugänge und die Datenbank, aber nicht Docker.
+- Auf anderen Servern hat ein ausgenutzter Scanner die Rechte des Agenten: Er kann lokale Images lesen, falsche Berichte schicken und ins Internet, den Server aber nicht verändern.
+- Der Dienst `agents` ist als einziger ohne SSO erreichbar. Er hat keine Datenbank, keinen Zugriff auf Docker und kein gemeinsames Netz mit Bilgewatch. Er prüft die Berichte und legt sie in einem Ordner ab. Bilgewatch prüft sie dort noch einmal, weil es auch diesem Dienst nicht traut. Wer den Dienst übernimmt, kann trotzdem Berichte aller anderen Server fälschen. Der eigene Server ist davon nicht betroffen, weil dessen Berichte in einem anderen Ordner liegen.
 - Jeder Server hat ein eigenes Token, von dem Bilgewatch nur den Hash speichert. Es gilt nur von der Adresse, mit der sich der Server angemeldet hat. Meldet er sich von einer anderen, steht das auf dem Dashboard. Die Adresse kommt aus dem Header `X-Real-IP`, den Programme auf dem Bilgewatch-Host fälschen können.
 - Ein übernommener Server kann nur seine eigenen Daten verfälschen, also zum Beispiel Schwachstellen verschweigen. Befehle, die Bilgewatch für ihn anzeigt, sollten auch nur dort ausgeführt werden.
-- Der Agent läuft unter einem eigenen Benutzer ohne Rechte. Den Docker-Socket sieht nur ein zweiter Dienst, der als root läuft, aber weder Netzwerk noch Capabilities hat und ausschließlich lesende Abfragen durchlässt. Übertragen werden weder Umgebungsvariablen noch Dateien aus Images. Build-Befehle stehen im Bericht, erkannte Passwörter darin sind geschwärzt.
+- Den Installationsbefehl zeigt Bilgewatch an, und er läuft auf dem anderen Server als root. Wer Bilgewatch übernimmt, könnte dort einen veränderten Befehl anzeigen. Bestehende Agenten holen sich nichts, was nicht zu den eingebauten Prüfsummen passt.
+- Der Agent läuft unter einem eigenen Benutzer ohne Rechte. Den Docker-Socket sieht nur ein zweiter Dienst, der als root läuft, aber weder Netzwerk noch Capabilities hat und ausschließlich lesende Abfragen durchlässt. Übertragen werden weder Umgebungsvariablen noch Dateien aus Images. Build-Befehle stehen im Bericht, aber ohne die Werte von Variablen und Build-Argumenten. Erkannte Passwörter darin sind geschwärzt. Eine Garantie ist das nicht, deshalb gehören Passwörter nicht in Build-Befehle.
 - Unbekannte Hostnamen und seitenübergreifende Schreibzugriffe werden abgelehnt.
 
 Ausgehende Verbindungen:
@@ -189,11 +203,13 @@ Ausgehende Verbindungen:
 | Registries der vorhandenen Images | Suche nach neueren Images und Versionen, Scan von Registry-Images und Kandidaten |
 | Maven Central | möglich beim Scan von Java-Archiven und `pom.xml` |
 
+Trivys Java-Datenbank und Prüfregeln laden der lokale Agent und die Agenten anderer Server selbst von mirror.gcr.io oder ghcr.io.
+
 Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt sie an Merkmalen des Images, eine Garantie ist das nicht. Unter Settings lässt sich die Suche nach neueren Images abschalten.
 
 ## Betrieb
 
-- **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Während eines Scans kommt etwa die Größe des Images dazu.
+- **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Der lokale Agent hat ein eigenes Volume für seine Listen und Trivys Java-Datenbank. Während er ein Image einliest, braucht er zusätzlich etwa dessen Größe.
 - **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lässt sich zusätzlich von Hand eine anlegen. Registry-Zugänge sind nicht enthalten. Die Dateien sind nur für root lesbar und liegen auf demselben Rechner. Für den Ernstfall sollte sie das normale Server-Backup mitnehmen.
 - **Wiederherstellen** geht nur auf dem Server, im Ordner der `docker-compose.yml`. Der erste Befehl zeigt die vorhandenen Sicherungen:
 

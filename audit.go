@@ -119,7 +119,7 @@ func (a *App) automatic(action, query string, args ...any) (int, error) {
 
 // endExclusions includes each target again when the end date of its exclusion is in the past.
 func (a *App) endExclusions() error {
-	n, err := a.automatic("Exclusion ended", "UPDATE targets SET enabled=1,"+noExclusion+" WHERE enabled=0 AND excluded_until>0 AND excluded_until<=? RETURNING name detail", now())
+	n, err := a.automatic("Exclusion ended", "UPDATE targets SET enabled=1,"+noExclusion+" WHERE enabled=0 AND excluded_until>0 AND excluded_until<=? RETURNING ("+fullName+" WHERE t.id=targets.id) detail", now())
 	if err != nil || n == 0 {
 		return err
 	}

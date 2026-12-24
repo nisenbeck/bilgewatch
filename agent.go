@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,9 +35,12 @@ import (
 // The build sets the hashes of the scanners. The agent does not start a different file.
 var trivyHash, syftHash string
 
-// agentVersion changes if servers must get a new agent.
+// agentProtocol changes if servers must get a new agent. A new Trivy or Syft is not a reason: the list
+// of packages from an older version is still good.
+const agentProtocol = "2"
+
 func agentVersion() string {
-	return "1-" + trivyHash[:min(8, len(trivyHash))] + "-" + syftHash[:min(8, len(syftHash))]
+	return agentProtocol + "-" + trivyHash[:min(8, len(trivyHash))] + "-" + syftHash[:min(8, len(syftHash))]
 }
 
 const (
@@ -44,6 +48,7 @@ const (
 	agentLib    = "/usr/local/lib/bilgewatch-agent"
 	agentBinary = agentLib + "/bilgewatch-agent"
 	agentEtc    = "/etc/bilgewatch-agent"
+	agentState  = "/var/lib/bilgewatch-agent"
 	agentUnit   = "/etc/systemd/system/bilgewatch-agent"
 	agentSocket = "/run/bilgewatch-agent/docker.sock"
 	dockerSock  = "/var/run/docker.sock"
@@ -53,23 +58,60 @@ const (
 var errUnknownHost = errors.New("Bilgewatch refused this server")
 
 type agent struct {
-	app    *App // Only for the functions that start Trivy and Syft.
-	url    string
-	token  string
-	root   string // "/", other in tests.
-	docker string // The socket of Docker, only to see if it is there.
-	cl     *http.Client
-	state  agentState
-	pause  time.Duration
-	bin    string
-	binErr error
+	app   *App // Only for the functions that start Trivy and Syft.
+	url   string
+	token string
+	root  string // "/", other in tests.
+	dirs  []string
+	// Only for the local agent, see local.go.
+	spool, scanDir   string
+	again, all, more bool
+	docker           string // The socket of Docker, only to see if it is there.
+	cl               *http.Client
+	state            sentState
+	pause            time.Duration
+	bin              string
+	binErr           error
 }
 
-type agentState struct {
-	Report string           `json:"report"` // The hash of the last report.
-	Sent   time.Time        `json:"sent"`
-	Images map[string]int64 `json:"images"` // The time of the last upload.
-	Failed map[string]string
+type sentState struct {
+	Report string              `json:"report"` // The hash of the last report.
+	Sent   time.Time           `json:"sent"`
+	Images map[string]int64    `json:"images"` // The time of the last upload.
+	Failed map[string]failure  `json:"failed"`
+	Dirs   map[string]dirState `json:"dirs"`
+}
+
+type failure struct {
+	Text    string `json:"text"`
+	Time    int64  `json:"time"`
+	Version string `json:"version"`
+}
+
+// again tells if the agent must try this again now. Each try can need much time.
+func (f failure) again() bool {
+	return time.Since(time.Unix(f.Time, 0)) > resend || f.Version != agentVersion()
+}
+
+type dirState struct {
+	ID   string `json:"id"` // A hash of the list
+	Time int64  `json:"time"`
+
+	Version string `json:"version"`
+}
+
+// listError is an error of a scanner. A new try has the same result and can need much time. Other errors,
+// for example a full disk, can go away at each moment.
+type listError struct{ error }
+
+func failed(err error) failure {
+	f := failure{Text: cutText(err.Error(), 500), Version: agentVersion()}
+	var slow listError
+	var no refused
+	if errors.As(err, &slow) || errors.As(err, &no) {
+		f.Time = now()
+	}
+	return f
 }
 
 func agentMain(ctx context.Context, args []string) error {
@@ -90,6 +132,11 @@ func agentMain(ctx context.Context, args []string) error {
 		g, err := newAgent(os.Getenv("BILGEWATCH_URL"), filepath.Join(os.Getenv("CREDENTIALS_DIRECTORY"), "token"), os.Getenv("STATE_DIRECTORY"))
 		if err != nil {
 			return err
+		}
+		for _, d := range strings.Split(os.Getenv("BILGEWATCH_DIRS"), ":") {
+			if d = strings.TrimSpace(d); d != "" && filepath.IsAbs(d) {
+				g.dirs = append(g.dirs, filepath.Clean(d))
+			}
 		}
 		return g.send(ctx)
 	case cmd == "docker-proxy" && len(args) == 0:
@@ -143,16 +190,36 @@ func (g *agent) send(ctx context.Context) error {
 	if g.state.Images == nil {
 		g.state.Images = map[string]int64{}
 	}
+	if g.state.Failed == nil {
+		g.state.Failed = map[string]failure{}
+	}
+	if g.spool != "" {
+		g.dirs = g.localDirs()
+	}
+	if g.all {
+		clear(g.state.Images)
+	}
+	if g.spool != "" || !g.state.Sent.IsZero() { // Before the first report, Bilgewatch does not send the scanners.
+		g.listDirs(ctx)
+	}
 	rep, err := g.collect(ctx)
 	if err != nil {
 		return err
 	}
-	rep.Failed = g.state.Failed
+	rep.Failed = map[string]string{}
+	for id, f := range g.state.Failed {
+		rep.Failed[id] = f.Text
+	}
+	for _, d := range g.dirs {
+		if s, ok := g.state.Dirs[d]; ok {
+			rep.Dirs = append(rep.Dirs, imageTarget{Name: d, ImageID: s.ID})
+		}
+	}
 	full, err := json.Marshal(rep)
 	if err != nil {
 		return err
 	}
-	if hash := hashOf(string(full)); hash != g.state.Report || time.Since(g.state.Sent) > resend {
+	if hash := hashOf(string(full)); hash != g.state.Report || g.again || time.Since(g.state.Sent) > g.beat() {
 		// Bilgewatch needs some seconds after the registration.
 		for i := 0; ; i++ {
 			if err = g.post(ctx, "/v1/report", full); !fresh || i >= 6 || !errors.Is(err, errUnknownHost) {
@@ -163,15 +230,91 @@ func (g *agent) send(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		g.state.Report, g.state.Sent = hash, time.Now()
+		g.state.Report, g.state.Sent, g.again, g.all = hash, time.Now(), false, false
 		if err := g.save(); err != nil {
 			return err
 		}
 	}
-	if rep.Inventory == nil {
-		return nil // No Docker, or Docker does not answer. Keep the lists for the next time.
+	if rep.Docker && rep.Inventory == nil {
+		return nil // Docker does not answer. Keep the lists for the next time.
 	}
-	return g.sendImages(ctx, rep.Inventory)
+	// Without Docker, Bilgewatch deletes the lists. If Docker comes back, the agent sends them again.
+	return g.sendImages(ctx, rep)
+}
+
+func (g *agent) beat() time.Duration {
+	if g.spool != "" {
+		return localBeat
+	}
+	return resend
+}
+
+// listDirs makes the lists of the directories. Their contents can change, so it does this each day.
+func (g *agent) listDirs(ctx context.Context) {
+	if g.state.Dirs == nil {
+		g.state.Dirs = map[string]dirState{}
+	}
+	maps.DeleteFunc(g.state.Dirs, func(d string, _ dirState) bool { return !slices.Contains(g.dirs, d) })
+	for _, d := range g.dirs {
+		if s, ok := g.state.Dirs[d]; ok && !g.again && s.Version == agentVersion() && time.Since(time.Unix(s.Time, 0)) < resend {
+			f, bad := g.state.Failed[s.ID]
+			if _, err := os.Stat(g.listFile(s.ID)); err == nil || bad && !f.again() {
+				continue
+			}
+		}
+		rep, err := g.prepare(ctx, 0, func(ctx context.Context, tmp string) (imageReport, error) {
+			return g.app.listDir(ctx, tmp, filepath.Join(g.scanDir, d))
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			rep.ImageID, err = contentHash(d, rep)
+		}
+		if err == nil {
+			err = g.keepList(rep)
+		}
+		if err != nil {
+			log.Printf("directory %s: %v", d, err)
+			rep.ImageID = "sha256:" + hashOf(d)
+			g.state.Failed[rep.ImageID] = failed(err)
+		}
+		g.state.Dirs[d] = dirState{rep.ImageID, now(), agentVersion()}
+	}
+}
+
+// contentHash is the same if the packages and the results are the same. The file itself has a time and random numbers.
+func contentHash(dir string, rep imageReport) (string, error) {
+	var list struct {
+		Components []struct{ Type, Name, Version, Purl string }
+	}
+	if err := json.Unmarshal(rep.List, &list); err != nil {
+		return "", err
+	}
+	all := []string{}
+	for _, c := range list.Components {
+		all = append(all, fmt.Sprintf("%q", c))
+	}
+	slices.Sort(all)
+	b, err := json.Marshal([]any{dir, all, rep.Checks})
+	return "sha256:" + hashOf(string(b)), err
+}
+
+func (g *agent) keepList(rep imageReport) error {
+	b, err := json.Marshal(rep)
+	if err != nil {
+		return err
+	}
+	path := g.listFile(rep.ImageID)
+	if err := os.WriteFile(path+".part", b, 0o600); err != nil {
+		os.Remove(path + ".part")
+		return err
+	}
+	return os.Rename(path+".part", path)
+}
+
+func (g *agent) listFile(id string) string {
+	return g.path("images", strings.TrimPrefix(id, "sha256:")+".json")
 }
 
 func (g *agent) save() error { return writePrivate(g.path("state.json"), g.state) }
@@ -193,10 +336,12 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 		}
 		rep.Files[name] = b
 	}
-	if err := checkFiles(rep.Files); err != nil {
+	if err := checkFiles(rep.Files); err != nil && g.spool != "" {
+		rep.Files = nil // The Compose file does not give these files to the agent, or the system has no dpkg.
+	} else if err != nil {
 		return rep, fmt.Errorf("only Debian, Ubuntu and systems with dpkg are possible: %w", err)
 	}
-	if _, err := os.Stat(g.docker); err != nil {
+	if _, err := os.Stat(g.docker); err != nil && g.spool == "" {
 		return rep, nil
 	}
 	rep.Docker = true
@@ -231,9 +376,10 @@ func cutText(s string, n int) string { return strings.ToValidUTF8(s[:min(len(s),
 
 // sendImages sends the contents of each image as a list of packages. The list of an image never changes,
 // so the agent makes it only one time. It sends it again each day: Bilgewatch possibly lost it.
-func (g *agent) sendImages(ctx context.Context, inv *inventory) error {
+func (g *agent) sendImages(ctx context.Context, rep agentReport) error {
 	todo, size := []string{}, map[string]int64{}
-	for _, im := range inv.Images {
+	all := rep.contents()
+	for _, im := range all {
 		if !slices.Contains(todo, im.ImageID) {
 			todo = append(todo, im.ImageID)
 		}
@@ -241,37 +387,62 @@ func (g *agent) sendImages(ctx context.Context, inv *inventory) error {
 	}
 	// Images with a container come first.
 	used := map[string]bool{}
-	for _, im := range inv.Images {
+	for _, im := range all {
 		used[im.ImageID] = used[im.ImageID] || len(im.Containers) > 0
 	}
 	slices.SortStableFunc(todo, func(a, b string) int { return cmp.Compare(b2i(used[b]), b2i(used[a])) })
-	failed := map[string]string{}
+	dirs := map[string]bool{}
+	for _, d := range rep.Dirs {
+		dirs[d.ImageID] = true
+	}
+	defer g.save()
+	n := 0
 	for _, id := range todo {
 		if t := g.state.Images[id]; time.Since(time.Unix(t, 0)) < resend {
 			continue
 		}
-		b, err := g.imageList(ctx, id, size[id])
+		if f, ok := g.state.Failed[id]; ok && !f.again() {
+			n++
+			continue
+		}
+		b, err := os.ReadFile(g.listFile(id))
+		if !dirs[id] { // The lists of the directories are ready, or they failed.
+			b, err = g.imageList(ctx, id, size[id])
+		} else if err != nil {
+			n++
+			continue
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if err == nil {
+			err = g.post(ctx, "/v1/image", b)
+			var no refused
+			if err != nil && (!errors.As(err, &no) || no.code != 400 && no.code != 413) {
+				return fmt.Errorf("image %s: %w", id, err) // The next images would have the same problem.
+			}
+			if err != nil { // Bilgewatch does not take this list. The other images must not wait for it.
+				os.Remove(g.listFile(id))
+			}
+		}
 		if err != nil {
 			log.Printf("image %s: %v", id, err)
-			failed[id] = cutText(err.Error(), 500)
+			g.state.Failed[id] = failed(err)
+			n++
 			continue
 		}
-		if err := g.post(ctx, "/v1/image", b); err != nil {
-			return fmt.Errorf("image %s: %w", id, err)
-		}
+		delete(g.state.Failed, id)
+		g.more = g.spool != "" // The local agent looks for new containers before the next image.
 		g.state.Images[id] = now()
 		if err := g.save(); err != nil {
 			return err
 		}
-	}
-	for id := range g.state.Images {
-		if !slices.Contains(todo, id) {
-			delete(g.state.Images, id)
+		if g.more {
+			break
 		}
 	}
+	maps.DeleteFunc(g.state.Images, func(id string, _ int64) bool { return !slices.Contains(todo, id) })
+	maps.DeleteFunc(g.state.Failed, func(id string, _ failure) bool { return !slices.Contains(todo, id) })
 	keep := func(name string) bool { return slices.Contains(todo, "sha256:"+strings.TrimSuffix(name, ".json")) }
 	for _, d := range []string{"images", "sbom"} {
 		es, _ := os.ReadDir(g.path(d))
@@ -281,14 +452,10 @@ func (g *agent) sendImages(ctx context.Context, inv *inventory) error {
 			}
 		}
 	}
-	g.state.Failed = failed
-	if err := g.save(); err != nil {
-		return err
+	if n > 0 {
+		return fmt.Errorf("%d images or directories have no list", n)
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("%d images have no list", len(failed))
-	}
-	return nil
+	return g.save()
 }
 
 func b2i(b bool) int {
@@ -303,65 +470,104 @@ func (g *agent) imageList(ctx context.Context, id string, size int64) ([]byte, e
 	if !imageID.MatchString(id) {
 		return nil, errors.New("the ID of the image is not valid")
 	}
-	tools, err := g.tools(ctx)
+	if b, err := os.ReadFile(g.listFile(id)); err == nil {
+		if v, _ := os.ReadFile(g.path("tools.txt")); string(v) == agentVersion() {
+			return b, nil
+		}
+	}
+	rep, err := g.prepare(ctx, size, func(ctx context.Context, tmp string) (imageReport, error) { return g.app.listImage(ctx, tmp, id) })
 	if err != nil {
 		return nil, err
 	}
+	if err := g.keepList(rep); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(g.listFile(id))
+}
+
+// prepare gets the scanners and a temporary folder, and starts the function that makes a list.
+func (g *agent) prepare(ctx context.Context, size int64, list func(context.Context, string) (imageReport, error)) (none imageReport, err error) {
+	tools, err := g.tools(ctx)
+	if err != nil {
+		return none, err
+	}
 	// A list from an older scanner is not good enough.
 	if b, _ := os.ReadFile(g.path("tools.txt")); string(b) != agentVersion() {
-		for _, d := range []string{"images", "sbom", "cache"} {
+		for _, d := range []string{"images", "sbom", "cache/fanal"} { // The large database for Java stays.
 			if err := os.RemoveAll(g.path(d)); err != nil {
-				return nil, err
+				return none, err
 			}
 			if err := os.MkdirAll(g.path(d), 0o700); err != nil {
-				return nil, err
+				return none, err
 			}
 		}
 		if err := os.WriteFile(g.path("tools.txt"), []byte(agentVersion()), 0o600); err != nil {
-			return nil, err
+			return none, err
 		}
-	}
-	file := g.path("images", strings.TrimPrefix(id, "sha256:")+".json")
-	if b, err := os.ReadFile(file); err == nil {
-		return b, nil
 	}
 	if free, ok := freeSpace(g.path()); ok {
 		if need := size + size/5 + minFree; free < need {
-			return nil, fmt.Errorf("not enough disk space: the agent needs approximately %d MB, but only %d MB are free", need>>20, free>>20)
+			return none, fmt.Errorf("not enough disk space: the agent needs approximately %d MB, but only %d MB are free", need>>20, free>>20)
 		}
 	}
 	tmp, err := os.MkdirTemp(g.path("tmp"), "image-")
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	defer os.RemoveAll(tmp)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	os.Setenv("PATH", tools)
-	rep, err := g.app.listImage(ctx, tmp, id)
-	if err != nil {
-		return nil, err
+	ctx, stop := g.app.watchDisk(ctx) // For example, the database for Java is large.
+	defer stop(nil)
+	if g.spool == "" {
+		os.Setenv("PATH", tools)
 	}
-	b, err := json.Marshal(rep)
-	if err != nil {
-		return nil, err
+	rep, err := list(ctx, tmp)
+	if errors.Is(context.Cause(ctx), errDiskFull) {
+		return none, errDiskFull
 	}
-	return b, os.WriteFile(file, b, 0o600)
+	if err != nil {
+		return none, listError{err}
+	}
+	return rep, nil
 }
 
-// listImage reads a local image. The format CycloneDX comes first: only then does Trivy load its database
-// for Java if an image needs it. The second call takes the layers from the cache of the first one.
+// listImage reads a local image. The agent looks for secrets itself, so that no file leaves
+// the host. The format CycloneDX comes first: only then does Trivy load its database for Java if an image needs
+// it. The second call takes the layers from the cache of the first one.
 func (a *App) listImage(ctx context.Context, tmp, id string) (rep imageReport, err error) {
+	rep, err = a.listFiles(ctx, tmp, []string{"image", "--image-src", "docker"}, []string{"--scanners", "secret", "--image-config-scanners", "misconfig"}, id)
+	if err != nil {
+		return rep, err
+	}
 	rep.ImageID = id
+	programs, err := a.listPrograms(ctx, tmp, target{Kind: "image", ImageID: id}, id)
+	if err != nil {
+		return rep, err
+	}
+	rep.Programs, err = os.ReadFile(programs)
+	return rep, err
+}
+
+// listDir reads a directory. Its ID comes later.
+func (a *App) listDir(ctx context.Context, tmp, dir string) (imageReport, error) {
+	return a.listFiles(ctx, tmp, []string{"filesystem"}, []string{"--scanners", "secret,misconfig"}, dir)
+}
+
+func (a *App) listFiles(ctx context.Context, tmp string, kind, checks []string, what string) (rep imageReport, err error) {
 	list, meta := filepath.Join(tmp, "list.json"), filepath.Join(tmp, "meta.json")
-	args := []string{"image", "--image-src", "docker", "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m"}
-	if err := a.runTrivy(ctx, tmp, append(slices.Clone(args), "--format", "cyclonedx", "--output", list, id)); err != nil {
+	args := append(kind, "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m")
+	if err := a.runTrivy(ctx, tmp, append(slices.Clone(args), "--format", "cyclonedx", "--output", list, what)); err != nil {
 		return rep, err
 	}
-	if err := a.runTrivy(ctx, tmp, append(slices.Clone(args), "--format", "json", "--scanners", "", "--output", meta, id)); err != nil {
+	if err := a.runTrivy(ctx, tmp, append(append(slices.Clone(args), checks...), "--format", "json", "--output", meta, what)); err != nil {
 		return rep, err
 	}
-	if rep.List, err = os.ReadFile(list); err != nil {
+	b, err := os.ReadFile(list)
+	if err != nil {
+		return rep, err
+	}
+	if rep.List, err = withoutLabels(b); err != nil {
 		return rep, err
 	}
 	f, err := os.Open(meta)
@@ -373,17 +579,48 @@ func (a *App) listImage(ctx context.Context, tmp, id string) (rep imageReport, e
 	if err != nil {
 		return rep, err
 	}
-	rep.Meta = r.Metadata
+	rep.Meta, rep.Checks = r.Metadata, []rResult{}
 	for i := range rep.Meta.ImageConfig.History { // Build arguments can have passwords. They stay on the server.
 		h := &rep.Meta.ImageConfig.History[i]
-		h.CreatedBy = hideSecrets(h.CreatedBy)
+		h.CreatedBy = cutText(hideValues(h.CreatedBy), 4000)
 	}
-	programs, err := a.listPrograms(ctx, tmp, target{Kind: "image", ImageID: id}, id)
+	for _, x := range r.Results {
+		x.Misconfs = slices.DeleteFunc(x.Misconfs, func(m rMisconf) bool { return m.Status != "" && m.Status != "FAIL" })
+		if x.Packages, x.Vulns = nil, nil; len(x.Secrets)+len(x.Misconfs) > 0 {
+			for i := range x.Secrets {
+				x.Secrets[i].Match = "" // The text around the secret stays here too.
+			}
+			rep.Checks = append(rep.Checks, x)
+		}
+	}
+	return rep, nil
+}
+
+// withoutLabels removes the labels of the image from the list. They can have internal data.
+func withoutLabels(b []byte) (json.RawMessage, error) {
+	var doc, meta, image rawObject
+	var props []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}
+	err := json.Unmarshal(b, &doc)
+	if err == nil {
+		err = errors.Join(decode(doc, "metadata", &meta), decode(meta, "component", &image), decode(image, "properties", &props))
+	}
+	if err != nil || props == nil {
+		return b, err
+	}
+	props = slices.DeleteFunc(props, func(p struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}) bool {
+		return strings.Contains(p.Name, ":Labels:")
+	})
+	err = errors.Join(encode(image, "properties", props), encode(meta, "component", image), encode(doc, "metadata", meta))
 	if err != nil {
-		return rep, err
+		return nil, err
 	}
-	rep.Programs, err = os.ReadFile(programs)
-	return rep, err
+	return json.Marshal(doc)
 }
 
 // tools returns the folder with Trivy and Syft. It tries only one time in each run.
@@ -396,6 +633,9 @@ func (g *agent) tools(ctx context.Context) (string, error) {
 
 // loadTools loads the scanners from Bilgewatch if they are not there.
 func (g *agent) loadTools(ctx context.Context) (string, error) {
+	if g.spool != "" {
+		return "", nil // They are a part of the image.
+	}
 	dir := g.path("bin")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -454,6 +694,13 @@ func (g *agent) load(ctx context.Context, path, file string) error {
 }
 
 func (g *agent) post(ctx context.Context, path string, body []byte, hdr ...string) error {
+	if g.spool != "" {
+		name := "report-0.json"
+		if path == "/v1/image" {
+			name = "image-0-" + rand.Text() + ".json"
+		}
+		return g.put(name, body)
+	}
 	var b bytes.Buffer
 	z := gzip.NewWriter(&b)
 	z.Write(body)
@@ -497,7 +744,7 @@ func (g *agent) call(ctx context.Context, method, path string, body []byte, hdr 
 		b, _ := io.ReadAll(io.LimitReader(w.Body, 300))
 		w.Body.Close()
 		msg := strings.TrimSpace(notPrintable.ReplaceAllString(string(b), " "))
-		last = fmt.Errorf("%s answers with %d: %s", g.url, w.StatusCode, msg)
+		last = refused{w.StatusCode, fmt.Sprintf("%s answers with %d: %s", g.url, w.StatusCode, msg)}
 		if w.StatusCode == 401 {
 			return nil, fmt.Errorf("%w (%s)", errUnknownHost, msg)
 		}
@@ -507,6 +754,14 @@ func (g *agent) call(ctx context.Context, method, path string, body []byte, hdr 
 	}
 	return nil, last
 }
+
+// refused is an answer of Bilgewatch or nginx with an error code.
+type refused struct {
+	code int
+	msg  string
+}
+
+func (r refused) Error() string { return r.msg }
 
 var notPrintable = regexp.MustCompile(`[^ -~]+`)
 
@@ -548,6 +803,16 @@ func needRoot() error {
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
 		return errors.New("systemd is necessary")
 	}
+	// Root must not use programs from a folder of a normal user.
+	os.Setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+	b, err := exec.Command("systemctl", "--version").Output()
+	if err != nil {
+		return err
+	}
+	var v int
+	if fmt.Sscanf(string(b), "systemd %d", &v); v < 247 {
+		return fmt.Errorf("systemd 247 or newer is necessary, for example Debian 11 or Ubuntu 22.04. This server has version %d", v)
+	}
 	return nil
 }
 
@@ -560,6 +825,15 @@ func installAgent(ctx context.Context, url, code string) (err error) {
 	}
 	if _, err := os.Lstat(agentEtc); err == nil {
 		return errors.New("the agent is already installed. To register the server again, first start: " + agentBinary + " uninstall")
+	}
+	// All of these must be new, because a failed installation deletes them.
+	if command("getent", "passwd", agentUser) == nil || command("getent", "group", agentUser) == nil {
+		return errors.New("the user or the group " + agentUser + " already exists. Remove it first")
+	}
+	for _, d := range []string{agentLib, agentState} {
+		if _, err := os.Lstat(d); err == nil {
+			return errors.New("the folder " + d + " already exists. Remove it first")
+		}
 	}
 	secret := make([]byte, 32)
 	rand.Read(secret)
@@ -578,10 +852,8 @@ func installAgent(ctx context.Context, url, code string) (err error) {
 			removeAgent()
 		}
 	}()
-	if err := command("getent", "passwd", agentUser); err != nil {
-		if err := command("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", agentUser); err != nil {
-			return err
-		}
+	if err := command("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", agentUser); err != nil {
+		return err
 	}
 	if err := os.Mkdir(agentEtc, 0o700); err != nil {
 		return err
@@ -653,9 +925,10 @@ func removeAgent() error {
 		}
 	}
 	err := command("systemctl", "daemon-reload")
-	for _, d := range []string{agentEtc, agentLib, "/var/lib/bilgewatch-agent"} {
+	for _, d := range []string{agentEtc, agentLib, agentState} {
 		err = errors.Join(err, os.RemoveAll(d))
 	}
+	err = errors.Join(err, os.RemoveAll(agentUnit+".service.d")) // For example the list of directories
 	if command("getent", "passwd", agentUser) == nil {
 		err = errors.Join(err, command("userdel", agentUser))
 	}

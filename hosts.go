@@ -47,12 +47,15 @@ func (a *App) hostImageFile(id int64, image string) string {
 
 // writeAuth tells the ingest which codes and tokens are valid.
 func (a *App) writeAuth() error {
-	if a.cfg.AgentURL == "" {
+	if _, err := os.Stat(a.cfg.AgentAuth); err != nil && a.cfg.AgentURL == "" {
 		return nil
 	}
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
 	f := authFile{Codes: []authCode{}, Hosts: []authHost{}}
+	if a.cfg.AgentURL == "" { // Agents are off, so nothing is valid.
+		return writePrivate(filepath.Join(a.cfg.AgentAuth, "auth.json"), f)
+	}
 	cs, err := a.db.Query("SELECT hash,until FROM host_codes WHERE until>?", now())
 	if err != nil {
 		return err
@@ -87,7 +90,10 @@ func (a *App) agentLoop(ctx context.Context) {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
-		a.readSpool()
+		a.readSpool(a.cfg.LocalIn, true)
+		if a.cfg.AgentURL != "" {
+			a.readSpool(a.cfg.AgentIn, false)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -96,22 +102,41 @@ func (a *App) agentLoop(ctx context.Context) {
 	}
 }
 
-// readSpool handles all files from the ingest. Each file goes away, also if it is not valid.
-func (a *App) readSpool() {
-	es, _ := os.ReadDir(a.cfg.AgentIn)
+// readSpool handles all files from the ingest or from the local agent. Each file goes away, also if it is
+// not valid. Only the folder of the local agent can have reports for the host 0, this server.
+func (a *App) readSpool(dir string, local bool) {
+	if free, ok := freeSpace(a.cfg.DataDir); ok && free < minFree {
+		return // The files stay until there is space again.
+	}
+	es, _ := os.ReadDir(dir)
 	// A registration comes before a report, and a report comes before its images.
 	order := func(e os.DirEntry) int {
 		return slices.IndexFunc([]string{"enroll", "report", "image"}, func(p string) bool { return strings.HasPrefix(e.Name(), p) })
 	}
 	slices.SortStableFunc(es, func(x, y os.DirEntry) int { return order(x) - order(y) })
 	for _, e := range es {
-		m := spoolName.FindStringSubmatch(e.Name())
-		if m == nil {
+		m, path := spoolName.FindStringSubmatch(e.Name()), filepath.Join(dir, e.Name())
+		if local && e.Name() == requestFile {
 			continue
 		}
-		path := filepath.Join(a.cfg.AgentIn, e.Name())
-		if err := a.takeFile(m[1]+m[3]+m[5], m[2]+m[4]+m[6], path); err != nil {
-			log.Printf("agent file %s: %v", e.Name(), err)
+		if m == nil {
+			// The ingest writes a file with the ending ".part" now, or it stopped at that time.
+			st, err := e.Info()
+			if err == nil && (!strings.HasSuffix(e.Name(), ".part") || time.Since(st.ModTime()) > 10*time.Minute) {
+				log.Printf("agent file %q has no known name", e.Name())
+				os.RemoveAll(path)
+			}
+			continue
+		}
+		// The ingest can replace the file at each moment. With a new name, this program reads and deletes the same file.
+		mine := filepath.Join(dir, "reading-"+e.Name())
+		if err := os.Rename(path, mine); err != nil {
+			log.Printf("agent file: %v", err)
+			continue
+		}
+		path = mine
+		if err := a.takeFile(m[1]+m[3]+m[5], m[2]+m[4]+m[6], path, local); err != nil {
+			log.Printf("agent file %s: %q", e.Name(), err)
 		}
 		if err := os.RemoveAll(path); err != nil {
 			log.Printf("agent file: %v", err)
@@ -126,6 +151,10 @@ func readSpoolFile(path string, v any) error {
 		return err
 	}
 	defer f.Close()
+	// If this file stops the program, it must not be there after the next start.
+	if err := os.Remove(path); err != nil {
+		return err
+	}
 	st, err := f.Stat()
 	if err != nil {
 		return err
@@ -137,9 +166,9 @@ func readSpoolFile(path string, v any) error {
 	return json.NewDecoder(io.LimitReader(f, limit)).Decode(v)
 }
 
-func (a *App) takeFile(kind, key, path string) error {
-	if free, ok := freeSpace(a.cfg.DataDir); ok && free < minFree {
-		return errDiskFull
+func (a *App) takeFile(kind, key, path string, local bool) error {
+	if local != (key == "0") {
+		return errors.New("this file is in the wrong folder")
 	}
 	if kind == "image" {
 		var rep imageReport
@@ -154,7 +183,7 @@ func (a *App) takeFile(kind, key, path string) error {
 	}
 	rep.IP = clientAddress(rep.IP)
 	if kind != "refused" {
-		if err := rep.check(); err != nil {
+		if err := rep.check(local); err != nil {
 			return err
 		}
 	}
@@ -165,9 +194,18 @@ func (a *App) takeFile(kind, key, path string) error {
 	if err != nil {
 		return err
 	}
+	if local && kind != "report" {
+		return errors.New("the local agent only sends reports")
+	}
 	if kind == "refused" {
-		_, err := a.db.Exec("UPDATE hosts SET refused_ip=?,refused_at=? WHERE id=?", rep.IP, now(), id)
-		return err
+		var name, before string
+		if err := a.db.QueryRow("SELECT name,refused_ip FROM hosts WHERE id=?", id).Scan(&name, &before); err != nil {
+			return err
+		}
+		if _, err := a.db.Exec("UPDATE hosts SET refused_ip=?,refused_at=? WHERE id=?", rep.IP, now(), id); err != nil || before != "" {
+			return err // One entry is sufficient. If not, an attacker could fill the audit log.
+		}
+		return a.audit(byItself, "Report refused", fmt.Sprintf("%s sent a report from the new address %s", name, rep.IP))
 	}
 	if err := a.keepReport(id, rep); err != nil {
 		return err
@@ -182,6 +220,9 @@ func (a *App) hostByToken(key, token string) (id int64, state string, err error)
 	if id, err = strconv.ParseInt(key, 10, 64); err != nil {
 		return 0, "", err
 	}
+	if id == 0 && token == "" { // The local agent. See takeFile.
+		return 0, "active", nil
+	}
 	err = a.db.QueryRow("SELECT state FROM hosts WHERE id=? AND token=?", id, token).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errors.New("this host is not registered anymore")
@@ -191,7 +232,9 @@ func (a *App) hostByToken(key, token string) (id int64, state string, err error)
 
 var errNoReport = errors.New("there is no report from this host yet")
 
-const maxHostSpace = 2 << 30
+var errNoContents = errors.New("the agent did not send the contents of this target yet")
+
+const maxHostSpace = 1 << 30
 
 // takeImage keeps the contents of an image if the last report of the host has the image.
 func (a *App) takeImage(key string, rep imageReport) error {
@@ -205,7 +248,7 @@ func (a *App) takeImage(key string, rep imageReport) error {
 	if err != nil {
 		return err
 	}
-	if list.Inventory == nil || !slices.ContainsFunc(list.Inventory.Images, func(im imageTarget) bool { return im.ImageID == rep.ImageID }) {
+	if !slices.ContainsFunc(list.contents(), func(im imageTarget) bool { return im.ImageID == rep.ImageID }) {
 		return errors.New("the last report of the host does not have this image")
 	}
 	size := int64(len(rep.List) + len(rep.Programs))
@@ -215,17 +258,18 @@ func (a *App) takeImage(key string, rep imageReport) error {
 			size += st.Size()
 		}
 	}
-	if size > maxHostSpace {
+	if size > maxHostSpace && id != 0 {
 		return errors.New("the host uses too much space")
 	}
-	rep.Token = ""
+	_, before := os.Stat(a.hostImageFile(id, rep.ImageID))
 	if err := os.MkdirAll(filepath.Join(a.hostDir(id), "images"), 0o700); err != nil {
 		return err
 	}
 	if err := writePrivate(a.hostImageFile(id, rep.ImageID), rep); err != nil {
 		return err
 	}
-	if _, err := a.db.Exec("UPDATE targets SET sbom_id=image_id,last_error=CASE WHEN last_scan_at=0 THEN '' ELSE last_error END WHERE host_id=? AND kind='image' AND image_id=?", id, rep.ImageID); err != nil {
+	// A scan that came before the contents failed. The sign "-" permits one more automatic scan.
+	if _, err := a.db.Exec("UPDATE targets SET sbom_id=image_id,last_error=CASE WHEN last_scan_at=0 THEN '' ELSE last_error END,tried_image_id=CASE WHEN ? AND tried_image_id<>'' THEN '-' ELSE tried_image_id END WHERE host_id=? AND kind IN('image','dir') AND image_id=?", before != nil, id, rep.ImageID); err != nil {
 		return err
 	}
 	return a.queueReports()
@@ -249,26 +293,30 @@ func (a *App) keepReport(id int64, rep agentReport) error {
 	if err := os.MkdirAll(a.hostDir(id), 0o700); err != nil {
 		return err
 	}
-	rep.Token, rep.Code = "", ""
+	rep.Code = "" // The hash of the token stays: it shows that the file belongs to this host.
+	if rep.Docker && rep.Inventory == nil {
+		// Docker does not answer now. Keep the images and containers.
+		if old, err := a.hostReport(id); err == nil {
+			rep.Inventory = old.Inventory
+		}
+	}
 	if err := writePrivate(a.hostFile(id), rep); err != nil {
 		return err
+	}
+	if id == 0 {
+		a.noteLocal(rep)
 	}
 	system := ""
 	if m := prettyName.FindSubmatch(rep.Files["etc/os-release"]); m != nil {
 		system = strings.ToValidUTF8(string(m[1]), "")
 	}
-	if _, err := a.db.Exec("UPDATE hosts SET hostname=?,kernel=?,os=?,last_ip=?,last_report=?,version=?,docker=?,docker_error=?,refused_ip='',refused_at=0 WHERE id=?",
+	if _, err := a.db.Exec("UPDATE hosts SET hostname=?,kernel=?,os=?,last_ip=?,last_report=?,version=?,docker=?,docker_error=? WHERE id=?",
 		rep.Hostname, rep.Kernel, system, rep.IP, now(), rep.Version, rep.Docker, rep.DockerError, id); err != nil {
 		return err
 	}
-	if rep.Docker && rep.Inventory == nil {
-		return nil // Docker does not answer now. Keep the images.
-	}
 	keep := map[string]bool{}
-	if rep.Inventory != nil {
-		for _, im := range rep.Inventory.Images {
-			keep[a.hostImageFile(id, im.ImageID)] = true
-		}
+	for _, im := range rep.contents() {
+		keep[a.hostImageFile(id, im.ImageID)] = true
 	}
 	files, _ := filepath.Glob(filepath.Join(a.hostDir(id), "images", "*"))
 	for _, f := range files {
@@ -287,13 +335,18 @@ func (a *App) applyHost(id int64, rep agentReport) error {
 	}
 	defer tx.Rollback()
 	t := now()
+	if id == 0 { // The name can change with HOST_LABEL, and the files of the server are optional.
+		if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0 WHERE kind='host' AND host_id=0"); err != nil {
+			return err
+		}
+	}
 	// The packages of the host have no image ID. A hash of the report has the same function.
-	r, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2 FROM hosts WHERE id=?3 AND state='active'
-		ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,last_seen=excluded.last_seen,present=1`, contentOf(rep), t, id)
+	r, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2 FROM (SELECT id,name FROM hosts WHERE state='active' UNION ALL SELECT 0,?4 WHERE ?5) WHERE id=?3
+		ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,last_seen=excluded.last_seen,present=1,in_use=1`, contentOf(rep), t, id, a.cfg.HostLabel, len(rep.Files) > 0)
 	if err != nil {
 		return err
 	}
-	if n, _ := r.RowsAffected(); n == 0 {
+	if n, _ := r.RowsAffected(); n == 0 && id != 0 {
 		return nil // An admin deleted the host at this moment.
 	}
 	if !rep.Docker || rep.Inventory != nil {
@@ -301,19 +354,43 @@ func (a *App) applyHost(id int64, rep agentReport) error {
 			return err
 		}
 	}
+	if err := saveDirs(tx, id, rep.Dirs, t); err != nil {
+		return err
+	}
+	if !rep.Docker {
+		if _, err := tx.Exec("UPDATE hosts SET dangling=0,dangling_size=0 WHERE id=?", id); err != nil {
+			return err
+		}
+	}
+	if id == 0 {
+		if _, err := tx.Exec("DELETE FROM scans WHERE status='queued' AND target_id IN(SELECT id FROM targets WHERE host_id=0 AND present=0 AND kind NOT IN('registry','candidate'))"); err != nil {
+			return err
+		}
+	}
+	// A host can report other names each time. Its old targets and their scans must not fill the database.
+	for _, q := range []string{
+		"DELETE FROM scans WHERE status='queued' AND target_id IN(SELECT id FROM targets WHERE host_id=? AND present=0)",
+		"DELETE FROM targets WHERE id IN(SELECT id FROM targets WHERE host_id=? AND present=0 ORDER BY last_seen DESC,id LIMIT -1 OFFSET 500)",
+	} {
+		if id == 0 {
+			break
+		}
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
 	if inv := rep.Inventory; inv != nil {
 		if _, err := tx.Exec("UPDATE hosts SET dangling=?,dangling_size=? WHERE id=?", inv.Dangling, inv.DanglingSize, id); err != nil {
 			return err
 		}
-		for _, im := range inv.Images {
-			q, args := "UPDATE targets SET sbom_id=image_id WHERE host_id=? AND kind='image' AND name=?", []any{id, im.Name}
-			if _, err := os.Stat(a.hostImageFile(id, im.ImageID)); err != nil {
-				if rep.Failed[im.ImageID] == "" {
-					continue
-				}
-				q, args = "UPDATE targets SET last_error=? WHERE host_id=? AND kind='image' AND name=?", []any{"The agent cannot read the image: " + rep.Failed[im.ImageID], id, im.Name}
-			}
-			if _, err := tx.Exec(q, args...); err != nil {
+	}
+	for _, im := range rep.contents() {
+		_, err := os.Stat(a.hostImageFile(id, im.ImageID))
+		if _, err := tx.Exec("UPDATE targets SET sbom_id=CASE WHEN ? THEN image_id ELSE '' END WHERE host_id=? AND kind IN('image','dir') AND image_id=?", err == nil, id, im.ImageID); err != nil {
+			return err
+		}
+		if msg := rep.Failed[im.ImageID]; err != nil && msg != "" {
+			if _, err := tx.Exec("UPDATE targets SET last_error=? WHERE host_id=? AND kind IN('image','dir') AND image_id=?", "The agent cannot read the contents: "+msg, id, im.ImageID); err != nil {
 				return err
 			}
 		}
@@ -321,7 +398,44 @@ func (a *App) applyHost(id int64, rep agentReport) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if id == 0 { // Now the page can show the new data.
+		a.mu.Lock()
+		a.localAt = time.Now()
+		a.mu.Unlock()
+	}
 	return errors.Join(a.queueReports(), a.snapshot())
+}
+
+// contents returns all images and directories that need a list from the agent.
+func (r *agentReport) contents() []imageTarget {
+	out := slices.Clone(r.Dirs)
+	if r.Inventory != nil {
+		out = append(out, r.Inventory.Images...)
+	}
+	return out
+}
+
+// saveDirs writes the directories of one host. Their image ID is a hash of the list.
+func saveDirs(tx *sql.Tx, host int64, dirs []imageTarget, t int64) error {
+	if _, err := tx.Exec("UPDATE targets SET last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END,present=0,in_use=0 WHERE kind='dir' AND host_id=?", t, host); err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) VALUES(?,'dir',?,?,1,?,?)
+			ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,present=1,in_use=1,last_seen=excluded.last_seen`, host, d.Name, d.ImageID, t, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ownFile is false if the file is from a different host. After a restore, a number can have a new owner.
+func (a *App) ownFile(id int64, token string) bool {
+	if id == 0 {
+		return token == ""
+	}
+	var x int
+	return a.db.QueryRow("SELECT 1 FROM hosts WHERE id=? AND token=?", id, token).Scan(&x) == nil
 }
 
 func (a *App) hostReport(id int64) (rep agentReport, err error) {
@@ -331,17 +445,29 @@ func (a *App) hostReport(id int64) (rep agentReport, err error) {
 	} else if err != nil {
 		return rep, err
 	}
-	return rep, json.Unmarshal(b, &rep)
+	if err := json.Unmarshal(b, &rep); err != nil {
+		return rep, err
+	}
+	if !a.ownFile(id, rep.Token) {
+		return agentReport{}, errNoReport
+	}
+	return rep, nil
 }
 
 func (a *App) hostImage(id int64, image string) (rep imageReport, err error) {
 	b, err := os.ReadFile(a.hostImageFile(id, image))
 	if errors.Is(err, os.ErrNotExist) {
-		return rep, errors.New("the agent did not send the contents of this image yet")
+		return rep, errNoContents
 	} else if err != nil {
 		return rep, err
 	}
-	return rep, json.Unmarshal(b, &rep)
+	if err := json.Unmarshal(b, &rep); err != nil {
+		return rep, err
+	}
+	if !a.ownFile(id, rep.Token) {
+		return imageReport{}, errNoContents
+	}
+	return rep, nil
 }
 
 func (a *App) hostContainer(id int64, name string) (containerInspect, error) {
@@ -384,7 +510,7 @@ func (a *App) enrollHost(code string, rep agentReport) error {
 	return errors.Join(a.keepReport(id, rep), a.writeAuth(), a.audit(byItself, "Host registered", fmt.Sprintf("%s from %s, with a code of %s", rep.Hostname, rep.IP, by)))
 }
 
-// hostRoot unpacks the last package list, so that Trivy can read it like the files of this server.
+// hostRoot unpacks the last package list, so that Trivy can read it like the files of a server.
 func (a *App) hostRoot(id int64, tmp string) (root, kernel string, err error) {
 	rep, err := a.hostReport(id)
 	if err != nil {
@@ -408,6 +534,13 @@ func (a *App) hostRoot(id int64, tmp string) (root, kernel string, err error) {
 
 func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 	if a.cfg.AgentURL == "" {
+		var n int
+		if err := a.db.QueryRow("SELECT COUNT(*) FROM hosts").Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			add("#/hosts", "Hosts", "Agents are off, but there are %d other hosts. Their data does not change anymore.", n)
+		}
 		return nil
 	}
 	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error FROM hosts ORDER BY name")
@@ -433,8 +566,8 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 // ---- API ----
 
 func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version<>? old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
-		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentVersion(), silentHours)
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
+		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentProtocol, silentHours)
 	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
 	if err == nil && a.cfg.AgentURL != "" {
 		out["update"], err = agentCommand(a.cfg.AgentURL, "update")
@@ -467,9 +600,10 @@ func (a *App) postHostCode(_ http.ResponseWriter, r *http.Request) (any, error) 
 
 // agentCommand loads the agent, compares its checksum and starts it. The checksum comes from this program
 // and not from the ingest, so a changed ingest cannot give a different file to a server.
+// It works in the home directory: other users can write to /tmp, or programs cannot start there.
 func agentCommand(url, args string) (string, error) {
 	hash, err := selfHash()
-	return fmt.Sprintf("curl -fsSo %[1]s %[2]s/agent/%[1]s && echo '%[3]s  %[1]s' | sha256sum -c && chmod +x %[1]s && sudo ./%[1]s %[4]s", "bilgewatch-agent", url, hash, args), err
+	return fmt.Sprintf("cd ~ && curl -fsSo %[1]s %[2]s/agent/%[1]s && echo '%[3]s  %[1]s' | sha256sum -c && chmod +x %[1]s && sudo ./%[1]s %[4]s", "bilgewatch-agent", url, hash, args), err
 }
 
 var selfHash = sync.OnceValues(func() (string, error) { return fileHash("/proc/self/exe") })
@@ -484,6 +618,7 @@ func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 		Name      *string `json:"name"`
 		PinIP     *bool   `json:"pin_ip"`
 		RefusedIP string  `json:"refused_ip"` // The refused address that is now permitted.
+		Forget    bool    `json:"forget"`     // Remove the message about the refused address.
 	}
 	if err := body(r, &in); err != nil {
 		return nil, err
@@ -526,7 +661,14 @@ func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if in.PinIP != nil {
 		// The present address becomes the permitted one.
 		exec("UPDATE hosts SET pin_ip=?,ip=CASE WHEN ? AND last_ip<>'' THEN last_ip ELSE ip END WHERE id=? AND pin_ip<>?", *in.PinIP, *in.PinIP, id, *in.PinIP)
+		if !*in.PinIP {
+			exec("UPDATE hosts SET refused_ip='',refused_at=0 WHERE id=?", id)
+		}
 		changes = append(changes, map[bool]string{true: "only the known address is permitted", false: "each address is permitted"}[*in.PinIP])
+	}
+	if in.Forget && refused != "" {
+		exec("UPDATE hosts SET refused_ip='',refused_at=0 WHERE id=?", id)
+		changes = append(changes, "message about the address "+refused+" removed")
 	}
 	if in.RefusedIP != "" {
 		if in.RefusedIP != refused {
@@ -586,8 +728,10 @@ func (a *App) deleteHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	note(r, "%s (%s, %s)", h["name"], h["last_ip"], h["state"])
 	// First the token: after this, the ingest refuses the host.
 	err = a.writeAuth()
-	if _, derr := a.db.Exec("DELETE FROM targets WHERE host_id=?", id); derr != nil {
-		err = errors.Join(err, derr)
+	ts, derr := rows(a.db, "DELETE FROM targets WHERE host_id=? RETURNING id", id)
+	err = errors.Join(err, derr)
+	for _, t := range ts {
+		os.Remove(a.reportPath(t["id"].(int64)))
 	}
 	a.hostMu.Lock()
 	defer a.hostMu.Unlock()

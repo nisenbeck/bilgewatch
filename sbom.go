@@ -37,10 +37,10 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !ok {
 		return nil, bad("The format must be cyclonedx or spdx.")
 	}
-	var name, image string
+	var name, image, kind string
 	var programs int
 	var host int64
-	if err := a.db.QueryRow("SELECT name,CASE WHEN kind IN('registry','candidate') THEN image_id ELSE scanned_image_id END,(SELECT COUNT(*) FROM packages p WHERE p.target_id=t.id AND p.eco=?),host_id FROM targets t WHERE id=?", ecoBinary, id).Scan(&name, &image, &programs, &host); err != nil {
+	if err := a.db.QueryRow("SELECT name,CASE WHEN kind IN('registry','candidate') THEN image_id ELSE scanned_image_id END,(SELECT COUNT(*) FROM packages p WHERE p.target_id=t.id AND p.eco=?),host_id,kind FROM targets t WHERE id=?", ecoBinary, id).Scan(&name, &image, &programs, &host, &kind); err != nil {
 		return nil, err
 	}
 	f, err := os.Open(a.reportPath(id))
@@ -82,8 +82,8 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	var extra []byte
 	if programs > 0 {
 		// An incomplete SBOM without a message would be wrong.
-		list := a.sbomPath(image)
-		if host != 0 {
+		list := a.programFile(id, kind, image)
+		if !isRemote(kind) {
 			list = filepath.Join(dir, "programs.json")
 			if rep, err := a.hostImage(host, image); err == nil {
 				if err := os.WriteFile(list, rep.Programs, 0o600); err != nil {

@@ -42,6 +42,46 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
+  # Liest die Images, Container und Pakete dieses Servers und schreibt Berichte in
+  # einen gemeinsamen Ordner. Bilgewatch selbst hat keinen Zugriff auf Docker und auf
+  # Dateien des Servers. Internet braucht der Agent nur für Trivys Java-Datenbank und Regeln.
+  local-agent:
+    image: ghcr.io/nisenbeck/bilgewatch:latest
+    build: .
+    command: local-agent
+    depends_on:
+      docker-proxy:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: unix:///run/docker-ro/docker.sock
+      AGENT_HEALTH: "1"
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - local-agent:/data
+      - local-in:/local
+      # Verbindungen gehen auch mit "ro". Der Agent kann den Socket aber nicht ersetzen.
+      - docker-ro:/run/docker-ro:ro
+
+      # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
+      # Zum Abschalten die drei Zeilen entfernen.
+      - /etc/os-release:/host/etc/os-release:ro
+      - /etc/debian_version:/host/etc/debian_version:ro
+      - /var/lib/dpkg:/host/var/lib/dpkg:ro
+
+      # Verzeichnisse: Jeder Ordner unter /scan wird ein eigenes Scan-Ziel.
+      # Die Dateien müssen für alle lesbar sein oder root gehören.
+      # - /srv/compose:/scan/compose:ro
+      # - /home/user/projekt:/scan/projekt:ro
+    networks: [local-agent]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    # Obergrenzen, falls ein präpariertes Image den Scanner überlastet.
+    mem_limit: ${MEM_LIMIT:-6g}
+    pids_limit: 512
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
   # Annahme für die Agenten anderer Server. Läuft nur mit COMPOSE_PROFILES=agents.
   # Nur dieser Dienst ist ohne SSO erreichbar. Er hat keine Datenbank, keinen Zugriff
   # auf Docker und kein gemeinsames Netz mit Bilgewatch. Er legt nur Dateien ab.
@@ -69,14 +109,11 @@ services:
     image: ghcr.io/nisenbeck/bilgewatch:latest
     build: .
     depends_on:
-      docker-proxy:
-        condition: service_healthy
       backup:
         condition: service_healthy
     ports:
       - "127.0.0.1:${PORT:-8088}:8080"
     environment:
-      DOCKER_HOST: unix:///run/docker-ro/docker.sock
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       USER_HEADER: ${USER_HEADER:-X-Forwarded-User}
       ADMINS: ${ADMINS:-}
@@ -90,25 +127,14 @@ services:
       # DOCKER_CONFIG: /config/docker
     volumes:
       - data:/data
-      # Verbindungen gehen auch mit "ro". Der Scanner kann die Sockets aber nicht ersetzen.
-      - docker-ro:/run/docker-ro:ro
+      # Berichte des Agenten für diesen Server.
+      - local-in:/local
       # Sicherungen für die Liste und den Befehl "restore". Schreiben darf nur der Dienst "backup".
       - ./backup:/backup:ro
       - backup-io:/run/backup:ro
       # Berichte anderer Server, und die Prüfsummen der gültigen Zugänge für die Annahme.
       - agent-in:/agents/in
       - agent-auth:/agents/auth
-
-      # Host-Pakete: Für den Abgleich reichen diese drei Pfade.
-      # Zum Abschalten die drei Zeilen entfernen.
-      - /etc/os-release:/host/etc/os-release:ro
-      - /etc/debian_version:/host/etc/debian_version:ro
-      - /var/lib/dpkg:/host/var/lib/dpkg:ro
-
-      # Verzeichnisse: Jeder Ordner unter /scan wird ein eigenes Scan-Ziel.
-      # Die Dateien müssen für alle lesbar sein oder root gehören.
-      # - /srv/compose:/scan/compose:ro
-      # - /home/user/projekt:/scan/projekt:ro
 
       # Vorhandene Docker-Logins, zusammen mit DOCKER_CONFIG oben:
       # - /root/.docker/config.json:/config/docker/config.json:ro
@@ -125,8 +151,11 @@ volumes:
   data:
   docker-ro:
   backup-io:
+  local-in:
+  local-agent:
   agent-in:
   agent-auth:
 
 networks:
   agents:
+  local-agent:

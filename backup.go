@@ -149,7 +149,7 @@ func (a *App) prepareRestore(name string) error {
 	if err := checkBackup(plain); err != nil {
 		return bad("This backup cannot be used: %v", err)
 	}
-	db, err := openDB(plain) // This also updates a backup from an earlier version.
+	db, err := openDB(plain)
 	if err != nil {
 		return bad("This backup cannot be used: %v", err)
 	}
@@ -207,8 +207,8 @@ func checkBackup(path string) error {
 	switch {
 	case tables != 4 || code != 0:
 		return errors.New("it is not a Bilgewatch database")
-	case version > len(migrations):
-		return errors.New("it is from a newer version of Bilgewatch")
+	case version != schemaVersion:
+		return errors.New("it is from a different version of Bilgewatch")
 	}
 	return nil
 }
@@ -274,13 +274,16 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 
 	a.mu.Lock()
 	if a.dockerErr != "" {
-		add("", "", "Bilgewatch cannot read the data of Docker, so the inventory is not current: %s", a.dockerErr)
+		add("", "", "The local agent cannot read the data of Docker, so the inventory is not current: %s", a.dockerErr)
+	}
+	if !a.localAt.IsZero() && time.Since(a.localAt) > localSilent {
+		add("", "", "The local agent sent no report since %s. Look at its container log.", a.localAt.Format("2006-01-02 at 15:04"))
 	}
 	a.mu.Unlock()
 
 	var stuck, failed, largest int64
 	if err := a.db.QueryRow(`SELECT (SELECT COUNT(*) FROM scans WHERE status IN('queued','running') AND queued_at<?),
-		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, t-24*hour).Scan(&stuck, &failed, &largest); err != nil {
+		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' AND t.host_id=0 THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, t-24*hour).Scan(&stuck, &failed, &largest); err != nil {
 		return nil, err
 	}
 	// The age of the last good scan is not a sign for this: a scan can fail each day, and a target

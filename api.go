@@ -180,13 +180,19 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	cur, err := rows(a.db, "SELECT s.id,s.target_id,t.name,s.started_at FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='running'")
+	cur, err := rows(a.db, "SELECT s.id,s.target_id,t.name,t.kind,t.host_id,s.started_at FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='running'")
 	if err != nil {
 		return nil, err
 	}
+	var reading int
 	a.mu.Lock()
 	queue["docker_error"] = a.dockerErr
 	a.mu.Unlock()
+	// The local agent reads each new image one time before its first scan.
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM targets t WHERE t.host_id=0 AND t.present=1 AND t.enabled=1 AND t.kind IN('image','dir') AND t.sbom_id<>t.image_id AND t.last_error=''" + scopeSQL(a.setting("scan_scope"))).Scan(&reading); err != nil {
+		return nil, err
+	}
+	queue["reading"] = reading
 	queue["running"] = cur
 	queue["user"] = a.user(r)
 	queue["admin"] = a.isAdmin(r)
@@ -615,7 +621,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 	v["refs"] = json.RawMessage(v["refs"].(string))
 	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,l.idx layer_idx,l.command layer_command
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
-		GROUP BY f.id ORDER BY t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
+		GROUP BY f.id ORDER BY t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
 	return v, err
 }
 
@@ -655,8 +661,8 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 // ---- Scans ----
 
-func (a *App) getScans(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.db, `SELECT s.*,t.name,t.host_id,t.kind FROM scans s JOIN targets t ON t.id=s.target_id
+func (a *App) getScans(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return rows(a.db, `SELECT s.*,t.name,t.host_id,t.kind FROM scans s JOIN targets t ON t.id=s.target_id WHERE 1=1`+hostSQL(r.URL.Query())+`
 		ORDER BY CASE s.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,CASE WHEN s.status='queued' THEN s.id END,s.finished_at DESC,s.id DESC LIMIT 300`)
 }
 
@@ -668,8 +674,8 @@ func (a *App) postScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	if err := a.discover(r.Context()); err != nil {
-		log.Printf("inventory: %v", err)
+	if err := a.refresh(r.Context()); err != nil {
+		log.Printf("local agent: %v", err)
 	}
 	if in.All {
 		n, err := a.queueAll("manual (all)", a.user(r))
@@ -681,6 +687,13 @@ func (a *App) postScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 	name, err := a.targetName(in.Target)
 	if err != nil {
 		return nil, err
+	}
+	var ready int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM targets t WHERE t.id=?"+hasContent, in.Target).Scan(&ready); err != nil {
+		return nil, err
+	}
+	if ready == 0 {
+		return nil, bad("The agent did not send the contents of this target yet.")
 	}
 	if err := a.queueOne(in.Target, "manual", a.user(r)); err != nil {
 		return nil, err
@@ -695,7 +708,7 @@ func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	var name string
-	if err := a.db.QueryRow("SELECT t.name FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.id=?", id).Scan(&name); err != nil {
+	if err := a.db.QueryRow("SELECT ("+fullName+" WHERE t.id=s.target_id) FROM scans s WHERE s.id=?", id).Scan(&name); err != nil {
 		return nil, err
 	}
 	res, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=? WHERE id=? AND status='queued'", now(), id)
@@ -718,7 +731,7 @@ func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 // ---- Exceptions ----
 
 // ignoreText describes a row of the table ignores.
-const ignoreText = "trim(rule||' '||pkg)||' for '||COALESCE((SELECT name FROM targets WHERE id=target_id),'all targets')||'. Reason: '||reason"
+const ignoreText = "trim(rule||' '||pkg)||' for '||COALESCE((" + fullName + " WHERE t.id=target_id),'all targets')||'. Reason: '||reason"
 
 // endDate examines the reason and the duration of an exception or an exclusion. 0 is no end date.
 func endDate(reason *string, days int64) (int64, error) {
@@ -742,8 +755,11 @@ func untilText(t int64) string {
 	return "until " + time.Unix(t, 0).Format("2006-01-02")
 }
 
+// fullName is the name of a target, with its host if this is a different server.
+const fullName = "SELECT t.name||CASE WHEN t.kind<>'host' AND h.id>0 THEN ' on '||h.name ELSE '' END FROM targets t LEFT JOIN hosts h ON h.id=t.host_id"
+
 func (a *App) targetName(id int64) (name string, err error) {
-	err = a.db.QueryRow("SELECT t.name||CASE WHEN t.kind<>'host' AND h.id>0 THEN ' on '||h.name ELSE '' END FROM targets t LEFT JOIN hosts h ON h.id=t.host_id WHERE t.id=?", id).Scan(&name)
+	err = a.db.QueryRow(fullName+" WHERE t.id=?", id).Scan(&name)
 	return name, err
 }
 

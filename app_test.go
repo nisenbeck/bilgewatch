@@ -139,7 +139,7 @@ func testApp(t *testing.T) (*App, http.Handler) {
 	if err := os.MkdirAll(dir+"/sbom", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	a := &App{cfg: Config{DataDir: dir, ScanDir: dir + "/none", HostRoot: dir + "/none", UserHeader: "X-Forwarded-User"}, db: db, docker: NewDocker("unix://" + dir + "/none"), wake: make(chan struct{}, 1)}
+	a := &App{cfg: Config{DataDir: dir, ScanDir: dir + "/none", HostRoot: dir + "/none", LocalIn: dir + "/local", UserHeader: "X-Forwarded-User"}, db: db, wake: make(chan struct{}, 1)}
 	return a, a.routes(fstest.MapFS{"index.html": {Data: []byte("hi")}})
 }
 
@@ -154,6 +154,23 @@ func call(h http.Handler, method, path, body string, hdr ...string) *httptest.Re
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+// localReport is one run of the local agent, without its scanners.
+func localReport(t *testing.T, a *App, docker string) error {
+	t.Helper()
+	c := a.cfg
+	c.DataDir, c.DockerHost = a.cfg.DataDir+"/agent", docker
+	for _, d := range []string{c.LocalIn, c.DataDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer os.RemoveAll(c.LocalIn) // Without the folder, a scan does not wait for the agent.
+	g := &agent{app: &App{cfg: c}, spool: c.LocalIn, scanDir: c.ScanDir, root: c.HostRoot, pause: time.Millisecond, again: true}
+	err := g.send(t.Context())
+	a.readSpool(c.LocalIn, true)
+	return err
 }
 
 // The full life of a finding: baseline, resolved, back again, exception.
@@ -233,7 +250,9 @@ func TestLifecycle(t *testing.T) {
 	if err := a.housekeeping(); err != nil {
 		t.Error(err)
 	}
-	_ = a.discover(context.Background())
+	if err := localReport(t, a, "unix:///none"); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestRequestProtection(t *testing.T) {
@@ -300,12 +319,12 @@ func TestParseGrype(t *testing.T) {
 
 func TestKeepBinaries(t *testing.T) {
 	d := t.TempDir()
-	os.WriteFile(d+"/in", []byte(`{"schema":{"version":"16"},"artifacts":[{"name":"bash","type":"deb","version":"5"},{"name":"php-cli","type":"binary","version":"8.4.1","x":1}],"artifactRelationships":[{"a":1}],"files":[1]}`), 0o600)
+	os.WriteFile(d+"/in", []byte(`{"schema":{"version":"16"},"artifacts":[{"name":"bash","type":"deb","version":"5"},{"name":"php-cli","type":"binary","version":"8.4.1","x":1}],"artifactRelationships":[{"a":1}],"files":[1],"source":{"type":"image","metadata":{"imageID":"x","config":"PASSWORD=geheim","labels":{"a":"geheim"}}},"descriptor":{"name":"syft"}}`), 0o600)
 	if err := keepBinaries(d+"/in", d+"/out", ""); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(d + "/out")
-	if s := string(b); strings.Contains(s, "bash") || !strings.Contains(s, `"x":1`) || !strings.Contains(s, `"schema"`) {
+	if s := string(b); strings.Contains(s, "bash") || strings.Contains(s, "geheim") || !strings.Contains(s, `"imageID":"x"`) || !strings.Contains(s, `"x":1`) || !strings.Contains(s, `"schema"`) {
 		t.Error(s)
 	}
 }
@@ -455,6 +474,7 @@ func TestIncompleteInventory(t *testing.T) {
 	code := 500
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/_ping":
 		case "/images/json":
 			w.Write([]byte("[]"))
 		case "/containers/json":
@@ -464,14 +484,14 @@ func TestIncompleteInventory(t *testing.T) {
 		}
 	}))
 	defer s.Close()
-	a.docker = NewDocker("tcp://" + strings.TrimPrefix(s.URL, "http://"))
+	docker := "tcp://" + strings.TrimPrefix(s.URL, "http://")
 	a.db.Exec("INSERT INTO targets(kind,name,first_seen,last_seen) VALUES('container','x',1,1)")
 	present := func() (n int) { a.db.QueryRow("SELECT present FROM targets").Scan(&n); return }
-	if err := a.discover(context.Background()); err == nil || present() != 1 {
+	if err := localReport(t, a, docker); err != nil || a.dockerErr == "" || present() != 1 {
 		t.Error("an error must keep the container", err, present())
 	}
 	code = 404
-	if err := a.discover(context.Background()); err != nil || present() != 0 {
+	if err := localReport(t, a, docker); err != nil || a.dockerErr != "" || present() != 0 {
 		t.Error("a removed container must go away", err, present())
 	}
 }
@@ -601,12 +621,8 @@ func TestProxySecretAndCrossSite(t *testing.T) {
 }
 
 func TestRegistryImageIsolation(t *testing.T) {
-	a, _ := testApp(t)
-	args := func(kind string) string {
-		return strings.Join(a.trivyArgs(target{Kind: kind, Name: "x/y:1", ImageID: "sha256:1"}, []string{"vuln"}, "o", "/host"), " ")
-	}
-	if !strings.Contains(args("registry"), "--cache-backend memory") || strings.Contains(args("image"), "memory") {
-		t.Error(args("registry"), args("image"))
+	if s := strings.Join(registryArgs("x/y:1", []string{"vuln"}, "o"), " "); !strings.Contains(s, "--cache-backend memory") || !strings.HasSuffix(s, "--scanners vuln x/y:1") {
+		t.Error(s)
 	}
 	src := filepath.Join(t.TempDir(), "in.json")
 	os.WriteFile(src, []byte(`{"artifacts":[],"source":{"metadata":{"imageID":"sha256:other"}}}`), 0o600)
@@ -624,9 +640,11 @@ func TestRegistryImageIsolation(t *testing.T) {
 
 func TestScanOfRemovedContainer(t *testing.T) {
 	a, _ := testApp(t)
-	s := httptest.NewServer(http.NotFoundHandler())
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "[]") }))
 	defer s.Close()
-	a.docker = NewDocker("tcp://" + strings.TrimPrefix(s.URL, "http://"))
+	if err := localReport(t, a, "tcp://"+strings.TrimPrefix(s.URL, "http://")); err != nil {
+		t.Fatal(err)
+	}
 	a.db.Exec("INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(1,'container','x',1,1)")
 	a.queueOne(1, "manual", "")
 	a.runNext(context.Background())
@@ -973,7 +991,7 @@ func TestKeepDoesNotReplace(t *testing.T) {
 
 func TestFailedScanIsNotRepeated(t *testing.T) {
 	a, _ := testApp(t)
-	a.db.Exec("INSERT INTO targets(id,kind,name,image_id,scanned_image_id,tried_image_id,last_scan_at,first_seen,last_seen,in_use) VALUES(1,'image','x','new','old','old',1,1,1,1)")
+	a.db.Exec("INSERT INTO targets(id,kind,name,image_id,scanned_image_id,tried_image_id,sbom_id,last_scan_at,first_seen,last_seen,in_use) VALUES(1,'image','x','new','old','old','new',1,1,1,1)")
 	scans := func() (n int) { a.db.QueryRow("SELECT COUNT(*) FROM scans").Scan(&n); return }
 	a.queueNew()
 	a.runNext(context.Background()) // This fails, because there is no Trivy in the test.
@@ -985,6 +1003,10 @@ func TestFailedScanIsNotRepeated(t *testing.T) {
 		t.Error("the same image must not go into the queue again")
 	}
 	a.db.Exec("UPDATE targets SET image_id='newer'")
+	if a.queueNew(); scans() != 1 {
+		t.Error("without the list of the agent, a scan is not possible")
+	}
+	a.db.Exec("UPDATE targets SET sbom_id=image_id")
 	if a.queueNew(); scans() != 2 {
 		t.Error("a different image needs a scan")
 	}

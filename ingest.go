@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -57,6 +56,7 @@ type agentReport struct {
 	DockerError string            `json:"docker_error,omitempty"`
 	Inventory   *inventory        `json:"inventory,omitempty"` // Empty if there is no Docker, or if it does not answer.
 	Failed      map[string]string `json:"failed,omitempty"`    // The images without a list, with the error.
+	Dirs        []imageTarget     `json:"dirs,omitempty"`      // Directories. The image ID is a hash of the contents.
 }
 
 // imageReport has the contents of one image.
@@ -66,6 +66,59 @@ type imageReport struct {
 	List     json.RawMessage `json:"list"`               // CycloneDX from Trivy
 	Programs json.RawMessage `json:"programs,omitempty"` // Programs without a package, from Syft
 	Meta     rMetadata       `json:"meta"`
+	Checks   []rResult       `json:"checks"` // Secrets and wrong settings. They have no secret values.
+}
+
+// The next functions stop before Go makes objects from the text: "{}," has 3 bytes, but the object for a
+// container has more than 300. Without this limit, a small upload could use all memory.
+func (r *agentReport) UnmarshalJSON(b []byte) error {
+	if manyValues(b, 400000) {
+		return errors.New("too many values")
+	}
+	type plain agentReport
+	return json.Unmarshal(b, (*plain)(r))
+}
+
+func (r *imageReport) UnmarshalJSON(b []byte) error {
+	type plain imageReport
+	x := struct {
+		*plain
+		Meta   json.RawMessage `json:"meta"`
+		Checks json.RawMessage `json:"checks"`
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(b, &x); err != nil {
+		return err
+	}
+	if manyValues(x.Meta, 50000) || manyValues(x.Checks, 100000) {
+		return errors.New("too many values")
+	}
+	if x.Checks != nil {
+		if err := json.Unmarshal(x.Checks, &r.Checks); err != nil {
+			return err
+		}
+	}
+	if x.Meta == nil {
+		return nil
+	}
+	return json.Unmarshal(x.Meta, &r.Meta)
+}
+
+// manyValues counts the values in a valid JSON text.
+func manyValues(b []byte, limit int) bool {
+	n, text := 0, false
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case text && c == '\\':
+			i++
+		case c == '"':
+			text = !text
+		case !text && (c == ',' || c == '{' || c == '['):
+			if n++; n > limit {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // agentFiles are the only files that a report can have, with their maximum size.
@@ -84,7 +137,11 @@ var (
 	notPlain    = regexp.MustCompile(`[^A-Za-z0-9._+~-]+`)
 	imageID     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	dockerName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,300}$`)
-	controlChar = regexp.MustCompile(`[\x00-\x1f\x7f]`)
+	secretRule  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,79}$`)
+	settingRule = regexp.MustCompile(`^(AVD-)?[A-Z]{2,6}-\d{3,5}$`)
+	dockerPort  = regexp.MustCompile(`^\d{1,5}(-\d{1,5})?/(tcp|udp|sctp)$`)
+	// Also characters that change the direction of a text: a command must look like it is.
+	controlChar = regexp.MustCompile(`[\x00-\x1f\x7f-\x{9f}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2066}-\x{2069}]`)
 )
 
 func hashOf(s string) string {
@@ -108,6 +165,10 @@ func newIngest(in, auth string) *ingest {
 func runIngest(ctx context.Context, listen, in, auth string) error {
 	srv := &http.Server{Addr: listen, Handler: newIngest(in, auth).routes(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, WriteTimeout: 20 * time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	go func() { <-ctx.Done(); srv.Close() }()
+	parts, _ := filepath.Glob(filepath.Join(in, "*.part")) // From an earlier stop.
+	for _, f := range parts {
+		os.Remove(f)
+	}
 	log.Printf("agent ingest listens on %s", listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -151,7 +212,7 @@ func (g *ingest) routes() http.Handler {
 				log.Printf("%s from %s: %v", r.URL.Path, clientIP(r), err)
 				he = httpError{500, "internal error"}
 			case he.code != 401: // Each scanner on the internet causes 401.
-				log.Printf("%s from %s: %s", r.URL.Path, clientIP(r), he.msg)
+				log.Printf("%s from %s: %q", r.URL.Path, clientIP(r), he.msg)
 			}
 			w.Header().Set("Connection", "close") // Do not read the rest of the request.
 			http.Error(w, he.msg, he.code)
@@ -179,6 +240,9 @@ func (g *ingest) enroll(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if clientIP(r) == "" {
+		return errNoAddress
+	}
 	code, token := r.Header.Get("X-Enroll-Code"), agentToken.FindStringSubmatch(r.Header.Get("Authorization"))
 	if token == nil || !agentSecret.MatchString(code) {
 		return httpError{401, "not permitted"}
@@ -193,13 +257,13 @@ func (g *ingest) enroll(w http.ResponseWriter, r *http.Request) error {
 		if _, err := os.Lstat(filepath.Join(g.in, name)); err == nil {
 			return httpError{409, "this code is already in use"}
 		}
-		return g.accept(w, r, name, func(b []byte) (any, error) {
+		return g.accept(w, r, name, name, func(b []byte) (any, error) {
 			rep := agentReport{}
 			if err := json.Unmarshal(b, &rep); err != nil {
 				return nil, err
 			}
 			rep.Code, rep.Token, rep.IP = hash, hashOf(token[1]), clientIP(r)
-			return rep, rep.check()
+			return rep, rep.check(false)
 		})
 	}
 	return httpError{401, "the code is not valid or too old"}
@@ -214,6 +278,9 @@ func (g *ingest) known(r *http.Request) (h authHost, hash string, err error) {
 	token := agentToken.FindStringSubmatch(r.Header.Get("Authorization"))
 	if token == nil {
 		return h, "", httpError{401, "not permitted"}
+	}
+	if clientIP(r) == "" {
+		return h, "", errNoAddress
 	}
 	hash = hashOf(token[1])
 	i := slices.IndexFunc(auth.Hosts, func(h authHost) bool { return h.Token == hash })
@@ -230,18 +297,20 @@ func (g *ingest) known(r *http.Request) (h authHost, hash string, err error) {
 	return h, hash, nil
 }
 
+var errNoAddress = httpError{400, "nginx must send the address of the client in the header X-Real-IP"}
+
 func (g *ingest) report(w http.ResponseWriter, r *http.Request) error {
 	h, hash, err := g.known(r)
 	if err != nil {
 		return err
 	}
-	return g.accept(w, r, fmt.Sprintf("report-%d.json", h.ID), func(b []byte) (any, error) {
+	return g.accept(w, r, fmt.Sprintf("report-%d.json", h.ID), h.Token, func(b []byte) (any, error) {
 		rep := agentReport{}
 		if err := json.Unmarshal(b, &rep); err != nil {
 			return nil, err
 		}
 		rep.Code, rep.Token, rep.IP = "", hash, clientIP(r)
-		return rep, rep.check()
+		return rep, rep.check(false)
 	})
 }
 
@@ -255,7 +324,7 @@ func (g *ingest) image(w http.ResponseWriter, r *http.Request) error {
 		return httpError{503, "Bilgewatch did not read the last images yet, try again"}
 	}
 	// Each upload gets its own name.
-	return g.accept(w, r, fmt.Sprintf("image-%d-%s.json", h.ID, rand.Text()), func(b []byte) (any, error) {
+	return g.accept(w, r, fmt.Sprintf("image-%d-%s.json", h.ID, rand.Text()), h.Token, func(b []byte) (any, error) {
 		rep := imageReport{}
 		if err := json.Unmarshal(b, &rep); err != nil {
 			return nil, err
@@ -276,21 +345,25 @@ func serveProgram(w http.ResponseWriter, r *http.Request, path string) {
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
 
-// accept reads a report, examines it and writes it to the folder. Only one upload for each name runs at a time.
-func (g *ingest) accept(w http.ResponseWriter, r *http.Request, name string, parse func([]byte) (any, error)) error {
+// accept reads a report, examines it and writes it to the folder. Only one upload for each sender runs at a time.
+func (g *ingest) accept(w http.ResponseWriter, r *http.Request, name, sender string, parse func([]byte) (any, error)) error {
 	g.mu.Lock()
 	for n, t := range g.last {
 		if time.Since(t) > reportInterval {
 			delete(g.last, n)
 		}
 	}
-	if _, soon := g.last[name]; soon || g.busy[name] {
+	if g.busy[sender] {
+		g.mu.Unlock()
+		return httpError{429, "an upload of this host already runs"}
+	}
+	if _, soon := g.last[name]; soon {
 		g.mu.Unlock()
 		return httpError{429, "wait 5 minutes before the next report"}
 	}
-	g.busy[name] = true
+	g.busy[sender] = true
 	g.mu.Unlock()
-	defer func() { g.mu.Lock(); delete(g.busy, name); g.mu.Unlock() }()
+	defer func() { g.mu.Lock(); delete(g.busy, sender); g.mu.Unlock() }()
 	if free, ok := freeSpace(g.in); ok && free < minFree {
 		return httpError{503, "the disk of the Bilgewatch server is almost full"}
 	}
@@ -320,9 +393,11 @@ func (g *ingest) accept(w http.ResponseWriter, r *http.Request, name string, par
 	if err := g.write(name, rep); err != nil {
 		return err
 	}
-	g.mu.Lock()
-	g.last[name] = time.Now()
-	g.mu.Unlock()
+	if !strings.HasPrefix(name, "image-") { // An image has a new name each time.
+		g.mu.Lock()
+		g.last[name] = time.Now()
+		g.mu.Unlock()
+	}
 	return nil
 }
 
@@ -331,10 +406,11 @@ func (g *ingest) write(name string, rep any) error {
 }
 
 // check refuses data that an agent never sends. Bilgewatch calls it again and does not trust the ingest.
-func (r *agentReport) check() error {
+// check examines the report. local is a report about this server: there, the files of the system are optional.
+func (r *agentReport) check(local bool) error {
 	r.Hostname, r.Kernel, r.Version = plain(r.Hostname), plain(r.Kernel), plain(r.Version)
 	r.DockerError = cutText(r.DockerError, 300)
-	if err := checkFiles(r.Files); err != nil {
+	if err := checkFiles(r.Files); err != nil && !(local && len(r.Files) == 0) {
 		return err
 	}
 	if len(r.Failed) > maxTargets {
@@ -345,8 +421,22 @@ func (r *agentReport) check() error {
 			return errors.New("an image is not valid")
 		}
 	}
+	if len(r.Dirs) > 200 {
+		return errors.New("too many directories")
+	}
+	dirs := map[string]bool{}
+	for _, d := range r.Dirs {
+		if !goodDir(d.Name) || !imageID.MatchString(d.ImageID) || dirs[d.Name] {
+			return fmt.Errorf("the directory %.80q is not valid", d.Name)
+		}
+		dirs[d.Name] = true
+	}
 	if r.Inventory == nil {
 		return nil
+	}
+	const maxSize = 1 << 40
+	if r.Inventory.Dangling < 0 || r.Inventory.Dangling > 1e6 || r.Inventory.DanglingSize < 0 || r.Inventory.DanglingSize > maxSize {
+		return errors.New("a size is not valid")
 	}
 	if !r.Docker || len(r.Inventory.Images) > maxTargets || len(r.Inventory.Containers) > maxTargets {
 		return errors.New("too many images or containers")
@@ -354,12 +444,15 @@ func (r *agentReport) check() error {
 	// Some names become part of commands that a user copies.
 	name := func(s string, empty bool) bool { return empty && s == "" || dockerName.MatchString(s) }
 	text := func(s string) bool { return len(s) <= 1000 && !controlChar.MatchString(s) }
-	seen := map[string]bool{}
+	seen, users := map[string]bool{}, 0
 	for _, im := range r.Inventory.Images {
-		if !name(im.Name, false) || !imageID.MatchString(im.ImageID) || seen[im.Name] || im.Size < 0 {
+		if !name(im.Name, false) || !imageID.MatchString(im.ImageID) || seen[im.Name] || im.Size < 0 || im.Size > maxSize {
 			return fmt.Errorf("the image %.80q is not valid", im.Name)
 		}
 		seen[im.Name] = true
+		if users += len(im.Containers); users > maxTargets {
+			return errors.New("too many images or containers")
+		}
 		for _, c := range im.Containers {
 			if !name(c.Name, false) || !text(c.State) {
 				return fmt.Errorf("a container of the image %.80q is not valid", im.Name)
@@ -372,6 +465,14 @@ func (r *agentReport) check() error {
 			return fmt.Errorf("the container %.80q is not valid", c.Name)
 		}
 		seen[c.Name] = true
+		if b, err := json.Marshal(c.Inspect); err != nil || len(b) > 256<<10 {
+			return fmt.Errorf("the settings of the container %.80q are too large", c.Name)
+		}
+		for port := range c.Inspect.HostConfig.PortBindings {
+			if !dockerPort.MatchString(port) {
+				return fmt.Errorf("a port of the container %.80q is not valid", c.Name)
+			}
+		}
 	}
 	return nil
 }
@@ -380,11 +481,41 @@ func (r *imageReport) check() error {
 	if !imageID.MatchString(r.ImageID) || len(r.List) == 0 {
 		return errors.New("the image is not valid")
 	}
-	if len(r.Meta.DiffIDs) > 1000 || len(r.Meta.ImageConfig.History) > 5000 {
+	if len(r.Meta.DiffIDs) > 300 || len(r.Meta.Layers) > 300 || len(r.Meta.ImageConfig.History) > 2000 {
 		return errors.New("the image has too many layers")
 	}
 	for _, d := range r.Meta.DiffIDs {
 		if !imageID.MatchString(d) {
+			return errors.New("a layer is not valid")
+		}
+	}
+	n := 0
+	for i := range r.Checks {
+		c := &r.Checks[i]
+		if n += len(c.Secrets) + len(c.Misconfs); n > 5000 || len(c.Packages) > 0 || len(c.Vulns) > 0 {
+			return errors.New("the results for secrets and settings are not valid")
+		}
+		c.Target, c.Class, c.Type = cutText(c.Target, 500), cutText(c.Class, 50), cutText(c.Type, 50)
+		for j := range c.Secrets {
+			s := &c.Secrets[j]
+			if !secretRule.MatchString(s.RuleID) || s.Layer.DiffID != "" && !imageID.MatchString(s.Layer.DiffID) {
+				return fmt.Errorf("the rule %.80q is not valid", s.RuleID)
+			}
+			s.Match, s.Title, s.Category = "", cutText(s.Title, 200), cutText(s.Category, 100)
+		}
+		for j := range c.Misconfs {
+			m := &c.Misconfs[j]
+			if !settingRule.MatchString(m.ID) {
+				return fmt.Errorf("the rule %.80q is not valid", m.ID)
+			}
+			m.Title, m.Description, m.Message, m.Resolution = cutText(m.Title, 300), cutText(m.Description, 3000), cutText(m.Message, 1000), cutText(m.Resolution, 1000)
+			if m.References = nil; !strings.HasPrefix(m.PrimaryURL, "https://avd.aquasec.com/") {
+				m.PrimaryURL = ""
+			}
+		}
+	}
+	for _, l := range r.Meta.Layers {
+		if l.Size < 0 || l.Size > 1<<40 {
 			return errors.New("a layer is not valid")
 		}
 	}
@@ -409,12 +540,9 @@ func plain(s string) string {
 }
 
 // clientIP uses the header of nginx. Only nginx can reach the port, and local programs on the server.
+// Without the header, all hosts would have the address of Docker, and the check of the address would do nothing.
 func clientIP(r *http.Request) string {
-	if ip := clientAddress(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ip != "" {
-		return ip
-	}
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return clientAddress(ip)
+	return clientAddress(strings.TrimSpace(r.Header.Get("X-Real-IP")))
 }
 
 func clientAddress(s string) string {

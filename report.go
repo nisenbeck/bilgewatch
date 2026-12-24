@@ -339,7 +339,7 @@ func normalize(rep *Report, runningKernel string) Normalized {
 		case f.Class == "vuln":
 			f.Message = joinMax(p, 5)
 		default:
-			f.Message = strings.TrimSpace(joinMax(p, 8) + ": " + f.Message)
+			f.Message = strings.TrimSuffix(joinMax(p, 8)+": "+f.Message, ": ") // An agent does not send the text of a secret.
 		}
 	}
 	if len(skipped) > 0 {

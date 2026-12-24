@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -57,12 +58,22 @@ func (a *App) sbomPath(imageID string) string {
 }
 
 // listPrograms returns the file with the programs without a package.
+// programFile is the place of the program list. A registry can send wrong layers for a known image ID.
+// For this reason, the list of a registry image is only for its own target.
+func (a *App) programFile(id int64, kind, imageID string) string {
+	f := a.sbomPath(imageID)
+	if isRemote(kind) {
+		return filepath.Join(filepath.Dir(f), fmt.Sprintf("remote-%d-%s", id, filepath.Base(f)))
+	}
+	return f
+}
+
 // The SBOM of an image never changes. For this reason Syft reads each image only once.
 func (a *App) listPrograms(ctx context.Context, tmp string, t target, imageID string) (string, error) {
 	if imageID == "" {
 		return "", errors.New("the image has no ID")
 	}
-	sbom := a.sbomPath(imageID)
+	sbom := a.programFile(t.ID, t.Kind, imageID)
 	if _, err := os.Stat(sbom); err != nil {
 		src := "docker:" + imageID
 		if isRemote(t.Kind) {
@@ -110,6 +121,7 @@ func (a *App) matchPrograms(ctx context.Context, tmp, sbom string) (rResult, err
 	}
 	out := filepath.Join(tmp, "grype.json")
 	if err := a.runTool(ctx, tmp, "grype", "sbom:"+sbom, "--output", "json", "--file", out); err != nil {
+		a.cleanGrype()
 		return res, err
 	}
 	f, err := os.Open(out)
@@ -119,6 +131,14 @@ func (a *App) matchPrograms(ctx context.Context, tmp, sbom string) (rResult, err
 	defer f.Close()
 	res.Vulns, err = parseGrype(f)
 	return res, err
+}
+
+// cleanGrype deletes parts of the database that a stopped download left. Each one can have 3 GB.
+func (a *App) cleanGrype() {
+	parts, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "grype", "grype-db-download*"))
+	for _, p := range parts {
+		os.RemoveAll(p)
+	}
 }
 
 func (p syftArtifact) path() string {
@@ -182,6 +202,22 @@ func keepBinaries(src, dst, imageID string) error {
 			keep = append(keep, x)
 		}
 	}
+	// The configuration of the image has environment variables and build arguments, and nobody needs it here.
+	var source map[string]json.RawMessage
+	if err := json.Unmarshal(doc["source"], &source); err != nil {
+		return err
+	}
+	var meta map[string]json.RawMessage
+	if json.Unmarshal(source["metadata"], &meta) == nil {
+		for k := range meta {
+			if !slices.Contains([]string{"userInput", "imageID", "manifestDigest", "mediaType", "tags", "imageSize", "layers", "repoDigests", "architecture", "os"}, k) {
+				delete(meta, k)
+			}
+		}
+		source["metadata"], _ = json.Marshal(meta)
+	}
+	doc["source"], _ = json.Marshal(source)
+	delete(doc, "descriptor") // The settings of Syft
 	doc["artifacts"], _ = json.Marshal(keep)
 	doc["artifactRelationships"], doc["files"] = json.RawMessage("[]"), json.RawMessage("[]")
 	if b, err = json.Marshal(doc); err != nil {

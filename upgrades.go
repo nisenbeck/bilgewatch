@@ -94,10 +94,15 @@ func withNewTag(ref, tag string) string {
 
 // checkUpgrades asks the registries for newer versions, one time each day.
 func (a *App) checkUpgrades(ctx context.Context) error {
-	ts, err := rows(a.db, "SELECT id,name FROM targets WHERE present=1 AND enabled=1 AND upgrade_checked<? AND (kind='registry' OR (kind='image' AND origin='registry')) ORDER BY in_use DESC,id", now()-20*3600)
+	ts, err := rows(a.db, "SELECT id,name,host_id FROM targets WHERE present=1 AND enabled=1 AND upgrade_checked<? AND (kind='registry' OR (kind='image' AND origin='registry')) ORDER BY host_id>0,in_use DESC,id", now()-20*3600)
 	if err != nil {
 		return err
 	}
+	allowed, err := a.knownRegistries()
+	if err != nil {
+		return err
+	}
+	end := time.Now().Add(remoteTime)
 	type answer struct {
 		tags []string
 		err  error
@@ -112,10 +117,17 @@ func (a *App) checkUpgrades(ctx context.Context) error {
 		}
 		name, checked := t["name"].(string), now()
 		var found []string
-		if n := parseName(name); !strings.Contains(name, "@") && tagParts.MatchString(n.Tag) {
+		n, remote := parseName(name), t["host_id"].(int64) != 0
+		if remote && time.Now().After(end) {
+			return nil // The next check continues with the others.
+		}
+		if (!remote || allowed[n.Host]) && !strings.Contains(name, "@") && tagParts.MatchString(n.Tag) {
 			r, ok := known[n.Host+"/"+n.Repo]
 			if !ok {
 				r.tags, r.err = a.remoteTags(ctx, n)
+				// Only these tags can be a newer version. All others only use memory.
+				r.tags = slices.DeleteFunc(r.tags, func(s string) bool { return !tagParts.MatchString(s) })
+				r.tags = slices.Clip(slices.Clone(r.tags))
 				known[n.Host+"/"+n.Repo] = r
 				time.Sleep(200 * time.Millisecond)
 			}
@@ -158,7 +170,8 @@ func (a *App) saveUpgrades(id int64, name string, tags []string, checked int64) 
 }
 
 // queueUpgrades scans the candidates of images that are in use and end of life, one time each week.
-// The user starts all other scans of candidates.
+// The user starts all other scans of candidates, also for images of other hosts: an attacker on such a host
+// can report each name.
 func (a *App) queueUpgrades() error {
 	// Candidates that no target needs become old, and the housekeeping deletes them.
 	if _, err := a.db.Exec("UPDATE targets SET last_seen=? WHERE kind='candidate' AND last_seen<? AND name IN(SELECT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1)", now(), now()-86400); err != nil {
@@ -167,7 +180,7 @@ func (a *App) queueUpgrades() error {
 	if a.setting("scan_upgrades") != "1" {
 		return nil
 	}
-	ns, err := rows(a.db, `SELECT DISTINCT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1 AND t.in_use=1 AND (t.kind='registry' OR t.origin='registry') AND `+eolPast+`
+	ns, err := rows(a.db, `SELECT DISTINCT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.host_id=0 AND t.present=1 AND t.enabled=1 AND t.in_use=1 AND (t.kind='registry' OR t.origin='registry') AND `+eolPast+`
 		AND NOT EXISTS(SELECT 1 FROM targets c JOIN scans s ON s.target_id=c.id WHERE c.kind='candidate' AND c.name=u.name AND s.queued_at>?)`, now()-7*86400)
 	if err != nil {
 		return err

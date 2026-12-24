@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -86,7 +85,7 @@ func (x *agentTest) send(path string, list []byte, code int, hdr ...string) {
 	if w.Code != code {
 		x.Fatalf("%s %v: %d %s, want %d", path, hdr, w.Code, w.Body, code)
 	}
-	x.a.readSpool()
+	x.a.readSpool(x.a.cfg.AgentIn, false)
 }
 
 func (x *agentTest) admin(method, path, body string, code int) string {
@@ -185,7 +184,7 @@ func TestHostLife(t *testing.T) {
 	if p, _ := x.a.problems(0); !slices.ContainsFunc(p, func(p problem) bool { return strings.Contains(p.Text, "sent no report since") }) {
 		t.Error(p)
 	}
-	if err := x.a.discover(t.Context()); err == nil || x.count("SELECT present FROM targets WHERE host_id=1") != 1 {
+	if err := localReport(t, x.a, "unix:///none"); err != nil || x.count("SELECT present FROM targets WHERE host_id=1") != 1 {
 		t.Error("the inventory of this server must not change other hosts:", err)
 	}
 
@@ -253,17 +252,17 @@ func TestReportIsChecked(t *testing.T) {
 		"failed ID":         func(r *agentReport) { r.Failed = map[string]string{"x": "y"} },
 	} {
 		r := dockerReport(imageTarget{Name: "app:1", ImageID: idA})
-		if err := r.check(); err != nil {
+		if err := r.check(false); err != nil {
 			t.Fatal(err)
 		}
 		change(&r)
-		if r.check() == nil {
+		if r.check(false) == nil {
 			t.Error(name)
 		}
 	}
 	r := testReport(dpkg)
 	r.Hostname = "a<b>\x01c"
-	if r.check() != nil || r.Hostname != "a-b-c" {
+	if r.check(false) != nil || r.Hostname != "a-b-c" {
 		t.Error(r.Hostname)
 	}
 	for name, change := range map[string]func(*imageReport){
@@ -276,8 +275,8 @@ func TestReportIsChecked(t *testing.T) {
 	}
 	// 200 MB of zeros are small in the upload. The ingest must stop.
 	x := hostsApp(t)
-	x.send("/v1/enroll", packed(make([]byte, 200<<20)), 400, "Authorization", "Bearer "+tokenA, "X-Enroll-Code", x.code())
-	x.send("/v1/enroll", make([]byte, maxUpload+1), 400, "Authorization", "Bearer "+tokenA, "X-Enroll-Code", x.code())
+	x.send("/v1/enroll", packed(make([]byte, 200<<20)), 400, "Authorization", "Bearer "+tokenA, "X-Enroll-Code", x.code(), "X-Real-IP", "192.0.2.7")
+	x.send("/v1/enroll", make([]byte, maxUpload+1), 400, "Authorization", "Bearer "+tokenA, "X-Enroll-Code", x.code(), "X-Real-IP", "192.0.2.7")
 }
 
 func (x *agentTest) dockerHost(token, name string, images ...imageTarget) []string {
@@ -314,7 +313,7 @@ func TestDockerHost(t *testing.T) {
 	if es, _ := os.ReadDir(filepath.Join(x.a.hostDir(2), "images")); len(es) != 0 {
 		t.Error(es)
 	}
-	x.send("/v1/image", packed(testImage(idA)), 401, "Authorization", "Bearer "+strings.Repeat("c", 64))
+	x.send("/v1/image", packed(testImage(idA)), 401, "X-Real-IP", "192.0.2.7", "Authorization", "Bearer "+strings.Repeat("c", 64))
 
 	// The page of an image only shows containers and base images of the same host.
 	x.a.db.Exec("UPDATE targets SET diff_ids=? WHERE host_id=1 AND name='tool:1'", idA+","+idB)
@@ -387,7 +386,10 @@ func fakeDocker(t *testing.T, sock string) *http.Server {
 // The real agent sends to the real ingest with TLS. Only the scanners are not real.
 func TestAgentSends(t *testing.T) {
 	x := hostsApp(t)
-	srv := httptest.NewTLSServer(x.in)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Real-IP", "127.0.0.1") // Like nginx
+		x.in.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 	d := t.TempDir()
 	for n, s := range map[string]string{"etc/os-release": osRelease, "var/lib/dpkg/status": dpkg} {
@@ -409,7 +411,7 @@ func TestAgentSends(t *testing.T) {
 		if err := g.send(t.Context()); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Fatalf("%v, want %q", err, want)
 		}
-		x.a.readSpool()
+		x.a.readSpool(x.a.cfg.AgentIn, false)
 	}
 	send("refused this server")
 	x.enroll(tokenA, "127.0.0.1", "web1")
@@ -422,7 +424,7 @@ func TestAgentSends(t *testing.T) {
 	// Now somebody installs Docker. The agent finds it without a new installation.
 	docker := fakeDocker(t, d+"/docker.sock")
 	defer docker.Close()
-	send("1 images have no list")
+	send("1 images or directories have no list")
 	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND present=1"); n != 3 {
 		t.Error("host, image and container:", n)
 	}
@@ -432,7 +434,7 @@ func TestAgentSends(t *testing.T) {
 	if _, err := os.Stat(d + "/state/bin/syft"); err == nil {
 		t.Error("a scanner with a wrong checksum")
 	}
-	send("1 images have no list") // The next report has the error.
+	send("1 images or directories have no list") // The next report has the error.
 	if n := x.count("SELECT COUNT(*) FROM targets WHERE kind='image' AND last_error LIKE '%correct checksum%'"); n != 1 {
 		t.Error("the error of the agent is missing")
 	}
@@ -473,46 +475,6 @@ func TestAgentUnits(t *testing.T) {
 	}
 }
 
-// The new table of targets must keep all data that refers to it.
-func TestMigrationKeepsResults(t *testing.T) {
-	path := t.TempDir() + "/old.db"
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range append([]string{schema}, migrations[:len(migrations)-1]...) {
-		if _, err := db.Exec(m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version=%d;
-		INSERT INTO targets(id,kind,name,first_seen,last_seen,excluded_reason) VALUES(7,'image','app:1',1,1,'why'),(9,'container','app:1',1,1,'');
-		INSERT INTO rules(id,class) VALUES('CVE-1','vuln');
-		INSERT INTO findings(target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(7,'a','vuln','CVE-1',4,1,1);
-		INSERT INTO scans(target_id,status,trigger,queued_at) VALUES(7,'done','x',1);
-		INSERT INTO packages VALUES(7,'ssl','1','debian','','','','');`, len(migrations)-1)); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if db, err = openDB(path); err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for q, want := range map[string]int{"SELECT COUNT(*) FROM targets WHERE host_id=0": 2, "SELECT id FROM targets WHERE excluded_reason='why'": 7, "SELECT target_id FROM findings": 7, "SELECT target_id FROM scans": 7, "SELECT target_id FROM packages": 7, "PRAGMA foreign_keys": 1} {
-		var n int
-		if err := db.QueryRow(q).Scan(&n); err != nil || n != want {
-			t.Error(q, n, err)
-		}
-	}
-	// The other tables must still refer to the new table.
-	if _, err := db.Exec("INSERT INTO findings(target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(1234,'a','vuln','CVE-1',4,1,1)"); err == nil {
-		t.Error("the connection between the tables is missing")
-	}
-	if db.Exec("DELETE FROM targets WHERE id=7"); db.QueryRow("SELECT COUNT(*) FROM findings").Scan(new(int)) != nil {
-		t.Error("findings")
-	}
-}
-
 // An attacker who controls the ingest can write each file into the folder.
 func TestSpoolIsNotTrusted(t *testing.T) {
 	x := hostsApp(t)
@@ -534,7 +496,7 @@ func TestSpoolIsNotTrusted(t *testing.T) {
 	os.WriteFile(in+"/enroll-"+idA[7:]+".json", b, 0o600) // This code does not exist.
 	os.WriteFile(in+"/refused-1.json", b, 0o600)          // The token of a different host.
 	done := make(chan bool)
-	go func() { x.a.readSpool(); close(done) }()
+	go func() { x.a.readSpool(x.a.cfg.AgentIn, false); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

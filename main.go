@@ -23,10 +23,10 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket, AgentURL, AgentIn, AgentAuth string
-	AllowedHosts                                                                                                                                            []string
-	Admins                                                                                                                                                  []string
-	Feeds, Roles                                                                                                                                            bool
+	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket, AgentURL, AgentIn, AgentAuth, LocalIn string
+	AllowedHosts                                                                                                                                                     []string
+	Admins                                                                                                                                                           []string
+	Feeds, Roles                                                                                                                                                     bool
 }
 
 func env(k, def string) string {
@@ -52,6 +52,7 @@ func loadConfig() Config {
 		AgentURL:     strings.TrimRight(env("AGENT_URL", ""), "/"),
 		AgentIn:      env("AGENT_IN", "/agents/in"),
 		AgentAuth:    env("AGENT_AUTH", "/agents/auth"),
+		LocalIn:      env("LOCAL_IN", "/local"),
 		Feeds:        env("THREAT_FEEDS", "on") != "off",
 	}
 	for _, h := range strings.Split(env("ALLOWED_HOSTS", ""), ",") {
@@ -95,6 +96,9 @@ func main() {
 	case "agent-ingest":
 		c := loadConfig()
 		err = runIngest(ctx, c.Listen, c.AgentIn, c.AgentAuth)
+	case "local-agent":
+		c := loadConfig()
+		err = runLocal(ctx, c, c.LocalIn)
 	case "restore":
 		err = restoreCommand(loadConfig(), os.Args[2:], os.Stdout, stopMain)
 	case "healthcheck":
@@ -110,6 +114,9 @@ func main() {
 func healthcheck(c Config) error {
 	if sock := os.Getenv("PROXY_LISTEN"); sock != "" {
 		return NewDocker("unix://" + sock).Ping(context.Background())
+	}
+	if os.Getenv("AGENT_HEALTH") != "" {
+		return agentHealth(c)
 	}
 	cl, url := http.Client{Timeout: 4 * time.Second}, "http://keeper/ping"
 	if sock := os.Getenv("KEEPER_LISTEN"); sock != "" {
@@ -155,7 +162,8 @@ func serve(ctx context.Context, cfg Config) error {
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	app := &App{cfg: cfg, db: db, docker: NewDocker(cfg.DockerHost), wake: make(chan struct{}, 1)}
+	app := &App{cfg: cfg, db: db, wake: make(chan struct{}, 1)}
+	app.cleanGrype()
 	if err := app.recoverScans(); err != nil {
 		return err
 	}
@@ -176,19 +184,26 @@ func serve(ctx context.Context, cfg Config) error {
 	}
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); app.worker(ctx) }()
+	if err := app.startLocal(); err != nil {
+		return fmt.Errorf("local agent: %w", err)
+	}
 	go app.scheduler(ctx)
-	if cfg.AgentURL != "" {
+	go app.agentLoop(ctx)
+	if cfg.AgentURL == "" {
+		if err := app.writeAuth(); err != nil { // An ingest that still runs must refuse all hosts.
+			log.Printf("agents: %v", err)
+		}
+	} else {
 		if !agentURL.MatchString(cfg.AgentURL) {
 			return errors.New("AGENT_URL must be an address with https://")
 		}
 		var name string
 		if db.QueryRow("SELECT name FROM hosts WHERE name=? COLLATE NOCASE", cfg.HostLabel).Scan(&name) == nil {
-			return fmt.Errorf("HOST_LABEL is %q, but a different host already has this name", name)
+			log.Printf("HOST_LABEL is %q, but a different host already has this name", name)
 		}
 		if err := app.writeAuth(); err != nil {
 			return fmt.Errorf("agents: %w", err)
 		}
-		go app.agentLoop(ctx)
 	}
 	if cfg.Feeds {
 		go app.feedLoop(ctx)

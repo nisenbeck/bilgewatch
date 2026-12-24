@@ -24,10 +24,9 @@ import (
 )
 
 type App struct {
-	cfg    Config
-	db     *sql.DB
-	docker *Docker
-	wake   chan struct{}
+	cfg  Config
+	db   *sql.DB
+	wake chan struct{}
 
 	mu            sync.Mutex
 	currentID     int64
@@ -35,13 +34,13 @@ type App struct {
 	dockerErr     string
 	dangling      int
 	danglingSize  int64
-	discoverMu    sync.Mutex
+	localAt       time.Time // The last report of the local agent.
 	credMu        sync.Mutex
 	updating      sync.Mutex
 	sbomMu        sync.Mutex
 	backupMu      sync.Mutex
 	authMu        sync.Mutex
-	hostMu        sync.Mutex // The files of the other hosts.
+	hostMu        sync.Mutex // The files of the hosts.
 }
 
 func now() int64 { return time.Now().Unix() }
@@ -100,63 +99,9 @@ func (a *App) nextFullRun() time.Time {
 
 // ---- Inventory ----
 
-func (a *App) discover(ctx context.Context) error {
-	a.discoverMu.Lock()
-	defer a.discoverMu.Unlock()
-	inv, dockerErr := a.docker.Inventory(ctx)
-	a.mu.Lock()
-	a.dockerErr = ""
-	if dockerErr != nil {
-		a.dockerErr = dockerErr.Error()
-	}
-	a.mu.Unlock()
-
-	ts := now()
-	tx, err := a.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if dockerErr == nil {
-		if err := saveInventory(tx, 0, inv, ts); err != nil {
-			return err
-		}
-	}
-	upsert := func(kind, name string) error {
-		_, err := tx.Exec(`INSERT INTO targets(kind,name,in_use,first_seen,last_seen) VALUES(?,?,1,?,?)
-			ON CONFLICT(host_id,kind,name) DO UPDATE SET present=1,in_use=1,last_seen=excluded.last_seen`, kind, name, ts, ts)
-		return err
-	}
-	if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0 WHERE kind IN('dir','host') AND host_id=0"); err != nil {
-		return err
-	}
-	entries, _ := os.ReadDir(a.cfg.ScanDir)
-	for _, e := range entries {
-		if e.IsDir() {
-			if err := upsert("dir", e.Name()); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := os.Stat(filepath.Join(a.cfg.HostRoot, "etc/os-release")); err == nil {
-		if err := upsert("host", a.cfg.HostLabel); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if dockerErr == nil {
-		a.mu.Lock()
-		a.dangling, a.danglingSize = inv.Dangling, inv.DanglingSize
-		a.mu.Unlock()
-	}
-	return dockerErr
-}
-
 // saveInventory writes the images and containers of one host. Without an inventory, the host has no Docker.
 func saveInventory(tx *sql.Tx, host int64, inv *inventory, ts int64) error {
-	if _, err := tx.Exec("UPDATE targets SET present=0,running=0,in_use=0,exposed=0,containers='[]' WHERE kind IN('image','container') AND host_id=?", host); err != nil || inv == nil {
+	if _, err := tx.Exec("UPDATE targets SET last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END,present=0,running=0,in_use=0,exposed=0,containers='[]' WHERE kind IN('image','container') AND host_id=?", ts, host); err != nil || inv == nil {
 		return err
 	}
 	for _, im := range inv.Images {
@@ -187,8 +132,8 @@ func saveInventory(tx *sql.Tx, host int64, inv *inventory, ts int64) error {
 	return nil
 }
 
-// hasContent is false for an image of another host if its agent did not send the contents yet.
-const hasContent = " AND (t.host_id=0 OR t.kind<>'image' OR t.sbom_id=t.image_id)"
+// hasContent is false if the agent did not send the contents of an image or directory yet.
+const hasContent = " AND (t.kind NOT IN('image','dir') OR t.sbom_id=t.image_id)"
 
 func scopeSQL(scope string) string {
 	if scope == "in_use" {
@@ -208,11 +153,13 @@ func hostSQL(q url.Values) string {
 func viewSQL(q url.Values) string { return scopeSQL(q.Get("scope")) + hostSQL(q) }
 
 // queueNew adds a scan for each new target and for each tag that has a new image.
+// A target of another host gets a maximum of one automatic scan each hour.
 // It tries each image only one time. After a failure, the next scheduled rescan tries again.
 func (a *App) queueNew() error {
 	_, err := a.db.Exec(`INSERT INTO scans(target_id,status,trigger,queued_at)
-		SELECT t.id,'queued',CASE WHEN t.last_scan_at=0 THEN 'new target' WHEN t.kind='container' THEN 'configuration changed' WHEN t.kind='host' THEN 'packages changed' ELSE 'image changed' END,? FROM targets t
-		WHERE t.present=1 AND t.enabled=1 AND (NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id) OR ((t.kind IN('image','container') OR t.kind='host' AND t.host_id>0) AND t.tried_image_id<>t.image_id AND t.tried_image_id<>''))
+		SELECT t.id,'queued',CASE WHEN t.last_scan_at=0 THEN 'new target' WHEN t.tried_image_id='-' THEN 'new list' WHEN t.kind='dir' THEN 'files changed' WHEN t.kind='container' THEN 'configuration changed' WHEN t.kind='host' THEN 'packages changed' ELSE 'image changed' END,? FROM targets t
+		WHERE t.present=1 AND t.enabled=1 AND (NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id) OR (t.kind NOT IN('registry','candidate') AND t.tried_image_id<>t.image_id AND t.tried_image_id<>''))
+		AND (t.host_id=0 OR t.last_scan_at<unixepoch()-3600)
 		AND NOT EXISTS(SELECT 1 FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running'))`+hasContent+scopeSQL(a.setting("scan_scope")), now())
 	a.kick()
 	return err
@@ -245,7 +192,12 @@ func (a *App) kick() {
 
 // recoverScans puts open scans back into the queue. The time without the program does not count as waiting.
 func (a *App) recoverScans() error {
-	_, err := a.db.Exec("UPDATE scans SET status='queued',started_at=0,queued_at=? WHERE status IN('queued','running')", now())
+	t := now()
+	// A scan that stops the program each time must not start again without an end.
+	if _, err := a.db.Exec("UPDATE scans SET status='failed',finished_at=?,error='The program stopped three times during this scan.' WHERE status='running' AND restarts>=2", t); err != nil {
+		return err
+	}
+	_, err := a.db.Exec("UPDATE scans SET restarts=restarts+(status='running'),status='queued',started_at=0,queued_at=? WHERE status IN('queued','running')", t)
 	return err
 }
 
@@ -256,9 +208,6 @@ func (a *App) scheduler(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for i := 0; ; i++ {
-		if err := a.discover(ctx); err != nil {
-			log.Printf("inventory: %v", err)
-		}
 		if err := a.endExclusions(); err != nil {
 			log.Printf("exclusions: %v", err)
 		}
@@ -316,7 +265,7 @@ func (a *App) housekeeping() error {
 		{"DELETE FROM findings WHERE resolved_at>0 AND resolved_at<?", t - 90*day},
 		{"DELETE FROM scans WHERE status NOT IN('queued','running') AND queued_at<?", t - 180*day},
 		{"DELETE FROM targets WHERE present=0 AND kind<>'registry' AND last_seen<?", t - 30*day},
-		{"DELETE FROM targets WHERE present=0 AND kind='container' AND last_seen<?", t - 7*day},
+		{"DELETE FROM targets WHERE present=0 AND (kind='container' OR host_id>0) AND last_seen<?", t - 7*day},
 		{"DELETE FROM host_codes WHERE until<?", t},
 		{"DELETE FROM audit WHERE at<?", t - auditDays*day},
 	} {
@@ -330,7 +279,12 @@ func (a *App) housekeeping() error {
 	sboms, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "sbom", "*.json"))
 	for _, f := range sboms {
 		var x int
-		if errors.Is(a.db.QueryRow("SELECT 1 FROM targets WHERE image_id='sha256:'||?", strings.TrimSuffix(filepath.Base(f), ".json")).Scan(&x), sql.ErrNoRows) {
+		// See programFile. The name is "<image>" or "remote-<target>-<image>".
+		image, id := strings.TrimSuffix(filepath.Base(f), ".json"), ""
+		if p := strings.Split(image, "-"); len(p) == 3 {
+			id, image = p[1], p[2]
+		}
+		if errors.Is(a.db.QueryRow("SELECT 1 FROM targets WHERE image_id='sha256:'||?1 AND (?2='' AND kind NOT IN('registry','candidate') OR id=CAST(?2 AS INTEGER)) LIMIT 1", image, id).Scan(&x), sql.ErrNoRows) {
 			os.Remove(f)
 		}
 	}
@@ -365,7 +319,7 @@ func (a *App) snapshot() error {
 		FROM (SELECT v.scope||COALESCE('@'||h.id,'') scope,v.scope='in_use' used,h.id host FROM (SELECT 'all' scope UNION SELECT 'in_use') v,
 		(SELECT NULL id UNION SELECT 0 WHERE EXISTS(SELECT 1 FROM hosts) UNION SELECT id FROM hosts) h) s
 		JOIN targets t ON t.present=1 AND t.enabled=1 AND (s.used=0 OR t.in_use=1) AND (s.host IS NULL OR t.host_id=s.host)
-		JOIN findings f ON f.target_id=t.id AND f.resolved_at=0 AND f.ignore_id=0 WHERE 1 GROUP BY s.scope
+		LEFT JOIN findings f ON f.target_id=t.id AND f.resolved_at=0 AND f.ignore_id=0 WHERE 1 GROUP BY s.scope
 		ON CONFLICT(day,scope) DO UPDATE SET critical=excluded.critical,high=excluded.high,medium=excluded.medium,low=excluded.low,fixable=excluded.fixable`,
 		time.Now().Format("2006-01-02"))
 	return err
@@ -400,7 +354,7 @@ func (a *App) runNext(ctx context.Context) bool {
 	var id int64
 	var t target
 	err := a.db.QueryRow(`SELECT s.id,t.id,t.kind,t.name,t.image_id,t.size,t.host_id FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='queued'
-		ORDER BY s.trigger='manual' DESC,t.running>0 DESC,t.in_use DESC,s.id LIMIT 1`).Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
+		ORDER BY s.trigger='manual' DESC,(t.host_id>0 OR t.kind='candidate'),COALESCE((SELECT scanned_at FROM hosts WHERE id=t.host_id),0),t.running>0 DESC,t.in_use DESC,s.id LIMIT 1`).Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("queue: %v", err)
@@ -424,6 +378,11 @@ func (a *App) runNext(ctx context.Context) bool {
 	}
 	if _, err := a.db.Exec("UPDATE targets SET tried_image_id=? WHERE id=?", t.ImageID, t.ID); err != nil {
 		log.Printf("scan %d: %v", id, err)
+	}
+	if t.Host != 0 { // The hosts take turns.
+		if _, err := a.db.Exec("UPDATE hosts SET scanned_at=? WHERE id=?", time.Now().UnixMilli(), t.Host); err != nil {
+			log.Printf("scan %d: %v", id, err)
+		}
 	}
 	start := time.Now()
 	err = a.scan(sctx, id, t)
@@ -454,7 +413,8 @@ func (a *App) runNext(ctx context.Context) bool {
 }
 
 // scanPlan tells which scanners run for a target, and which scanners the settings turn off.
-func (a *App) scanPlan(kind string, host int64) (on, off []string) {
+// inspected is false if the agent did not look for secrets and wrong settings.
+func (a *App) scanPlan(kind string, inspected bool) (on, off []string) {
 	if kind == "container" {
 		return []string{"container"}, nil
 	}
@@ -462,7 +422,7 @@ func (a *App) scanPlan(kind string, host int64) (on, off []string) {
 	for _, x := range []struct {
 		name, setting string
 		applies       bool
-	}{{"secret", "scan_secrets", kind != "host" && host == 0}, {"misconfig", "scan_misconfig", kind != "host" && host == 0}, {"runtime", "scan_runtimes", kind == "image" || isRemote(kind)}} {
+	}{{"secret", "scan_secrets", kind != "host" && inspected}, {"misconfig", "scan_misconfig", kind != "host" && inspected}, {"runtime", "scan_runtimes", kind == "image" || isRemote(kind)}} {
 		if x.applies && a.setting(x.setting) == "1" {
 			on = append(on, x.name)
 		} else {
@@ -476,36 +436,18 @@ func trivyCommon(out string) []string {
 	return []string{"--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "45m", "--format", "json", "--list-all-pkgs", "--output", out}
 }
 
-func (a *App) trivyArgs(t target, on []string, out, root string) []string {
-	misconf := slices.Contains(on, "misconfig")
-	args := trivyCommon(out)
-	scanners := []string{"vuln"}
+func registryArgs(name string, on []string, out string) []string {
+	// A registry can send a wrong layer under a known layer ID. In the shared
+	// cache, that layer would hide the findings of other images.
+	args := append([]string{"image", "--image-src", "remote", "--cache-backend", "memory"}, trivyCommon(out)...)
+	scanners := "vuln"
 	if slices.Contains(on, "secret") {
-		scanners = append(scanners, "secret")
+		scanners += ",secret"
 	}
-	switch t.Kind {
-	case "image", "registry", candidateKind:
-		src, ref := "docker", t.ImageID
-		if isRemote(t.Kind) {
-			src, ref = "remote", t.Name
-			// A registry can send a wrong layer under a known layer ID. In the shared
-			// cache, that layer would hide the findings of other images.
-			args = append(args, "--cache-backend", "memory")
-		}
-		args = append([]string{"image", "--image-src", src}, args...)
-		if misconf {
-			args = append(args, "--image-config-scanners", "misconfig")
-		}
-		return append(args, "--scanners", strings.Join(scanners, ","), ref)
-	case "dir":
-		if misconf {
-			scanners = append(scanners, "misconfig")
-		}
-		args = append([]string{"filesystem"}, args...)
-		return append(args, "--scanners", strings.Join(scanners, ","), filepath.Join(a.cfg.ScanDir, t.Name))
+	if slices.Contains(on, "misconfig") {
+		args = append(args, "--image-config-scanners", "misconfig")
 	}
-	args = append([]string{"rootfs"}, args...)
-	return append(args, "--scanners", "vuln", "--pkg-types", "os", root)
+	return append(args, "--scanners", scanners, name)
 }
 
 const minFree = 1 << 30
@@ -520,10 +462,9 @@ func freeSpace(dir string) (int64, bool) {
 	return int64(st.Bavail) * int64(st.Bsize), true
 }
 
-// scan stops when the disk becomes full: a small layer can unpack to a very large file.
-func (a *App) scan(ctx context.Context, scanID int64, t target) error {
+// watchDisk returns a context that ends when the disk becomes full.
+func (a *App) watchDisk(ctx context.Context) (context.Context, context.CancelCauseFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	go func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -538,6 +479,13 @@ func (a *App) scan(ctx context.Context, scanID int64, t target) error {
 			}
 		}
 	}()
+	return ctx, cancel
+}
+
+// scan stops when the disk becomes full: a small layer can unpack to a very large file.
+func (a *App) scan(ctx context.Context, scanID int64, t target) error {
+	ctx, cancel := a.watchDisk(ctx)
+	defer cancel(nil)
 	err := a.scanTarget(ctx, scanID, t)
 	if err != nil && errors.Is(context.Cause(ctx), errDiskFull) {
 		return errDiskFull
@@ -551,45 +499,35 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	on, off := a.scanPlan(t.Kind, t.Host)
-	if t.Kind == "container" {
-		var c containerInspect
+	var from imageReport
+	listed := t.Kind == "image" || t.Kind == "dir" // The agent made the list.
+	if listed {
 		var err error
-		if t.Host != 0 {
-			c, err = a.hostContainer(t.Host, t.Name)
-		} else {
-			c, err = a.docker.Inspect(ctx, t.Name)
+		if from, err = a.hostImage(t.Host, t.ImageID); err != nil {
+			return err
 		}
+	}
+	on, off := a.scanPlan(t.Kind, isRemote(t.Kind) || from.Checks != nil)
+	if t.Kind == "container" {
+		c, err := a.hostContainer(t.Host, t.Name)
 		if err != nil {
 			return err
 		}
 		return a.save(scanID, t, &Report{}, containerReport(c), on, off)
 	}
-	if t.Kind == "image" && t.Host == 0 {
-		if free, ok := freeSpace(tmp); ok {
-			if need := t.Size + t.Size/5 + minFree; free < need {
-				return fmt.Errorf("not enough disk space: the scan needs approximately %d MB, but only %d MB are free", need>>20, free>>20)
-			}
-		}
-	}
-	out := filepath.Join(tmp, "report.json")
-	root, kernel := a.cfg.HostRoot, ""
-	if t.Kind == "host" {
-		kernel = runningKernel()
-		if t.Host != 0 {
-			var err error
-			if root, kernel, err = a.hostRoot(t.Host, tmp); err != nil {
-				return err
-			}
-		}
-	}
-	args, programs := a.trivyArgs(t, on, out, root), ""
-	var from imageReport
-	if t.Kind == "image" && t.Host != 0 {
-		var err error
-		if from, err = a.hostImage(t.Host, t.ImageID); err != nil {
+	out, kernel := filepath.Join(tmp, "report.json"), ""
+	var args []string
+	programs := ""
+	switch {
+	case t.Kind == "host":
+		root, k, err := a.hostRoot(t.Host, tmp)
+		if err != nil {
 			return err
 		}
+		kernel, args = k, append(append([]string{"rootfs"}, trivyCommon(out)...), "--scanners", "vuln", "--pkg-types", "os", root)
+	case !listed:
+		args = registryArgs(t.Name, on, out)
+	default:
 		list := filepath.Join(tmp, "list.json")
 		programs = filepath.Join(tmp, "programs.json")
 		if err := errors.Join(os.WriteFile(list, from.List, 0o600), os.WriteFile(programs, from.Programs, 0o600)); err != nil {
@@ -609,9 +547,18 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	if err != nil {
 		return err
 	}
-	if programs != "" { // The list of packages has no build instructions.
+	if listed { // The list of packages has no build instructions.
 		from.Meta.OS = rep.Metadata.OS
 		rep.Metadata = from.Meta
+		for _, r := range from.Checks {
+			if !slices.Contains(on, "secret") {
+				r.Secrets = nil
+			}
+			if !slices.Contains(on, "misconfig") {
+				r.Misconfs = nil
+			}
+			rep.Results = append(rep.Results, r)
+		}
 	}
 	warning := ""
 	if slices.Contains(on, "runtime") {
@@ -641,6 +588,15 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	}
 	n := normalize(rep, kernel)
 	n.Warning = warning
+	for id, r := range n.Rules {
+		if t.Host != 0 && r.Class != "vuln" {
+			r.Weak = true // Another host must not change the texts of this server.
+			n.Rules[id] = r
+		}
+	}
+	if t.Host != 0 && (len(n.Packages) > 50000 || len(n.Findings) > 100000) {
+		return errors.New("the list of packages from the other host is too large")
+	}
 	if err := a.save(scanID, t, rep, n, on, off); err != nil {
 		return err
 	}
@@ -869,10 +825,32 @@ type layerInfo struct {
 	Size                     int64
 }
 
-var secretValue = regexp.MustCompile(`(?i)([a-z0-9_]*(?:passw|pwd|secret|token|api_?key|private_?key|credential)[a-z0-9_]*)=("[^"]*"|'[^']*'|\S+)`)
+var (
+	secretValue  = regexp.MustCompile(`(?i)([a-z0-9_]*(?:pass|pwd|secret|token|api_?key|access_?key|private_?key|credential)[a-z0-9_]*)=("(?:\\.|[^"\\])*"|'[^']*'|\S+)`)
+	secretURL    = regexp.MustCompile(`(://)[^/\s@"']+@`)
+	secretOption = regexp.MustCompile(`(?i)((?:^|\s)(?:--password|--pass|--token|--secret)[ =])("[^"]*"|'[^']*'|\S+)`)
+	secretUser   = regexp.MustCompile(`((?:^|\s)(?:-u|--user)[ =]?["']?[^\s:"']+:)[^\s"']+`) // For example curl -u name:password
+	secretHeader = regexp.MustCompile(`(?i)(authorization:\s*(?:bearer|basic|token)\s+)[^\s"']+`)
+	envCommand   = regexp.MustCompile(`^((?:/bin/sh -c #\(nop\)\s*)?(?:ENV|LABEL)\s+[^\s=]+)[\s=].*`)
+	buildArgs    = regexp.MustCompile(`^((?:RUN\s+)?\|\d+) .*?( /bin/\S+ -\S*c |$)`)
+)
 
 // hideSecrets masks build arguments and variables that can contain a password.
-func hideSecrets(s string) string { return secretValue.ReplaceAllString(s, "$1=***") }
+func hideSecrets(s string) string {
+	s = secretValue.ReplaceAllString(s, "$1=***")
+	s = secretURL.ReplaceAllString(s, "$1***@")
+	s = secretOption.ReplaceAllString(s, "$1***")
+	s = secretUser.ReplaceAllString(s, "$1***")
+	return secretHeader.ReplaceAllString(s, "$1***")
+}
+
+// hideValues also masks all variables and build arguments. The commands of other hosts go through it
+// before they leave the host.
+func hideValues(s string) string {
+	s = strings.NewReplacer("\n", " ", "\r", " ").Replace(s)
+	s = envCommand.ReplaceAllString(s, "$1=***")
+	return hideSecrets(buildArgs.ReplaceAllString(s, "$1 ***$2"))
+}
 
 // layersOf connects each file system layer with its build instruction.
 func layersOf(m rMetadata) []layerInfo {
