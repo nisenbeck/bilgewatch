@@ -87,6 +87,7 @@ func checkSystem(ctx context.Context, root string) *integrity {
 			continue
 		}
 		pkg, _, _ := strings.Cut(strings.TrimSuffix(filepath.Base(l), ".md5sums"), ":")
+		var owned []string
 		for s := bufio.NewScanner(f); s.Scan() && ctx.Err() == nil; {
 			sum, name, ok := strings.Cut(s.Text(), "  ")
 			if !ok || !systemFile.MatchString(name) || moved[strings.TrimPrefix("/"+name, "/usr")] {
@@ -96,10 +97,18 @@ func checkSystem(ctx context.Context, root string) *integrity {
 			if got == "" {
 				continue
 			}
-			if out.Files++; got == sum {
+			if got == sum {
+				out.Files++
 				continue
 			}
-			out.Files--
+			// If a new package replaces a file, the old package loses it from its list, but keeps the checksum.
+			if owned == nil {
+				b, _ := os.ReadFile(strings.TrimSuffix(l, ".md5sums") + ".list")
+				owned = strings.Split(string(b), "\n")
+			}
+			if !slices.Contains(owned, "/"+name) {
+				continue
+			}
 			if len(out.Changed) >= maxChanged {
 				out.More = true
 				continue

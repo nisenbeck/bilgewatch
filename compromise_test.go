@@ -160,6 +160,10 @@ func TestCheckSystem(t *testing.T) {
 		list += good + "  " + n + "\n"
 	}
 	write("var/lib/dpkg/info/tool:amd64.md5sums", list, 0o644)
+	write("var/lib/dpkg/info/tool:amd64.list", "/.\n/usr/bin/ok\n/usr/bin/bad\n/sbin/login\n/usr/lib/x/libpam.so.0\n", 0o644)
+	// A new package replaced the file of this one.
+	write("var/lib/dpkg/info/old.md5sums", "00000000000000000000000000000000  usr/bin/ok\n", 0o644)
+	write("var/lib/dpkg/info/old.list", "/.\n/usr\n", 0o644)
 	write("var/lib/dpkg/diversions", "/bin/moved\n/bin/moved.real\nother\n", 0o644)
 	write("var/lib/dpkg/status", "", 0o644)
 	if checkSystem(t.Context(), root) != nil {
