@@ -218,8 +218,9 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 }
 
 const (
-	// urgent: known attacks, or high severity with a high probability of an attack.
-	urgent = "(f.class='vuln' AND (r.kev=1 OR (f.sev>=3 AND r.epss>=0.1)))"
+	// urgent: known attacks, or high severity with a high probability of an attack. A distribution sometimes gives a
+	// medium severity to a problem with a very high general score. It is urgent too, because attacks are probable.
+	urgent = "(f.class='vuln' AND (r.kev=1 OR ((f.sev>=3 OR f.sev=2 AND r.cvss>=9) AND r.epss>=0.1)))"
 	// noSource: the distribution has a fix, but the host cannot get it with an update. See limitFixes.
 	// upstream: only the maker of the image can use the fixed version of a program or library.
 	upstream = "(f.class='vuln' AND f.fixed<>'' AND f.location<>'' AND t.kind<>'dir')"

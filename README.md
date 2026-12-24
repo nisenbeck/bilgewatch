@@ -42,6 +42,12 @@ Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also 
 
 "Act now" enthält CVEs, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) bereits ausgenutzt werden, sowie CVEs mit Severity High oder Critical und einer Angriffswahrscheinlichkeit ab 10 % laut [EPSS](https://www.first.org/epss/). Ziele mit offenem Port stehen oben. Das Support-Ende kommt von [endoflife.date](https://endoflife.date). Alle drei Quellen werden täglich geladen, abschaltbar mit `THREAT_FEEDS=off`.
 
+Führt die Distribution eine CVE nur als Medium, zählt sie trotzdem als dringend, wenn der allgemeine CVSS-Wert mindestens 9 beträgt und die Angriffswahrscheinlichkeit ab 10 % liegt.
+
+### Unbenutzte Volumes
+
+"Clean up" unter Actions zeigt auch Volumes, die kein Container benutzt. Volumes ohne eigenen Namen legt Docker für viele Images automatisch an, zum Beispiel für jede Testdatenbank, und sie bleiben nach dem Löschen des Containers liegen. Benannte Volumes stehen einzeln in der Liste. Vor dem Löschen immer den Inhalt prüfen, denn auch ein gestopptes Projekt kann sein Volume noch brauchen. Die Größen fragt der Agent höchstens alle zwölf Stunden ab, weil Docker dafür alle Dateien liest.
+
 ### Neuere Versionen
 
 Für Images mit Versions-Tag sucht Bilgewatch in der Registry nach höheren Versionen mit gleicher Tag-Form, für `node:20-slim` also etwa `node:24-slim`. Bei offiziellen Images zählen nur Versionen, die noch Support bekommen. Wird ein Image benutzt und hat keinen Support mehr, scannt Bilgewatch die Kandidaten einmal pro Woche selbst und zeigt, wie viele Schwachstellen beim Wechsel übrig bleiben. Bei allen anderen Images startet man den Scan unter Actions von Hand. Die Kandidaten werden dafür aus der Registry geladen, aber nicht in Docker gespeichert.
@@ -64,7 +70,8 @@ Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. W
 - Eine CVE in einem Quellpaket eines Ziels ist ein Finding. `trivy` auf der Kommandozeile zählt jedes Binärpaket einzeln und meldet deshalb mehr.
 - "Fix available" heißt, dass die Distribution ein Paket mit dem Fix hat. "Fixed upstream" steht bei Programmen und Bibliotheken in einem Image, für die es zwar eine korrigierte Version gibt, die der Hersteller des Images aber erst übernehmen muss.
 - Kernel-CVEs erscheinen nur für den laufenden Kernel des Hosts. Auf Debian sind das oft mehrere hundert ohne Fix, weil Debian viele davon offen lässt. In Images stammen sie aus Header-Paketen und werden weggelassen. Die Übersicht des Ziels nennt die Anzahl.
-- nginx, PostgreSQL, MariaDB, Docker und Node.js aus den Paketquellen der Hersteller vergleicht Grype mit den allgemeinen CVE-Daten, denn die Daten der Distribution gelten für diese Pakete nicht. Dafür muss in den Einstellungen "Programs without a package" eingeschaltet sein. Andere fremde Pakete, etwa von Checkmk, prüft niemand. Erkennt Bilgewatch so ein Paket, nennt es die Übersicht des Ziels unter "Recommended steps".
+- nginx, PostgreSQL, MariaDB, Docker und Node.js aus den Paketquellen der Hersteller vergleicht Grype mit den allgemeinen CVE-Daten, denn die Daten der Distribution gelten für diese Pakete nicht. Dafür muss in den Einstellungen "Programs without a package" eingeschaltet sein. Dasselbe gilt für das Hauptprogramm in Docker Hardened Images, zum Beispiel Python oder Node.js. Andere fremde Pakete, etwa von Checkmk, InfluxDB oder Rspamd, prüft niemand. Bei Hosts meldet der Agent die Herkunft aus den Paketlisten, denn Trivy hält manche davon für Pakete der Distribution. Erkennt Bilgewatch so ein Paket, nennt es die Übersicht des Ziels unter "Recommended steps".
+- Steckt die Korrektur eines solchen Programms nur in einer neueren Versionsreihe, steht dort "Fix not in sources", denn ein Update innerhalb der Reihe bringt sie nicht.
 - Tragen mehrere Tags dasselbe Image, ist jeder Tag ein eigenes Ziel.
 - "New" sind Findings, die nach dem ersten Scan eines Ziels dazugekommen sind.
 
@@ -94,7 +101,7 @@ Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installie
 
 - "Security" heißt, dass das Update aus einer Sicherheitsquelle der Distribution kommt.
 - "On hold" sind Pakete mit `apt-mark hold` oder mit eigener Regel in `/etc/apt/preferences.d`. Sie zählen nicht als fehlend.
-- "Without a source" sind Pakete, die in keiner Quelle mehr stehen, meist Reste eines älteren Release. Ihre Schwachstellen behebt kein Update. Was niemand mehr braucht, entfernt `apt-get autoremove --purge`, den Rest einzeln prüfen. Selbst installierte `.deb`-Dateien stehen ebenfalls dort.
+- "Without a source" sind Pakete, die in keiner Quelle mehr stehen, meist Reste eines älteren Release. Ihre Schwachstellen behebt kein Update, auch wenn Debian einen Fix nennt. Die Übersicht des Hosts zählt unter "Recommended steps" auf, welche dieser Pakete Findings verursachen. Was niemand mehr braucht, entfernt `apt-get autoremove --purge`, den Rest einzeln prüfen. Selbst installierte `.deb`-Dateien stehen ebenfalls dort.
 - Bei den Schwachstellen eines Servers gilt ein Fix nur dann als verfügbar, wenn die Paketquellen des Servers ihn anbieten. Gibt es ihn nur in der Distribution, steht dort "Fix not in sources" und im Detail die Version.
 - "Restart needed" heißt, dass ein neuerer Kernel installiert ist als der, der gerade läuft. Erst ein Neustart aktiviert ihn. Ob einzelne Dienste noch alte Bibliotheken benutzen, erkennt Bilgewatch nicht.
 - "Without a package" sind Programme unter `/usr/local` und `/opt`, die zu keinem Paket gehören. apt aktualisiert sie nicht. Skripte stehen nicht in der Liste.
@@ -215,7 +222,7 @@ docker compose logs bilgewatch | grep audit:
 ## Sicherheit
 
 - Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
-- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch.
+- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Von Volumes gibt er Name, Datum und Größe weiter, nicht den Inhalt oder den Speicherort.
 - Bilgewatch selbst hat weder Zugriff auf Docker noch auf Dateien des Servers. Es liest die Berichte des Agenten aus einem gemeinsamen Ordner und zeigt Befehle für Docker nur zum Kopieren an.
 - In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann Sicherungen weder ändern noch direkt löschen. Ein übernommener Scanner könnte aber über 14 Tage hinweg alle guten Stände durch wertlose verdrängen. Dagegen hilft nur eine Kopie auf einem anderen Rechner.
 - Alle Container laufen mit schreibgeschütztem Dateisystem. Bis auf `backup`, der eine Capability zum Schreiben braucht, haben sie keine. Bilgewatch und der lokale Agent haben je ein Speicherlimit (`MEM_LIMIT`) und brechen ab, wenn weniger als 1 GB Plattenplatz frei ist.

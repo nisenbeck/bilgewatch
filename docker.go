@@ -20,8 +20,8 @@ import (
 // ---- Read-only socket proxy ----
 
 // Only these calls pass. Trivy needs inspect, history and export of images.
-// The inventory needs the image list, the container list and the container configuration.
-var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/json|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
+// The inventory needs the image list, the container list, the container configuration and the volumes.
+var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/json|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
 
 func proxyPermits(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -52,6 +52,10 @@ func runSocketProxy(ctx context.Context, upstream, listen string, mode os.FileMo
 		}
 		if _, p, ok := strings.Cut(r.URL.Path, "/containers/"); ok {
 			serveContainers(w, r, daemon, p == "json")
+			return
+		}
+		if p := r.URL.Path; strings.HasSuffix(p, "/volumes") || strings.HasSuffix(p, "/system/df") {
+			serveVolumes(w, r, daemon, strings.HasSuffix(p, "/df"))
 			return
 		}
 		rp.ServeHTTP(w, r)
@@ -206,6 +210,7 @@ type inventory struct {
 	// Images without a tag and without a container. They are often old builds.
 	Dangling     int
 	DanglingSize int64
+	Volumes      *unusedVolumes `json:",omitempty"` // Empty if the agent is too old, or if Docker does not tell it.
 }
 
 type imageTarget struct {

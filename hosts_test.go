@@ -373,6 +373,10 @@ func fakeDocker(t *testing.T, sock string) *http.Server {
 			fmt.Fprintf(w, `[{"Id":"c1","Names":["/web"],"Image":"app:1","ImageID":%q,"State":"running"}]`, idA)
 		case strings.HasSuffix(p, "/containers/c1/json"):
 			io.WriteString(w, `{"Id":"c1","Name":"/web","Config":{"Image":"app:1"},"HostConfig":{"Privileged":true}}`)
+		case strings.HasSuffix(p, "/volumes"):
+			io.WriteString(w, `{"Volumes":[{"Name":"shop_db","CreatedAt":"2026-01-02T03:04:05Z","Mountpoint":"/secret"},{"Name":"aaaa","Labels":{"com.docker.volume.anonymous":""}},{"Name":"bbbb","Labels":{"com.docker.volume.anonymous":""}},{"Name":"new"}]}`)
+		case strings.HasSuffix(p, "/system/df"):
+			io.WriteString(w, `{"Volumes":[{"Name":"shop_db","UsageData":{"Size":500}},{"Name":"aaaa","UsageData":{"Size":100}},{"Name":"bbbb","UsageData":{"Size":20}},{"Name":"other","UsageData":{"Size":9}}]}`)
 		case strings.HasSuffix(p, "/json"):
 			fmt.Fprintf(w, `{"Id":%q}`, idA)
 		default:

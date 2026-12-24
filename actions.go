@@ -238,12 +238,16 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow, q url.Values) 
 	if err != nil {
 		return nil, err
 	}
+	volumes, err := a.volumeList(hostSQL(q))
+	if err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if h := q.Get("host"); a.dangling > 0 && (hostSQL(q) == "" || h == "0") {
 		dangling = append([]map[string]any{{"host_id": 0, "n": a.dangling, "size": a.danglingSize}}, dangling...)
 	}
-	return map[string]any{"items": items, "reclaimable": free, "dangling": dangling}, nil
+	return map[string]any{"items": items, "reclaimable": free, "dangling": dangling, "volumes": volumes}, nil
 }
 
 // ---- Compare ----

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"cmp"
+	"fmt"
+	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,11 +22,16 @@ func (l *updateList) good() bool {
 
 // limitFixes removes the fixed version from a vulnerability of the host if no update has it. Trivy only knows that
 // the distribution has a fix. A package from an older release never gets it, and a new fix comes some hours later.
+// If the lists are old, only the packages without a source are sure.
 func (l *updateList) limitFixes(rep *Report) {
-	if !l.good() {
+	if l == nil || l.Error != "" {
 		return
 	}
-	versions := map[string]string{}
+	versions, orphans, good := map[string]string{}, map[string]bool{}, l.good()
+	for _, o := range l.Orphans {
+		name, _, _ := strings.Cut(o.Name, ":")
+		orphans[name] = true
+	}
 	for _, u := range l.Items {
 		name, _, _ := strings.Cut(u.Name, ":")
 		versions[name] = u.Version
@@ -42,12 +49,63 @@ func (l *updateList) limitFixes(rep *Report) {
 		for j := range rep.Results[i].Vulns {
 			v := &rep.Results[i].Vulns[j]
 			// The next kernel is a package with a new name, so the list never has an update for this one.
-			if v.FixedVersion == "" || kernelRelease.MatchString(v.PkgName) {
+			if v.FixedVersion == "" || kernelRelease.MatchString(v.PkgName) || !good && !orphans[v.PkgName] {
 				continue
 			}
 			// The fixed version is the one of the source package. Some binary packages have a different epoch.
 			if u := versions[v.PkgName]; u == "" || epoch(u) == epoch(v.FixedVersion) && compareDeb(u, v.FixedVersion) < 0 {
 				v.FixedVersion, v.Status = "", "fixed in "+v.FixedVersion+", not in the package sources" // See noSource.
+			}
+		}
+	}
+}
+
+// orphanNote names the packages without a source that have vulnerabilities. A server after some upgrades of its release
+// can have hundreds of these findings, and the name of the source package does not show the reason.
+func (l *updateList) orphanNote(rep *Report) string {
+	if l == nil || l.Error != "" {
+		return ""
+	}
+	orphans, all := map[string]map[string]bool{}, map[string]bool{}
+	for _, o := range l.Orphans {
+		name, _, _ := strings.Cut(o.Name, ":")
+		orphans[name] = map[string]bool{}
+	}
+	for _, res := range rep.Results {
+		for _, v := range res.Vulns {
+			if ids := orphans[v.PkgName]; ids != nil && res.Class == "os-pkgs" {
+				ids[v.VulnerabilityID], all[v.VulnerabilityID] = true, true
+			}
+		}
+	}
+	maps.DeleteFunc(orphans, func(_ string, ids map[string]bool) bool { return len(ids) == 0 })
+	if len(orphans) == 0 {
+		return ""
+	}
+	names := slices.SortedFunc(maps.Keys(orphans), func(a, b string) int {
+		return cmp.Or(len(orphans[b])-len(orphans[a]), strings.Compare(a, b))
+	})
+	for i, name := range names {
+		names[i] = fmt.Sprintf("%s (%d)", name, len(orphans[name]))
+	}
+	return fmt.Sprintf("%d CVEs are in packages that no package source has: %s. Usually these packages are from an older release, and no update corrects them. Remove each package that nothing uses.", len(all), joinMax(names, 10))
+}
+
+// markForeign tells the scan which packages are from the source of a maker. Trivy only looks at the name of the
+// maintainer in the package, and it thinks that some of them, for example rspamd, are from the distribution.
+func (l *updateList) markForeign(rep *Report) {
+	if l == nil || len(l.Foreign) == 0 {
+		return
+	}
+	foreign := map[string]bool{}
+	for _, name := range l.Foreign {
+		name, _, _ = strings.Cut(name, ":")
+		foreign[name] = true
+	}
+	for i := range rep.Results {
+		for j := range rep.Results[i].Packages {
+			if p := &rep.Results[i].Packages[j]; rep.Results[i].Class == "os-pkgs" && foreign[p.Name] {
+				p.Repository.Class = "third-party"
 			}
 		}
 	}
@@ -83,12 +141,18 @@ type hostUpdates struct {
 	NewKernel string      `json:"new_kernel"`
 	List      *updateList `json:"list"`
 	Programs  []program   `json:"programs"`
+
+	Volumes *unusedVolumes `json:"volumes"`
 }
 
 func (a *App) updatesFile(id int64) string { return filepath.Join(a.hostDir(id), "updates.json") }
 
 func (a *App) keepUpdates(id int64, rep agentReport) error {
-	return writePrivate(a.updatesFile(id), hostUpdates{rep.Token, rep.Kernel, newerKernel(rep), rep.Updates, rep.Programs})
+	u := hostUpdates{Token: rep.Token, Kernel: rep.Kernel, NewKernel: newerKernel(rep), List: rep.Updates, Programs: rep.Programs}
+	if rep.Inventory != nil {
+		u.Volumes = rep.Inventory.Volumes
+	}
+	return writePrivate(a.updatesFile(id), u)
 }
 
 func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
@@ -98,13 +162,7 @@ func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
 		return nil, err
 	}
 	for _, h := range hs {
-		id, u := h["id"].(int64), hostUpdates{}
-		if b, err := os.ReadFile(a.updatesFile(id)); err == nil {
-			err = json.Unmarshal(b, &u)
-			if err != nil || !a.ownFile(id, u.Token) { // One bad file must not stop the page for the other hosts.
-				u = hostUpdates{}
-			}
-		}
+		u := a.readUpdates(h["id"].(int64))
 		h["list"], h["kernel"], h["new_kernel"], h["programs"] = u.List, u.Kernel, u.NewKernel, u.Programs
 		h["old_list"] = u.List != nil && time.Since(time.Unix(u.List.Time, 0)) > oldLists
 	}

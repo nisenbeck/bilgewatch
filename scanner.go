@@ -202,7 +202,7 @@ func (a *App) recoverScans() error {
 }
 
 // engine changes when a new version of this program finds more. All targets then get a new scan.
-const engine = "3"
+const engine = "4"
 
 func (a *App) scheduler(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
@@ -588,6 +588,8 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			rep.Results = append(rep.Results, res)
 		}
 	}
+	updates.markForeign(rep)
+	dropWrongData(rep)
 	vendors := a.setting("scan_runtimes") == "1"
 	if vendors {
 		// Without this result, the scan would close the earlier findings of these packages.
@@ -598,6 +600,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	updates.limitFixes(rep)
 	n := normalize(rep, kernel)
 	n.Warning = warning
+	n.Note = strings.TrimSpace(n.Note + " " + updates.orphanNote(rep))
 	if s := notChecked(rep, vendors); len(s) > 0 {
 		n.Note = strings.TrimSpace(n.Note + " These packages do not come from the distribution, and Bilgewatch has no vulnerability data for them: " + joinMax(s, 8) + ". Read the security messages of their makers.")
 	}

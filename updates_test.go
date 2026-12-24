@@ -39,7 +39,7 @@ func TestFindUpdates(t *testing.T) {
 	}
 	ok, hold := "Status: install ok installed\n", "Status: hold ok installed\n"
 	status := []byte(pkg("curl", "amd64", "1.0", ok) + pkg("same", "amd64", "1.0", ok) + pkg("kept", "amd64", "1.0", hold) + pkg("rule", "all", "1.0", ok) + pkg("gone", "amd64", "1.0", "Status: deinstall ok config-files\n") +
-		pkg("port", "amd64", "2.0~bpo1", ok) + pkg("libc", "amd64", "1.0", ok) + pkg("libc", "i386", "1.0", ok) + pkg("slow", "amd64", "1.0", ok) + pkg("local", "amd64", "9.0", ok) + pkg("libssl1.1", "amd64", "1.1.1w", ok) + pkg("linux-image-6.12.1", "amd64", "6.12.1", ok, "Source: linux-signed-amd64 (6.12.1+1)\n"))
+		pkg("port", "amd64", "2.0~bpo1", ok) + pkg("libc", "amd64", "1.0", ok) + pkg("libc", "i386", "1.0", ok) + pkg("slow", "amd64", "1.0", ok) + pkg("local", "amd64", "9.0", ok) + pkg("libssl1.1", "amd64", "1.1.1w", ok) + pkg("rspamd", "amd64", "4.3", ok) + pkg("nginx", "amd64", "1.26", ok) + pkg("tool", "amd64", "1.0", ok) + pkg("linux-image-6.12.1", "amd64", "6.12.1", ok, "Source: linux-signed-amd64 (6.12.1+1)\n"))
 	g := &agent{root: root}
 	if l := g.updates(status); l != nil {
 		t.Fatal("a system without lists has a result", l)
@@ -55,6 +55,11 @@ func TestFindUpdates(t *testing.T) {
 	write(lists+"experimental_main_binary-amd64_Packages", pkg("local", "amd64", "10"))
 	write(lists+"trixie-security_InRelease", "Label: Debian-Security\nSuite: stable-security\n")
 	write(lists+"trixie-security_main_binary-amd64_Packages", pkg("curl", "amd64", "1.0+deb13u1")+pkg("same", "amd64", "0.9"))
+	// A maker can have a package with the name of a Debian package. "tool" is only there, but in a newer version.
+	write(lists+"rspamd_InRelease", "Origin: rspamd\n")
+	write(lists+"rspamd_main_binary-amd64_Packages", pkg("rspamd", "amd64", "4.3")+pkg("nginx", "amd64", "0.9")+pkg("tool", "amd64", "0.9"))
+	write(lists+"old_InRelease", "Origin: Debian Backports\n")
+	write(lists+"old_main_binary-amd64_Packages", pkg("rspamd", "amd64", "3.0")+pkg("nginx", "amd64", "1.26"))
 	write("etc/apt/preferences.d/a.pref", "Package: ru*\nPin: version 1.0\nPin-Priority: 1001\n\nPackage: *\nPin: origin x\nPin-Priority: 1\n")
 	write("etc/apt/preferences.d/a.dpkg-old", "Package: curl\n")
 	l := g.updates(status)
@@ -68,7 +73,10 @@ func TestFindUpdates(t *testing.T) {
 		t.Fatal(l.Orphans)
 	}
 	n := len(l.Items)
-	if l.check(); len(l.Items) != n || len(l.Orphans) != 1 {
+	if l = g.updates(status); strings.Join(l.Foreign, ",") != "rspamd,tool" { // The second time, it is from the memory.
+		t.Fatal(l.Foreign)
+	}
+	if l.check(); len(l.Items) != n || len(l.Orphans) != 1 || len(l.Foreign) != 2 {
 		t.Fatal("the check removes good entries", l)
 	}
 	// A new version comes with the next report, and a file that is not readable is an error and not "no updates".
@@ -108,6 +116,22 @@ func TestLimitFixes(t *testing.T) {
 	all := "1.1,1.2,3.5.6,2:1.0,,6.12.122-1,9"
 	l.Time = now() - 5*86400 // Old lists prove nothing.
 	if got := strings.Join(get(l), ","); got != all || strings.Join(get(nil), ",") != all {
+		t.Fatal(got)
+	}
+	l.Orphans = []orphan{{"libssl1.1:amd64", "1.1.1w"}} // But a package that is not in them never gets an update.
+	if got := strings.Join(get(l), ","); got != "1.1,1.2,,2:1.0,,6.12.122-1,9" {
+		t.Fatal(got)
+	}
+	rep := &Report{Results: []rResult{{Class: "os-pkgs", Vulns: []rVuln{{VulnerabilityID: "CVE-1", PkgName: "libssl1.1"}, {VulnerabilityID: "CVE-1", PkgName: "host"}, {VulnerabilityID: "CVE-2", PkgName: "host"}, {VulnerabilityID: "CVE-3", PkgName: "curl"}}}}}
+	l.Orphans = append(l.Orphans, orphan{"host", "1"}, orphan{"mime-support", "3"})
+	if got := l.orphanNote(rep); !strings.HasPrefix(got, "2 CVEs are in packages that no package source has: host (2), libssl1.1 (1). ") {
+		t.Fatal(got)
+	}
+	if (&updateList{}).orphanNote(rep) != "" || (*updateList)(nil).orphanNote(rep) != "" {
+		t.Fatal("a note without a reason")
+	}
+	l.Error = "x"
+	if got := strings.Join(get(l), ","); got != all {
 		t.Fatal(got)
 	}
 }

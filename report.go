@@ -347,7 +347,7 @@ func normalize(rep *Report, runningKernel string) Normalized {
 	if len(skipped) > 0 {
 		n.Note = fmt.Sprintf("%d kernel CVEs are not in the findings. They come from kernel header packages. A container uses the kernel of the host.", len(skipped))
 		if runningKernel != "" {
-			n.Note = fmt.Sprintf("%d CVEs of kernel packages that do not run are not in the findings. The kernel that runs is %s. To remove old kernels, use: apt autoremove --purge", len(skipped), runningKernel)
+			n.Note = fmt.Sprintf("%d CVEs of kernel packages that do not run are not in the findings. The kernel that runs is %s. To remove old kernels, use: apt-get autoremove --purge", len(skipped), runningKernel)
 		}
 	}
 	return n

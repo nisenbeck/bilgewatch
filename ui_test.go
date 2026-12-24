@@ -178,12 +178,13 @@ func uiData(a *App) error {
 	add(exec("UPDATE findings SET status='fixed in 3.5.6-1, not in the package sources' WHERE pkg='openssl1.1'"))
 	add(finding(22, "vuln", "CVE-2026-0007", "zlib", "ubuntu", "1.3.0", "", 2, "", "", n-3*day, 0))
 	add(a.keepReport(3, agentReport{Token: "t3", Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
+	volumes := []*unusedVolumes{{Anonymous: 12, AnonymousSize: 3_000_000_000, Named: []volume{{"old_db", 700_000_000, n - 90*day}, {"new", -1, n}}}, {Anonymous: 0, Named: []volume{}}}
 	for id, l := range []*updateList{
 		{Time: n - 3600, Items: []aptUpdate{{Name: "curl", Installed: "8.14.1-2", Version: "8.14.1-2+deb13u2", Security: true}, {Name: "tzdata", Installed: "2026a-1", Version: "2026b-1"}}},
 		{Time: n - 9*day, Items: []aptUpdate{{Name: "docker-ce", Installed: "5:28.0.1-1~debian.13~trixie", Version: "5:29.1.3-1~debian.13~trixie", Held: true}, {Name: "openssl", Installed: "3.5.1-1", Version: "3.5.2-1~deb13u1", Security: true}}, Orphans: []orphan{{"libssl1.1", "1.1.1w-0+deb11u1"}}},
 	} {
 		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
-		add(a.keepUpdates(int64(id), agentReport{Token: []string{"", "t1"}[id], Updates: l, Kernel: "6.12.1-amd64",
+		add(a.keepUpdates(int64(id), agentReport{Token: []string{"", "t1"}[id], Updates: l, Inventory: &inventory{Volumes: volumes[id]}, Kernel: "6.12.1-amd64",
 			Programs: [][]program{{{Path: "/usr/local/bin/cup", Time: n - 30*day}}, {{Path: "/usr/local/bin/caddy", Time: n - 90*day, Module: "example.org/caddy", Version: "v2.9.1"}, {Path: "/opt/tool/tool", Time: n}}}[id],
 			Files:    map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
 	}

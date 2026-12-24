@@ -673,6 +673,15 @@ def test_images_without_new_builds(open_page):
     expect(page.locator("main")).to_contain_text("The maker does not maintain this image anymore")
 
 
+def test_volumes_without_a_container(open_page):
+    page = open_page("#/actions?tab=cleanup")
+    expect(page.locator("main")).to_contain_text("12 volumes without a name and without a container use 3.00 GB.")
+    row = page.locator('main tr:has-text("old_db")')
+    expect(row).to_contain_text("700 MB")
+    page.select_option("#host select", label="web1")
+    expect(page.locator("main")).not_to_contain_text("old_db")
+
+
 def test_host_filter_is_visible(open_page):
     page = open_page("#/")
     expect(page.locator(".note.filter")).to_have_count(0)

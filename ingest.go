@@ -447,6 +447,9 @@ func (r *agentReport) check(local bool) error {
 	if r.Inventory.Dangling < 0 || r.Inventory.Dangling > 1e6 || r.Inventory.DanglingSize < 0 || r.Inventory.DanglingSize > maxSize {
 		return errors.New("a size is not valid")
 	}
+	if err := r.Inventory.Volumes.check(); err != nil {
+		return err
+	}
 	if !r.Docker || len(r.Inventory.Images) > maxTargets || len(r.Inventory.Containers) > maxTargets {
 		return errors.New("too many images or containers")
 	}

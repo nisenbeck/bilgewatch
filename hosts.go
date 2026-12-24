@@ -290,6 +290,9 @@ func contentOf(rep agentReport) string {
 	if rep.Updates.good() { // A new update can correct a finding. See limitFixes.
 		updates = fmt.Sprint(rep.Updates.Items)
 	}
+	if rep.Updates != nil {
+		updates += fmt.Sprint(rep.Updates.Orphans, rep.Updates.Foreign)
+	}
 	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files["var/lib/dpkg/status"]) + updates)
 }
 

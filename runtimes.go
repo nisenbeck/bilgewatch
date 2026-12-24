@@ -276,6 +276,14 @@ func parseGrype(r io.Reader) ([]rVuln, error) {
 var (
 	nginxOrg = regexp.MustCompile(`^\d+(\.\d+)+-\d+~[a-z]+$`) // 1.31.7-1~trixie. Debian has 1.26.3-3+deb13u12.
 
+	// 3.14.11-0 is from Docker. The packages of Debian in these images are like 3.5.10-1~deb13u1+dhi1.
+	dhiOwn     = regexp.MustCompile(`^\d+(\.\d+)+-\d+(\+dhi)?$`)
+	dhiRebuilt = regexp.MustCompile(`\+dhi\d+$`)
+	// The release series in the name of a package, for example "python-3.14"
+	nameSeries = regexp.MustCompile(`-(\d+(?:\.\d+)?)(?:-server)?$`)
+	// InfluxData uses 1.11.8-2, and Debian has 1.6.7~rc0-1.
+	influxData = regexp.MustCompile(`^\d+\.\d+\.\d+-\d+$`)
+
 	vendorPackages = []struct {
 		name, version *regexp.Regexp
 		products      []string // The names in the CVE data
@@ -286,6 +294,17 @@ var (
 		{regexp.MustCompile(`^docker-ce$`), regexp.MustCompile(``), []string{"docker:docker", "mobyproject:moby"}},
 		{regexp.MustCompile(`^containerd\.io$`), regexp.MustCompile(``), []string{"linuxfoundation:containerd"}},
 		{regexp.MustCompile(`^nodejs$`), regexp.MustCompile(`nodesource`), []string{"nodejs:node.js"}},
+		// The hardened images of Docker (DHI) have packages of Debian, but their main program is a package of Docker.
+		{regexp.MustCompile(`^python-\d+\.\d+$`), dhiOwn, []string{"python:python"}},
+		{regexp.MustCompile(`^nodejs-\d+$`), dhiOwn, []string{"nodejs:node.js"}},
+		{regexp.MustCompile(`^nginx-(mainline|stable)$`), dhiOwn, []string{"f5:nginx"}},
+		{regexp.MustCompile(`^postgresql-\d+$`), regexp.MustCompile(`^[\d.]+-\d+\+dhi$`), []string{"postgresql:postgresql"}},
+		{regexp.MustCompile(`^redis-[\d.]+-server$`), dhiOwn, []string{"redis:redis"}},
+		{regexp.MustCompile(`^valkey-[\d.]+-server$`), dhiOwn, []string{"lfprojects:valkey"}},
+		{regexp.MustCompile(`^php-\d+\.\d+$`), dhiOwn, []string{"php:php"}},
+		{regexp.MustCompile(`^mariadb-\d+\.\d+$`), dhiOwn, []string{"mariadb:mariadb"}},
+		{regexp.MustCompile(`^httpd$`), dhiOwn, []string{"apache:http_server"}},
+		{regexp.MustCompile(`^haproxy-\d+\.\d+$`), dhiOwn, []string{"haproxy:haproxy"}},
 	}
 	plainVersion = regexp.MustCompile(`^(?:\d+:)?(\d+(?:\.\d+)+)`)
 )
@@ -300,6 +319,29 @@ func vendorProducts(p rPackage) []string {
 		}
 	}
 	return nil
+}
+
+// dataMissing tells that a package is from its maker, and that the CVE data has nothing for it. Trivy looks at the
+// name of the maker in the package, and it thinks that Checkmk and InfluxDB are from the distribution.
+func dataMissing(p rPackage) bool {
+	return strings.HasPrefix(p.Name, "check-mk-") || (p.Name == "influxdb" || p.Name == "influxdb2") && influxData.MatchString(p.fullVersion())
+}
+
+// dropWrongData removes the findings that compare a package of its maker with the data of the distribution.
+func dropWrongData(rep *Report) {
+	for i := range rep.Results {
+		r := &rep.Results[i]
+		if r.Class != "os-pkgs" {
+			continue
+		}
+		wrong := map[string]bool{}
+		for _, p := range r.Packages {
+			if p.Repository.Class == "third-party" || dataMissing(p) || vendorProducts(p) != nil {
+				wrong[p.Name] = true
+			}
+		}
+		r.Vulns = slices.DeleteFunc(r.Vulns, func(v rVuln) bool { return wrong[v.PkgName] })
+	}
 }
 
 // matchVendor adds the CVEs of packages from the maker to the packages of the system.
@@ -362,6 +404,9 @@ func (a *App) matchVendor(ctx context.Context, tmp string, rep *Report) error {
 			continue
 		}
 		v.FixedVersion = nextFix(v.InstalledVersion, v.FixedVersion)
+		if s := nameSeries.FindStringSubmatch(v.PkgName); s != nil && v.FixedVersion != "" && !strings.HasPrefix(v.FixedVersion, s[1]+".") {
+			v.FixedVersion, v.Status = "", "fixed in "+v.FixedVersion+", not in the series "+s[1] // See noSource.
+		}
 		v.PkgID, v.PkgPath, v.InstalledVersion, v.Layer, v.vendor = cmp.Or(at.pkg.ID, at.pkg.Name+"@"+at.pkg.Version), "", at.pkg.fullVersion(), at.pkg.Layer, true
 		rep.Results[at.result].Vulns = append(rep.Results[at.result].Vulns, v)
 	}
@@ -385,6 +430,7 @@ func notChecked(rep *Report, vendors bool) (out []string) {
 		if res.Class != "os-pkgs" {
 			continue
 		}
+		dhi := slices.ContainsFunc(res.Packages, func(p rPackage) bool { return dhiRebuilt.MatchString(p.fullVersion()) })
 		checked := map[string]bool{} // For example, the modules of nginx with the same version are parts of nginx.
 		for _, p := range res.Packages {
 			if vendors && vendorProducts(p) != nil {
@@ -393,8 +439,7 @@ func notChecked(rep *Report, vendors bool) (out []string) {
 		}
 		for _, p := range res.Packages {
 			known := vendorProducts(p) != nil
-			// Trivy looks at the name of the maker, and it thinks that Checkmk is from the distribution.
-			foreign := known || p.Repository.Class == "third-party" || strings.HasPrefix(p.Name, "check-mk-")
+			foreign := known || p.Repository.Class == "third-party" || dataMissing(p) || dhi && dhiOwn.MatchString(p.fullVersion())
 			if !foreign || checked[p.fullVersion()] {
 				continue
 			}

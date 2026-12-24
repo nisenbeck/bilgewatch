@@ -34,6 +34,8 @@ type updateList struct {
 	Items []aptUpdate `json:"items"`
 	// Packages that no source has anymore, usually from an older release. An update never corrects them.
 	Orphans []orphan `json:"orphans"`
+	// Packages from the source of a maker. The data of the distribution is not for them.
+	Foreign []string `json:"foreign,omitempty"`
 }
 
 type orphan struct {
@@ -67,6 +69,7 @@ func (l *updateList) check() {
 	l.Orphans = slices.DeleteFunc(append([]orphan{}, l.Orphans[:min(len(l.Orphans), maxUpdates)]...), func(o orphan) bool {
 		return !debName.MatchString(o.Name) || !debVersion.MatchString(o.Version)
 	})
+	l.Foreign = slices.DeleteFunc(slices.Clone(l.Foreign[:min(len(l.Foreign), maxUpdates)]), func(s string) bool { return !debName.MatchString(s) })
 }
 
 type installedPkg struct {
@@ -74,6 +77,13 @@ type installedPkg struct {
 	held, security, known bool
 	best                  string
 	prio                  int
+	// The sources with this package, and with this version of it
+	distro, distroSame, maker, makerSame bool
+}
+
+// foreign tells that the package is from the source of its maker, also if the distribution has a package with this name.
+func (p *installedPkg) foreign() bool {
+	return !p.distroSame && (p.makerSame || p.maker && !p.distro)
 }
 
 // updates returns nil if the system has no package lists. The local agent looks each minute, so it reads the
@@ -96,11 +106,11 @@ func (g *agent) updates(status []byte) *updateList {
 		}
 	}
 	if hash := hashOf(key); hash == g.aptKey {
-		list.Items, list.Orphans, list.Error = g.aptList.Items, g.aptList.Orphans, g.aptList.Error
+		list.Items, list.Orphans, list.Foreign, list.Error = g.aptList.Items, g.aptList.Orphans, g.aptList.Foreign, g.aptList.Error
 		list.Time = min(list.Time, g.aptList.Time)
 	} else {
 		var err error
-		if list.Items, list.Orphans, err = findUpdates(files, rules, status); errors.Is(err, errNoLists) {
+		if list.Items, list.Orphans, list.Foreign, err = findUpdates(files, rules, status); errors.Is(err, errNoLists) {
 			return nil
 		} else if err != nil {
 			list.Error = err.Error()
@@ -125,7 +135,7 @@ func (g *agent) updates(status []byte) *updateList {
 
 var errNoLists = errors.New("there are no package lists")
 
-func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans []orphan, err error) {
+func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans []orphan, foreign []string, err error) {
 	out, orphans = []aptUpdate{}, []orphan{}
 	pkgs := map[string][]*installedPkg{}
 	err = stanzas(bytes.NewReader(status), func(f map[string]string) {
@@ -137,7 +147,7 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 		}
 	})
 	if err != nil {
-		return out, orphans, err
+		return out, orphans, nil, err
 	}
 	n := 0
 	for _, name := range files {
@@ -146,13 +156,19 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 			continue
 		}
 		n++
-		prio, security := listSource(name, files)
+		prio, security, maker := listSource(name, files)
 		if err := readList(name, func(f map[string]string) {
 			for _, p := range pkgs[f["Package"]] {
 				if a := f["Architecture"]; a != p.arch && a != "all" && p.arch != "all" {
 					continue
 				}
+				same := f["Version"] == p.version
 				p.known = true
+				if maker {
+					p.maker, p.makerSame = true, p.makerSame || same
+				} else {
+					p.distro, p.distroSame = true, p.distroSame || same
+				}
 				// Ubuntu gives an update to more and more computers. Until 100 %, apt can wait with it.
 				if n := f["Phased-Update-Percentage"]; n != "" && n != "100" {
 					continue
@@ -169,11 +185,11 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 				}
 			}
 		}); err != nil {
-			return out, orphans, err
+			return out, orphans, nil, err
 		}
 	}
 	if n == 0 {
-		return out, orphans, errNoLists
+		return out, orphans, nil, errNoLists
 	}
 	pinned := pinnedNames(rules)
 	for name, list := range pkgs {
@@ -185,6 +201,9 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 			if !p.known {
 				orphans = append(orphans, orphan{full, p.version})
 			}
+			if p.foreign() {
+				foreign = append(foreign, full)
+			}
 			if compareDeb(p.best, p.version) <= 0 {
 				continue
 			}
@@ -195,11 +214,13 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 	}
 	slices.SortFunc(out, func(a, b aptUpdate) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(orphans, func(a, b orphan) int { return strings.Compare(a.Name, b.Name) })
-	return out, orphans, nil
+	slices.Sort(foreign)
+	return out, orphans, foreign, nil
 }
 
-// listSource returns the priority of a package list, as apt does without a rule, and if it only has security updates.
-func listSource(list string, files []string) (prio int, security bool) {
+// listSource returns the priority of a package list, as apt does without a rule, if it only has security updates,
+// and if it is from a maker and not from the distribution.
+func listSource(list string, files []string) (prio int, security, maker bool) {
 	release, size := "", 0
 	for _, f := range files {
 		for _, end := range []string{"_InRelease", "_Release"} {
@@ -216,7 +237,9 @@ func listSource(list string, files []string) (prio int, security bool) {
 			prio = 100
 		}
 	}
-	return prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security")
+	origin := head["Origin"] // For example "Debian Backports" and "UbuntuESM"
+	maker = origin != "" && !strings.HasPrefix(origin, "Debian") && !strings.HasPrefix(origin, "Ubuntu")
+	return prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security"), maker
 }
 
 // releaseHead reads the first lines of a Release file. It is empty for all other files.

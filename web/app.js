@@ -60,7 +60,7 @@ const sev = (n) => h('span', { class: 'sev' }, h('i', { style: `background:var(-
 const tag = (text, cls, title) => h('span', { class: 'tag ' + (cls || ''), title }, text);
 // 2: a package of the system has the fix. 1: only the project of the program or library has it.
 const fixTag = (f) => f.fixable === 2 ? tag(f.fix_targets < f.targets ? `Fix available for ${num(f.fix_targets)} of ${num(f.targets)}` : 'Fix available', 'good', 'The package source has a package with the fix') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
-  : f.no_source ? tag('Fix not in sources', '', 'The distribution has a fix, but the package sources of this host do not have it. The host gets no update.') : null;
+  : f.no_source ? tag('Fix not in sources', '', 'A newer version has the fix, but this target does not get it with an update: the package sources of the host do not have it, or it is only in a newer release series.') : null;
 const kevTag = () => tag('Known attacks', 'bad', 'CISA KEV: attackers use this vulnerability');
 // The name of the host is only important if there is more than one host, and if the target is not the host itself.
 const hostName = (id) => id ? me.hosts?.find((x) => x.id === id)?.name || 'Unknown host' : me.label;
@@ -320,14 +320,22 @@ async function actions({ q }) {
     content = [h('p', { class: 'sub2' }, `${count(c.items.length, 'image')} have no container. If you delete all of them, approximately ${size(c.reclaimable)} become free. Layers that other images use stay.`),
       h('div', { class: 'note bad' }, h('p', {}, 'Be careful with images that have the label "Built here". You cannot pull them again. If you need them, you must build them again.')),
       c.dangling.map((x) => h('div', { class: 'note' }, h('p', {}, `${me.hosts?.length ? hostName(x.host_id) + ': ' : ''}${count(x.n, 'old image')} without a name and without a container use up to ${size(x.size)}. To delete all of them, use this command on the host: `, h('code', { class: 'mono' }, 'docker image prune')))),
+      c.volumes.filter((x) => x.volumes.anonymous).map((x) => h('div', { class: 'note' }, h('p', {}, `${me.hosts?.length ? hostName(x.host_id) + ': ' : ''}${count(x.volumes.anonymous, 'volume')} without a name and without a container use ${size(x.volumes.anonymous_size)}. They are usually from containers that do not exist anymore, but they can have data, for example of a database. A deleted volume does not come back. To delete all of them, use this command on the host: `, h('code', { class: 'mono' }, 'docker volume prune --filter label=com.docker.volume.anonymous')))),
       c.items.length ? cmd.box : null,
       h('div', { class: 'card' }, table([pick(checked, cmd.update),
         { h: 'Image', s: (x) => x.name, f: (x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', {}, hostTag(x), x.origin === 'local' ? tag('Built here', 'bad') : null, x.base_for ? tag(`Base of ${count(x.base_for.length, 'image')}`, '', x.base_for.join(', ')) : null)] },
         { h: 'Image built', desc: 1, s: (x) => x.created > 315532800 ? x.created : null, f: (x) => x.created > 315532800 ? day(x.created) : '–' },
         { h: 'Size', n: 1, s: (x) => x.size, f: (x) => size(x.size) }, { h: 'Only in this image', n: 1, title: 'Size of the layers that no other image uses. This is the uncompressed size.', s: (x) => x.own, f: (x) => size(x.own) },
-        ...sevCols, mapCol(mapTarget)], c.items, { id: 'clean', empty: 'All images have a container.' }))];
+        ...sevCols, mapCol(mapTarget)], c.items, { id: 'clean', empty: 'All images have a container.' })), volumeTable(c.volumes)];
   }
   return [head('Actions'), tabBar(tabs.map(([k, l, n]) => [k, `${l} (${num(n)})`]), tab, 'actions', 'updates'), content];
+}
+function volumeTable(hosts) {
+  const items = hosts.flatMap((x) => (x.volumes.named || []).map((v) => ({ ...v, host_id: x.host_id })));
+  return items.length ? h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', {}, 'Volumes without a container'),
+    h('p', { class: 'm' }, 'No container uses these volumes now. Examine the contents before you delete a volume with "docker volume rm": a stopped Compose project can need its volume again.'),
+    table([{ h: 'Volume', s: (v) => v.name, f: (v) => [v.name, h('div', {}, hostTag(v))] }, { h: 'Made', c: 'nw', desc: 1, s: (v) => v.created || null, f: (v) => v.created ? day(v.created) : '–' },
+      { h: 'Size', n: 1, s: (v) => v.size < 0 ? null : v.size, f: (v) => v.size < 0 ? '–' : v.size ? size(v.size) : 'Empty' }], items, { id: 'volumes' })) : null;
 }
 // The best candidate has the lowest number of critical and high vulnerabilities.
 function upgradeCell(x) {

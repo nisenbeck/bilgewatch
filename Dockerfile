@@ -25,7 +25,6 @@ COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=grype /grype /usr/local/bin/grype
 COPY --from=build /bilgewatch /usr/local/bin/bilgewatch
 ENV HOME=/data
-VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["bilgewatch", "healthcheck"]
 ENTRYPOINT ["bilgewatch"]
