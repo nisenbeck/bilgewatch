@@ -88,6 +88,7 @@ Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installie
 - "On hold" sind Pakete mit `apt-mark hold` oder mit eigener Regel in `/etc/apt/preferences.d`. Sie zählen nicht als fehlend.
 - "Without a source" sind Pakete, die in keiner Quelle mehr stehen, meist Reste eines älteren Release. Ihre Schwachstellen behebt kein Update. Was niemand mehr braucht, entfernt `apt-get autoremove --purge`, den Rest einzeln prüfen. Selbst installierte `.deb`-Dateien stehen ebenfalls dort.
 - Bei den Schwachstellen eines Servers gilt ein Fix nur dann als verfügbar, wenn die Paketquellen des Servers ihn anbieten. Gibt es ihn nur in der Distribution, steht dort "Fix not in sources" und im Detail die Version.
+- "Restart needed" heißt, dass ein neuerer Kernel installiert ist als der, der gerade läuft. Erst ein Neustart aktiviert ihn. Ob einzelne Dienste noch alte Bibliotheken benutzen, erkennt Bilgewatch nicht.
 - Updates, die Ubuntu erst an einen Teil der Rechner verteilt, erscheinen, sobald sie für alle freigegeben sind.
 
 ## Andere Server

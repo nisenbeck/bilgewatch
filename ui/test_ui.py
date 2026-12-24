@@ -457,8 +457,9 @@ def test_accept_new_host_after_copy(open_page):
 def test_host_updates(open_page):
     page = open_page("#/updates")
     hosts, items = page.locator("main .card").nth(1), page.locator("main .card").nth(2)
-    expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists", re.S), "1", "1", "1", "1", "9 d ago"])
+    expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists.*Restart needed", re.S), "1", "1", "1", "1", "9 d ago"])
     expect(hosts.locator('tr:has-text("mail")')).to_contain_text("No data")
+    expect(hosts.locator('tr:has-text("docker-host")')).not_to_contain_text("Restart needed")
     expect(page.locator("main pre")).to_contain_text("APT::Periodic::Update-Package-Lists")
     expect(items.locator("tbody tr")).to_have_count(4)
     expect(items.locator("tbody tr").nth(0)).to_contain_text(re.compile("curl.*Security", re.S))
@@ -489,6 +490,7 @@ def test_host_advice(open_page):
     page = open_page("#/target/21")
     expect(page.locator("main")).to_contain_text("2 updates are missing on the host. Install the updates to correct 1 finding.")
     expect(page.locator("main")).to_contain_text("1 package is not in a package source anymore")
+    expect(page.locator("main")).to_contain_text("The kernel 6.12.9-amd64 is installed, but 6.12.1-amd64 still runs.")
     page.click('main a:has-text("2 updates are missing")')
     expect(page.locator("main tbody tr")).to_have_count(3)
 

@@ -391,6 +391,27 @@ func (l *updateList) limitFixes(rep *Report) {
 	}
 }
 
+// For example "6.12.122+deb13-cloud-amd64": the version, and the type of the kernel.
+var kernelName = regexp.MustCompile(`^(\d\S*?)-([a-z][a-z0-9-]*)$`)
+
+// newerKernel returns the newest installed kernel if it does not run yet. The host needs a restart to use it.
+// Without a kernel package, for example in a container, or with a different type of kernel, there is no result.
+func newerKernel(rep agentReport) string {
+	runs := kernelName.FindStringSubmatch(rep.Kernel)
+	if runs == nil {
+		return ""
+	}
+	newest, version := "", runs[1]
+	stanzas(bytes.NewReader(rep.Files["var/lib/dpkg/status"]), func(f map[string]string) {
+		name, ok := strings.CutPrefix(f["Package"], "linux-image-")
+		m := kernelName.FindStringSubmatch(strings.TrimPrefix(name, "unsigned-"))
+		if ok && m != nil && m[2] == runs[2] && strings.HasSuffix(f["Status"], " installed") && compareDeb(m[1], version) > 0 {
+			newest, version = m[0], m[1]
+		}
+	})
+	return newest
+}
+
 // ---- API ----
 
 // getUpdates reads the last report of each host, so the lists need no table in the database.
@@ -405,7 +426,7 @@ func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
 		if err != nil && !errors.Is(err, errNoReport) {
 			return nil, err
 		}
-		h["list"] = rep.Updates
+		h["list"], h["kernel"], h["new_kernel"] = rep.Updates, rep.Kernel, newerKernel(rep)
 		h["old_list"] = rep.Updates != nil && time.Since(time.Unix(rep.Updates.Time, 0)) > oldLists
 	}
 	return hs, nil

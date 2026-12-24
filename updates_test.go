@@ -104,6 +104,33 @@ func TestLimitFixes(t *testing.T) {
 	}
 }
 
+func TestNewerKernel(t *testing.T) {
+	pkg := func(names ...string) (s string) {
+		for _, n := range names {
+			state := "install ok installed"
+			if name, gone := strings.CutPrefix(n, "gone:"); gone {
+				n, state = name, "deinstall ok config-files"
+			}
+			s += "Package: linux-image-" + n + "\nStatus: " + state + "\n\n"
+		}
+		return s
+	}
+	for _, c := range []struct{ runs, status, want string }{
+		{"6.12.117+deb13-amd64", pkg("6.12.122+deb13-amd64", "6.12.117+deb13-amd64", "6.12.121+deb13-amd64", "amd64"), "6.12.122+deb13-amd64"},
+		{"6.12.122+deb13-amd64", pkg("6.12.122+deb13-amd64", "6.12.117+deb13-amd64"), ""},
+		{"6.12.99+deb13-amd64", pkg("6.12.99+deb13-amd64", "gone:6.12.122+deb13-amd64"), ""},
+		{"6.12.117+deb13-cloud-amd64", pkg("6.12.122+deb13-amd64"), ""},
+		{"6.1.0-9-amd64", pkg("6.1.0-10-amd64"), "6.1.0-10-amd64"},
+		{"6.8.0-90-generic", pkg("unsigned-6.17.0-5-generic", "generic-hwe-24.04"), "6.17.0-5-generic"},
+		{"6.1.0-0.deb11.21-amd64", pkg("6.1.0-0.deb11.25-amd64"), "6.1.0-0.deb11.25-amd64"},
+		{"6.12.1", pkg("6.12.122+deb13-amd64"), ""}, {"", "", ""},
+	} {
+		if got := newerKernel(agentReport{Kernel: c.runs, Files: map[string][]byte{"var/lib/dpkg/status": []byte(c.status)}}); got != c.want {
+			t.Errorf("%s: %q, want %q", c.runs, got, c.want)
+		}
+	}
+}
+
 func TestUpdatesFromHost(t *testing.T) {
 	x := hostsApp(t)
 	x.enroll(tokenA, "192.0.2.7", "web1")

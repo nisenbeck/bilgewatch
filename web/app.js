@@ -623,7 +623,7 @@ async function targetPage({ id, q }) {
   else if (tab === 'layers') content = layersTab(d);
   else if (tab === 'updates') content = await hostUpdates(t.host_id);
   else if (tab === 'scans') content = h('div', { class: 'card' }, scanTable(d.scans));
-  else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id)?.list : null);
+  else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
     h('div', { class: 'm' }, h('a', { href: '#/inventory' }, 'Inventory'), ' / ', KIND[t.kind]),
     head(t.name, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null,
@@ -649,7 +649,8 @@ function excludeForm(t) {
     h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Exclude the target'))));
 }
 
-function overview(d, apt) {
+function overview(d, x) {
+  const apt = x?.list;
   const t = d.target, c = d.counts, find = (o) => link('target/' + t.id, { tab: 'findings', ...o }), advice = [];
   const nBase = d.base ? d.layers.slice(0, d.base.layers).reduce((s, l) => s + l.total, 0) : 0;
   if (!t.last_scan_at) return h('div', { class: 'card empty' }, ['image', 'dir'].includes(t.kind) && t.sbom_id !== t.image_id ? t.host_id ? 'The agent did not send the contents of this image yet. The first time can be some hours after the registration.' : 'The local agent did not read this target yet. It reads one target after the other, and the ones with a container come first.' : 'This target has no scan result yet.');
@@ -662,6 +663,7 @@ function overview(d, apt) {
   if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1' }) }, `${num(c.urgent)} CVEs have known attacks or a high probability of an attack.`), ' Correct these first.']);
   if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. Pull a new base image and rebuild to correct these.`]);
   if (t.kind === 'container' && c.total) advice.push([true, h('a', { href: find({}) }, `${count(c.total, 'setting')} of this container make${c.total === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
+  if (x?.new_kernel) advice.push([true, restartText(x)]);
   if (apt && !apt.error) advice.push(...hostAdvice(t, apt, c.fixable));
   else if (c.fixable) advice.push([false, h('a', { href: find({ fix: 'yes' }) }, `${count(c.fixable, 'finding')} ${c.fixable === 1 ? 'has' : 'have'} a fixed version.`), t.kind === 'host' ? ' Install the package updates on the host. Packages from an older release get no updates, so remove these.' : t.kind === 'dir' ? ' Update the dependencies.' : ' Pull or rebuild the image to get the fixed packages. For programs and libraries with the label "Fixed upstream", the maker of the image must first use the new version.']);
   if (c.secrets) advice.push([true, h('a', { href: find({ class: 'secret' }) }, `${num(c.secrets)} possible secrets are in the files.`), ' Examine them.']);
@@ -841,6 +843,8 @@ function updateState(x) {
   if (x.list.error) return tag('Error', 'bad', x.list.error);
   return x.old_list ? tag('Old lists', 'bad', 'The host did not load its package lists for more than three days, so updates can be missing here') : null;
 }
+const restartText = (x) => `The kernel ${x.new_kernel} is installed, but ${x.kernel} still runs. The host uses the new kernel only after a restart.`;
+const restartTag = (x) => x.new_kernel ? tag('Restart needed', 'bad', restartText(x)) : null;
 function updateTable(hosts, one) {
   const items = hosts.flatMap((x) => (x.list?.items || []).map((u) => ({ ...u, host: x })));
   return table([
@@ -865,7 +869,7 @@ async function updates() {
     h('p', { class: 'sub' }, 'These packages have a newer version in the package sources of the host, but the host did not install it. The data is from the last time that the host loaded its package lists. Bilgewatch installs nothing.'),
     listHelp(hosts),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, table([
-      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: link('target/' + x.target_id, { tab: 'updates' }) }, x.name) : x.name, h('div', {}, updateState(x))] },
+      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: link('target/' + x.target_id, { tab: 'updates' }) }, x.name) : x.name, h('div', {}, updateState(x), restartTag(x))] },
       { h: 'Missing updates', n: 1, s: (x) => x.list ? waiting(x).length : null, f: (x) => x.list && !x.list.error ? num(waiting(x).length) : '–' },
       { h: 'Security', n: 1, s: (x) => x.list ? waiting(x).filter((u) => u.security).length : null, f: (x) => x.list && !x.list.error ? num(waiting(x).filter((u) => u.security).length) : '–' },
       { h: 'On hold', n: 1, s: (x) => x.list ? x.list.items.length - waiting(x).length : null, f: (x) => x.list && !x.list.error ? num(x.list.items.length - waiting(x).length) : '–' },
@@ -883,7 +887,7 @@ function hostAdvice(t, apt, fixable) {
 async function hostUpdates(id) {
   const x = (await api('updates')).find((y) => y.id === id);
   if (!x) return h('div', { class: 'card empty' }, 'There is no data.');
-  return [h('p', { class: 'm' }, x.list ? 'The host loaded its package lists ' + ago(x.list.time) + '. ' : null, updateState(x)), x.list?.error ? h('div', { class: 'note bad' }, x.list.error) : null, listHelp([x]), h('div', { class: 'card' }, updateTable([x], true)), orphanTable([x], true)];
+  return [x.new_kernel ? h('div', { class: 'note bad' }, restartText(x)) : null, h('p', { class: 'm' }, x.list ? 'The host loaded its package lists ' + ago(x.list.time) + '. ' : null, updateState(x)), x.list?.error ? h('div', { class: 'note bad' }, x.list.error) : null, listHelp([x]), h('div', { class: 'card' }, updateTable([x], true)), orphanTable([x], true)];
 }
 const dockerText = (x) => !x.docker ? 'No' : x.docker_error ? 'Does not answer' : 'Yes';
 function dialog(title, ...content) {
