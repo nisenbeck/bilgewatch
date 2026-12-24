@@ -456,9 +456,10 @@ def test_accept_new_host_after_copy(open_page):
 
 def test_host_updates(open_page):
     page = open_page("#/updates")
-    hosts, items = page.locator("main .card").nth(0), page.locator("main .card").nth(1)
+    hosts, items = page.locator("main .card").nth(1), page.locator("main .card").nth(2)
     expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists", re.S), "1", "1", "1", "1", "9 d ago"])
     expect(hosts.locator('tr:has-text("mail")')).to_contain_text("No data")
+    expect(page.locator("main pre")).to_contain_text("APT::Periodic::Update-Package-Lists")
     expect(items.locator("tbody tr")).to_have_count(4)
     expect(items.locator("tbody tr").nth(0)).to_contain_text(re.compile("curl.*Security", re.S))
     expect(items.locator('tr:has-text("docker-ce")')).to_contain_text("On hold")

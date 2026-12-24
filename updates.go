@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// Debian and Ubuntu load the package lists of their sources each day. The agent compares these files with the
+// "apt-get update" writes the package lists of the sources to the disk. The agent compares these files with the
 // installed packages, in the same way as apt. It does not start apt and does not load the lists itself.
 
 const (

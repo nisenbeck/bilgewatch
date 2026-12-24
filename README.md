@@ -76,7 +76,13 @@ Der Agent läuft ohne Sonderrechte. Dateien, die weder root gehören noch für a
 
 ### Fehlende Updates der Server
 
-Debian und Ubuntu laden die Paketlisten ihrer Quellen von selbst, normalerweise zweimal am Tag. Der Agent vergleicht sie mit den installierten Paketen. Er startet kein `apt-get` und installiert nichts. Sind die Listen älter als drei Tage, steht "Old lists" am Server, denn dann können Updates fehlen.
+Der Agent vergleicht die Paketlisten von apt mit den installierten Paketen. Er startet kein `apt-get`, lädt die Listen also nicht selbst und installiert nichts. Aktuell sind sie nur, wenn der Server sie regelmäßig lädt. Debian macht das ohne Weiteres nicht, sondern erst mit `unattended-upgrades` oder mit dieser Einstellung:
+
+```sh
+echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic
+```
+
+Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installiert aber nichts. Sind die Listen älter als drei Tage, steht "Old lists" am Server, denn dann können Updates fehlen.
 
 - "Security" heißt, dass das Update aus einer Sicherheitsquelle der Distribution kommt.
 - "On hold" sind Pakete mit `apt-mark hold` oder mit eigener Regel in `/etc/apt/preferences.d`. Sie zählen nicht als fehlend.

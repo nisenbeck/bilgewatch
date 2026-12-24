@@ -856,10 +856,14 @@ function orphanTable(hosts, one) {
     h('p', { class: 'm' }, 'No package source of the host has these packages, so they get no updates. Usually they are from an older release of the system, or somebody installed them from a file. Remove a package if nothing uses it.'),
     table([{ h: 'Package', s: (o) => o.name, f: (o) => o.name }, !one && { h: 'Host', s: (o) => o.host.name, f: (o) => o.host.name }, { h: 'Installed', c: 'mono', f: (o) => o.version }].filter(Boolean), items, { id: 'orphans' })) : null;
 }
+const listCommand = `echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic`;
+const listHelp = (hosts) => hosts.some((x) => x.old_list) ? h('div', { class: 'card cmd-card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Load the package lists each day'), h('span', { class: 'sp' }), copyBtn(() => listCommand)),
+  h('p', { class: 'm' }, 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists". Then apt loads the lists each day, but it installs nothing.'), h('pre', { class: 'cmdbox mono' }, listCommand)) : null;
 async function updates() {
   const hosts = (await api('updates')).filter((x) => onHost({ host_id: x.id }));
   return [head('Host updates'),
     h('p', { class: 'sub' }, 'These packages have a newer version in the package sources of the host, but the host did not install it. The data is from the last time that the host loaded its package lists. Bilgewatch installs nothing.'),
+    listHelp(hosts),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, table([
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: link('target/' + x.target_id, { tab: 'updates' }) }, x.name) : x.name, h('div', {}, updateState(x))] },
       { h: 'Missing updates', n: 1, s: (x) => x.list ? waiting(x).length : null, f: (x) => x.list && !x.list.error ? num(waiting(x).length) : '–' },
@@ -879,7 +883,7 @@ function hostAdvice(t, apt, fixable) {
 async function hostUpdates(id) {
   const x = (await api('updates')).find((y) => y.id === id);
   if (!x) return h('div', { class: 'card empty' }, 'There is no data.');
-  return [h('p', { class: 'm' }, x.list ? 'The host loaded its package lists ' + ago(x.list.time) + '. ' : null, updateState(x)), x.list?.error ? h('div', { class: 'note bad' }, x.list.error) : null, h('div', { class: 'card' }, updateTable([x], true)), orphanTable([x], true)];
+  return [h('p', { class: 'm' }, x.list ? 'The host loaded its package lists ' + ago(x.list.time) + '. ' : null, updateState(x)), x.list?.error ? h('div', { class: 'note bad' }, x.list.error) : null, listHelp([x]), h('div', { class: 'card' }, updateTable([x], true)), orphanTable([x], true)];
 }
 const dockerText = (x) => !x.docker ? 'No' : x.docker_error ? 'Does not answer' : 'Yes';
 function dialog(title, ...content) {
