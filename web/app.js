@@ -216,7 +216,7 @@ async function dashboard() {
       tile('Act now', c.urgent, `CVEs, ${num(c.kev)} with known attacks`, link('findings', { urgent: '1' })),
       tile('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : 'No security updates are missing', '#/updates'),
       tile('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
-      tile('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : 'Targets with old software', link('actions', { tab: 'eol' })),
+      tile('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
       tile('Container settings', c.container, `${count(t.exposed, 'target')} open to the network`, link('findings', { class: 'container', group: 'none' })),
       tile('Secrets', c.secrets, 'Keys and passwords in files', link('findings', { class: 'secret', group: 'none' })),
       tile('New in 7 days', c.new, `${num(c.new_high)} critical or high`, link('findings', { state: 'new', group: 'none' })),
@@ -244,6 +244,8 @@ async function dashboard() {
 const targetCell = (x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', {}, usage(x))];
 // A Compose project has no number and no list of its own.
 const sevCols = [['Critical', 'critical', '4'], ['High', 'high', '3']].map(([l, k, n]) => ({ h: l, n: 1, s: (x) => x[k], l: (x) => x.id && inTarget(x.id, { sev: n }), f: (x) => num(x[k]) }));
+// The first tag is a statement of the maker. The second one is only a conclusion from the dates.
+const oldTag = (x) => x.notice ? tag('Not maintained', 'bad', x.notice) : x.stuck ? tag('No new build', 'acc', 'The image is the newest one of its tag, but it is old, and findings have a fix.') : null;
 const eolText = (d) => d === '1970-01-01' ? 'Ended' : d <= new Date().toISOString().slice(0, 10) ? 'Ended ' + day(d) : 'Ends ' + day(d);
 // Names come from Docker and registries. A name with other characters must not go into a command.
 const shellSafe = (n) => /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/.test(n);
@@ -264,7 +266,7 @@ const pick = (checked, update) => ({ h: '', label: 'Select', f: (i) => h('input'
 async function actions({ q }) {
   const fixes = (x, o) => allFindings({ pkg: x.pkg, eco: x.eco, class: 'vuln', fix: 'yes', sev: '4,3', ...o });
   const d = await api('actions' + view()), tab = q.get('tab') || 'updates', c = d.cleanup;
-  const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Package fixes', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.length], ['cleanup', 'Clean up', c.items.length]];
+  const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Package fixes', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.length + d.abandoned.length], ['cleanup', 'Clean up', c.items.length]];
   let content;
   if (tab === 'updates') {
     const checked = new Set(d.updates.map((x) => x.id)), cmd = commandBox((n) => n.map((x) => 'docker pull ' + x).join('\n'), d.updates, checked);
@@ -303,7 +305,16 @@ async function actions({ q }) {
         { h: 'Target', s: (x) => x.name, f: targetCell }, { h: 'Software', s: (x) => x.what, f: (x) => h('b', {}, x.what + ' ' + x.version) },
         { h: 'Support', s: (x) => x.eol, f: (x) => x.eol <= new Date().toISOString().slice(0, 10) ? tag(eolText(x.eol), 'bad') : tag(eolText(x.eol), 'acc') },
         { h: 'Last version of this series', f: (x) => x.latest || '–' }, mapCol(mapTarget),
-      ], d.eol, { id: 'eol', empty: 'No old software found.' }))];
+      ], d.eol, { id: 'eol', empty: 'No old software found.' })),
+      d.abandoned.length ? h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', {}, 'Images without new builds'),
+        h('p', { class: 'm' }, 'These images are the newest ones of their tags, so a pull does not help. For "Not maintained", the text is from Docker Hub: change to a different image or tag. For "No new build", the image is older than 45 days, and critical or high findings have a fix: examine if there is a newer tag.'),
+        table([
+          { h: 'Image', s: (x) => x.name, f: (x) => [targetCell(x), h('div', {}, oldTag(x))] },
+          { h: 'Text on Docker Hub', s: (x) => x.notice || null, f: (x) => x.notice || '–' },
+          { h: 'Image built', c: 'nw', desc: 1, s: (x) => x.created > 315532800 ? x.created : null, f: (x) => x.created > 315532800 ? day(x.created) : '–' },
+          { h: 'With fix', n: 1, title: 'Critical and high vulnerabilities of system packages that a new build would correct', s: (x) => x.stuck, l: (x) => inTarget(x.id, { class: 'vuln', fix: 'can', sev: '4,3' }), f: (x) => num(x.stuck) },
+          { h: 'Base of', f: (x) => x.used_by?.join(', ') || '–' }, mapCol(mapTarget),
+        ], d.abandoned, { id: 'abandoned' })) : null];
   } else {
     const checked = new Set(), cmd = commandBox((n) => 'docker rmi ' + n.join(' '), c.items, checked);
     content = [h('p', { class: 'sub2' }, `${count(c.items.length, 'image')} have no container. If you delete all of them, approximately ${size(c.reclaimable)} become free. Layers that other images use stay.`),
@@ -364,7 +375,7 @@ async function projectPage({ id }) {
         h('p', { class: 'm' }, !cmd ? 'There is no command, because the directory of the project is not clear.' : `The command ${built ? 'pulls and builds' : 'pulls'} the images again and starts all services of the project. Services that are stopped now also start.`))),
     h('div', { class: 'card' }, table([
       { h: 'Service', s: (c) => c.service, f: (c) => [h('a', { href: '#/target/' + c.id }, c.service || c.name), h('div', {}, usage(c), c.wanted_image ? tag('Uses an old image', 'bad') : null)] },
-      { h: 'Image', s: (c) => c.image_name, f: (c) => { const i = imageOf(all, c); return i ? [h('a', { href: '#/target/' + i.id }, i.name), h('div', {}, i.eol ? tag('End of life', 'bad') : null, i.update_state === 'available' ? tag('Newer image', 'acc') : null)] : c.image_name; } },
+      { h: 'Image', s: (c) => c.image_name, f: (c) => { const i = imageOf(all, c); return i ? [h('a', { href: '#/target/' + i.id }, i.name), h('div', {}, i.eol ? tag('End of life', 'bad') : null, i.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(i))] : c.image_name; } },
       { h: 'Setting problems', n: 1, s: total, l: (c) => inTarget(c.id), f: (c) => num(total(c)) },
       ...KEYS.slice(0, 2).map((k, n) => ({ h: SEV[4 - n], n: 1, s: (c) => imageOf(all, c)?.[k] || 0, l: (c) => inTarget(imageOf(all, c).id, { sev: 4 - n }), f: (c) => num(imageOf(all, c)?.[k]) })),
       { h: 'Act now', n: 1, s: (c) => imageOf(all, c)?.urgent || 0, l: (c) => inTarget(imageOf(all, c).id, { urgent: '1' }), f: (c) => num(imageOf(all, c)?.urgent) }, mapCol(mapTarget),
@@ -586,7 +597,7 @@ async function inventory({ q }) {
   const all = await api('targets' + view());
   const f = { q: (q.get('q') || '').toLowerCase(), kind: q.get('kind'), show: q.get('show'), scope: scope.value === 'in_use' };
   const items = all.filter((t) => (!f.q || t.name.toLowerCase().includes(f.q) || t.os.includes(f.q)) && (!f.kind || t.kind === f.kind) && (!f.scope || t.in_use)
-    && (f.show === 'excluded' ? !t.enabled : t.enabled) && (f.show !== 'eol' || t.eol) && (f.show !== 'failed' || t.last_error || t.warning) && (f.show !== 'update' || t.update_state === 'available') && (f.show !== 'exposed' || t.exposed) && (f.show !== 'no_access' || t.update_state === 'no_access'));
+    && (f.show === 'excluded' ? !t.enabled : t.enabled) && (f.show !== 'eol' || t.eol) && (f.show !== 'old' || t.notice || t.stuck) && (f.show !== 'failed' || t.last_error || t.warning) && (f.show !== 'update' || t.update_state === 'available') && (f.show !== 'exposed' || t.exposed) && (f.show !== 'no_access' || t.update_state === 'no_access'));
   const hidden = f.scope ? all.filter((t) => t.enabled && !t.in_use).length : 0;
   const tags = h('datalist', { id: 'tags' });
   // The registry knows the tags. Ask when the text has a name but no tag.
@@ -603,12 +614,12 @@ async function inventory({ q }) {
     ...(q.get('tab') === 'projects' ? [projectTable(all)] : [
     h('div', { class: 'filters' },
       search(q), select('Type', 'kind', q, Object.entries(KIND).filter(([k]) => k !== 'candidate')),
-      select('Status', 'show', q, [['update', 'Newer image available'], ['exposed', 'Open to network'], ['eol', 'End of life'], ['failed', 'Scan problem'], ['no_access', 'No registry access'], ['excluded', 'Excluded']]),
+      select('Status', 'show', q, [['update', 'Newer image available'], ['exposed', 'Open to network'], ['eol', 'End of life'], ['old', 'No new builds'], ['failed', 'Scan problem'], ['no_access', 'No registry access'], ['excluded', 'Excluded']]),
       h('span', { class: 'sp', style: 'flex:1' }),
       me.admin && h('form', { class: 'chk', onsubmit: (e) => { e.preventDefault(); act(async () => { const r = await api('targets', 'POST', { ref: ref.value }); location.hash = '#/target/' + r.id; poll(); })(); } }, ref, tags, h('button', {}, 'Add registry image'))),
     hidden ? h('p', { class: 'm' }, `${count(hidden, 'image')} without a container are not in this list. `, h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')) : null,
     h('div', { class: 'card' }, table([
-      { h: 'Target', s: (t) => t.name, f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null, t.last_error ? tag('Scan failed', 'bad', t.last_error) : t.warning ? tag('Scan incomplete', 'bad', t.warning) : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, t.wanted_image ? tag('Uses an old image', 'bad') : null, t.new ? tag(`${num(t.new)} new`, 'acc') : null)] },
+      { h: 'Target', s: (t) => t.name, f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null, t.last_error ? tag('Scan failed', 'bad', t.last_error) : t.warning ? tag('Scan incomplete', 'bad', t.warning) : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.wanted_image ? tag('Uses an old image', 'bad') : null, t.new ? tag(`${num(t.new)} new`, 'acc') : null)] },
       { h: 'Type', c: 'nw', s: (t) => KIND[t.kind], f: (t) => KIND[t.kind] },
       { h: 'System or image', s: (t) => t.os || t.image_name, f: (t) => t.os || t.image_name || '–' },
       { h: 'Image built', c: 'nw', desc: 1, s: (t) => t.created > 315532800 ? t.created : null, f: (t) => t.created > 315532800 ? day(t.created) : '–' },
@@ -637,7 +648,7 @@ async function targetPage({ id, q }) {
   else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
     h('div', { class: 'm' }, h('a', { href: '#/inventory' }, 'Inventory'), ' / ', KIND[t.kind]),
-    head(t.name, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null,
+    head(t.name, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t),
       onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Map') : null,
       isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null, t.enabled ? null : tag('Excluded'),
       ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
@@ -668,6 +679,9 @@ function overview(d, x) {
   const missing = ['container', 'host'].includes(t.kind) ? [] : [['secret', 'Secrets'], ['misconfig', 'Wrong settings']].filter(([k]) => !t.sources.split(',').includes(k));
   if (t.eol) advice.push([true, `${t.os} is end of life. It gets no more security updates, so the list of findings can be incomplete. Change to a supported version.`]);
   for (const p of d.products.filter((x) => x.soon)) advice.push([p.past, `${p.name} ${p.version}: ${p.past ? 'the support has ended' : 'the support ends on ' + day(p.eol)}. Change to a newer release series.`]);
+  if (t.notice) advice.push([true, `The maker does not maintain this image anymore, so it gets no more fixes. Docker Hub has this text: "${t.notice}" Change to a different image or tag.`]);
+  else if (t.stuck) advice.push([false, `The registry has no newer image for this tag. This one is from ${day(t.created)}, but `, h('a', { href: find({ class: 'vuln', fix: 'can', sev: '4,3' }) }, `${count(t.stuck, 'critical or high finding')} ${t.stuck === 1 ? 'has' : 'have'} a fix.`), ' The maker possibly does not build this tag again. Examine if there is a newer tag.']);
+  if (d.base?.notice) advice.push([true, 'The base image ', h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is not maintained anymore. Docker Hub has this text: "${d.base.notice}" ${t.origin === 'local' ? 'Change the base image and build this image again.' : 'The maker of this image must change it.'}`]);
   if (t.wanted_image) advice.push([true, `The name ${t.wanted_image} now points to a newer image, but this container still uses the old one. Create the container again. `, h('a', { href: link('actions', { tab: 'stale' }) }, 'Show the command')]);
   if (t.update_state === 'available') advice.push([false, `The registry has a newer image for this tag. Pull it${on(t)}: `, h('code', { class: 'mono' }, 'docker pull ' + t.name)]);
   if (t.update_state === 'no_access') advice.push([false, 'Bilgewatch cannot examine if a newer image is available. The registry does not have this image, or it needs a login. ', h('a', { href: '#/settings' }, 'Add a login')]);
@@ -678,7 +692,7 @@ function overview(d, x) {
   if (x?.new_kernel) advice.push([true, restartText(x)]);
   if (x && listProblem(x)) advice.push([false, listProblem(x), ' ', h('a', { href: x.old_agent ? '#/hosts' : find({ tab: 'updates' }) }, 'Show the command')]);
   if (x?.list && !x.list.error) advice.push(...hostAdvice(t, x, c.fixable));
-  else if (c.fixable) advice.push([false, h('a', { href: find({ fix: 'yes' }) }, `${count(c.fixable, 'finding')} ${c.fixable === 1 ? 'has' : 'have'} a fixed version.`), t.kind === 'host' ? ' Install the package updates on the host. Packages from an older release get no updates, so remove these.' : t.kind === 'dir' ? ' Update the dependencies.' : ' Pull or rebuild the image to get the fixed packages. For programs and libraries with the label "Fixed upstream", the maker of the image must first use the new version.']);
+  else if (c.fixable) advice.push([false, h('a', { href: find({ fix: 'yes' }) }, `${count(c.fixable, 'finding')} ${c.fixable === 1 ? 'has' : 'have'} a fixed version.`), t.kind === 'host' ? ' Install the package updates on the host. Packages from an older release get no updates, so remove these.' : t.kind === 'dir' ? ' Update the program or its dependencies.' : ' Pull or rebuild the image to get the fixed packages. For programs and libraries with the label "Fixed upstream", the maker of the image must first use the new version.']);
   if (c.secrets) advice.push([true, h('a', { href: find({ class: 'secret' }) }, `${num(c.secrets)} possible secrets are in the files.`), ' Examine them.']);
   if (t.note) advice.push([false, t.note]);
   return [
@@ -690,7 +704,7 @@ function overview(d, x) {
         t.kind !== 'container' ? ['Operating system', t.os || 'Not found'] : null, t.kind !== 'container' ? ['Packages', d.ecosystems.map((e) => `${num(e.n)} ${e.eco}`).join(', ') || 'None'] : null,
         d.products.length ? ['Main software', d.products.map((p) => h('div', {}, `${p.name} ${p.version} `, p.eol ? tag(eolText(p.eol), p.past ? 'bad' : p.soon ? 'acc' : '') : null))] : null,
         t.project ? ['Compose project', h('a', { href: projectLink(t) }, t.project)] : null,
-        t.origin === 'local' ? ['Origin', 'Built here'] : t.origin === 'registry' ? ['Origin', { current: 'Registry, this is the newest image', available: 'Registry, a newer image is available', no_access: 'Registry, no access', error: 'Registry, the last check failed', not_checked: 'Registry. Bilgewatch does not ask it for new images, because only another host uses it. To permit this, add a login for it in the settings' }[t.update_state] || 'Registry'] : null,
+        t.origin === 'local' ? ['Origin', 'Built here'] : t.origin === 'registry' ? ['Origin', { current: t.notice ? 'Registry, this is the newest image, but the maker does not maintain it anymore' : 'Registry, this is the newest image', available: 'Registry, a newer image is available', no_access: 'Registry, no access', error: 'Registry, the last check failed', not_checked: 'Registry. Bilgewatch does not ask it for new images, because only another host uses it. To permit this, add a login for it in the settings' }[t.update_state] || 'Registry'] : null,
         t.size ? ['Size', size(t.size)] : null, t.created > 315532800 ? ['Image built', `${day(t.created)} (${ago(t.created)})`] : null,
         t.image_id && ['image', 'registry', 'candidate'].includes(t.kind) ? ['Image ID', h('span', { class: 'mono' }, t.image_id)] : null,
         t.containers.length ? ['Containers', t.containers.map((x, i) => { const c = d.related.find((r) => r.name === x.name); return [i ? ', ' : '', c ? h('a', { href: '#/target/' + c.id }, x.name) : x.name, ` (${x.state})`]; })] : null,
@@ -876,6 +890,14 @@ function orphanTable(hosts, one) {
     h('p', { class: 'm' }, 'No package source of the host has these packages, so they get no updates. Usually they are from an older release of the system, or somebody installed them from a file. Remove a package if nothing uses it.'),
     table([{ h: 'Package', s: (o) => o.name, f: (o) => o.name }, !one && { h: 'Host', s: (o) => o.host.name, f: (o) => o.host.name }, { h: 'Installed', c: 'mono', f: (o) => o.version }].filter(Boolean), items, { id: 'orphans' })) : null;
 }
+const ofPrograms = (hosts) => hosts.flatMap((x) => (x.programs || []).map((p) => ({ ...p, host: x })));
+function programTable(hosts, one) {
+  const items = ofPrograms(hosts);
+  return items.length ? h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', {}, 'Programs without a package'),
+    h('p', { class: 'm' }, 'These programs are in /usr/local or /opt, and no package has them. apt does not update them, so you must do it. If Bilgewatch can read the versions, the folder is also a ', h('a', { href: link('inventory', { kind: 'dir' }) }, 'directory in the inventory'), ' with its vulnerabilities. For the other programs, Bilgewatch cannot find vulnerabilities.'),
+    table([{ h: 'Program', s: (p) => p.path, f: (p) => [p.path, p.module ? h('div', { class: 'm' }, p.module) : null] }, !one && { h: 'Host', s: (p) => p.host.name, f: (p) => p.host.name },
+      { h: 'Version', c: 'mono', f: (p) => p.version || '–' }, { h: 'File date', c: 'nw', desc: 1, s: (p) => p.time, f: (p) => day(p.time) }].filter(Boolean), items, { id: 'programs' })) : null;
+}
 const commandCard = (title, text, cmd) => h('div', { class: 'card cmd-card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, title), h('span', { class: 'sp' }), copyBtn(() => cmd)), h('p', { class: 'm' }, text), h('pre', { class: 'cmdbox mono' }, cmd));
 const updateHelp = (hosts) => [
   hosts.some((x) => waiting(x).length) ? commandCard('Install the updates', 'Start this command on the host. Read the list of packages before you confirm.', 'sudo apt-get update && sudo apt-get upgrade') : null,
@@ -892,9 +914,10 @@ async function updates() {
       { h: 'Security', n: 1, s: (x) => x.list ? waiting(x).filter((u) => u.security).length : null, l: (x) => ofList(x, 'security'), f: (x) => x.list && !x.list.error ? num(waiting(x).filter((u) => u.security).length) : '–' },
       { h: 'On hold', n: 1, s: (x) => x.list ? x.list.items.length - waiting(x).length : null, l: (x) => ofList(x, 'held'), f: (x) => x.list && !x.list.error ? num(x.list.items.length - waiting(x).length) : '–' },
       { h: 'Without a source', n: 1, s: (x) => x.list ? (x.list.orphans || []).length : null, l: (x) => ofList(x, 'orphans'), f: (x) => x.list && !x.list.error ? num(x.list.orphans?.length) : '–' },
+      { h: 'Without a package', n: 1, title: 'Programs in /usr/local and /opt that no package has', s: (x) => ofPrograms([x]).length, l: (x) => ofList(x, 'programs'), f: (x) => num(ofPrograms([x]).length) },
       { h: 'Package lists', c: 'nw', desc: 1, s: (x) => x.list?.time || null, f: (x) => x.list ? ago(x.list.time) : '–' },
     ], hosts, { id: 'update-hosts' })),
-    updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), orphanTable(hosts)];
+    updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), orphanTable(hosts), programTable(hosts)];
 }
 function hostAdvice(t, x, fixable) {
   const n = waiting(x).length, held = x.list.items.length - n, o = (x.list.orphans || []).length, to = link('target/' + t.id, { tab: 'updates' }), be = (k) => k === 1 ? 'is' : 'are';
@@ -910,8 +933,8 @@ async function hostUpdates(id, q) {
   const show = q.get('show');
   return [x.new_kernel ? h('div', { class: 'note bad' }, restartText(x)) : null,
     listProblem(x) ? h('div', { class: 'note' }, listProblem(x), !x.list && x.old_agent ? [' ', h('a', { href: '#/hosts' }, 'Show the command')] : null) : h('p', { class: 'm' }, `The host loaded its package lists ${ago(x.list.time)}.`),
-    updateHelp([x]), x.list ? h('div', { class: 'filters' }, select('Show', 'show', q, [['missing', 'Missing updates'], ['security', 'Security updates'], ['held', 'On hold'], ['orphans', 'Without a source']])) : null,
-    x.list && show !== 'orphans' ? h('div', { class: 'card' }, updateTable([x], true, show)) : null, !show || show === 'orphans' ? orphanTable([x], true) : null];
+    updateHelp([x]), x.list || x.programs ? h('div', { class: 'filters' }, select('Show', 'show', q, [['missing', 'Missing updates'], ['security', 'Security updates'], ['held', 'On hold'], ['orphans', 'Without a source'], ['programs', 'Without a package']])) : null,
+    x.list && !['orphans', 'programs'].includes(show) ? h('div', { class: 'card' }, updateTable([x], true, show)) : null, !show || show === 'orphans' ? orphanTable([x], true) : null, !show || show === 'programs' ? programTable([x], true) || (show ? h('div', { class: 'card empty' }, 'No program without a package is known.') : null) : null];
 }
 const dockerText = (x) => !x.docker ? 'No' : x.docker_error ? 'Does not answer' : 'Yes';
 function dialog(title, ...content) {

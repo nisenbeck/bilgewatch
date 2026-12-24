@@ -414,7 +414,7 @@ func (a *App) runNext(ctx context.Context) bool {
 
 // scanPlan tells which scanners run for a target, and which scanners the settings turn off.
 // inspected is false if the agent did not look for secrets and wrong settings.
-func (a *App) scanPlan(kind string, inspected bool) (on, off []string) {
+func (a *App) scanPlan(kind string, inspected, programs bool) (on, off []string) {
 	if kind == "container" {
 		return []string{"container"}, nil
 	}
@@ -422,7 +422,7 @@ func (a *App) scanPlan(kind string, inspected bool) (on, off []string) {
 	for _, x := range []struct {
 		name, setting string
 		applies       bool
-	}{{"secret", "scan_secrets", kind != "host" && inspected}, {"misconfig", "scan_misconfig", kind != "host" && inspected}, {"runtime", "scan_runtimes", kind == "image" || isRemote(kind)}} {
+	}{{"secret", "scan_secrets", kind != "host" && inspected}, {"misconfig", "scan_misconfig", kind != "host" && inspected}, {"runtime", "scan_runtimes", kind == "image" || programs || isRemote(kind)}} {
 		if x.applies && a.setting(x.setting) == "1" {
 			on = append(on, x.name)
 		} else {
@@ -507,7 +507,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			return err
 		}
 	}
-	on, off := a.scanPlan(t.Kind, isRemote(t.Kind) || from.Checks != nil)
+	on, off := a.scanPlan(t.Kind, isRemote(t.Kind) || from.Checks != nil, len(from.Programs) > 0)
 	if t.Kind == "container" {
 		c, err := a.hostContainer(t.Host, t.Name)
 		if err != nil {

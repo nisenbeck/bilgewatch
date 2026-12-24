@@ -24,10 +24,10 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 |---|---|
 | Dashboard | Dringende CVEs, offene Findings, Trend, Zeit bis zur Behebung |
 | Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs. Das Kartensymbol in den Tabellen springt direkt zu einem Ziel, einem Paket oder einer CVE |
-| Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende und Aufräumliste, teils mit fertigem Docker-Befehl |
+| Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende, nicht mehr gepflegte Images und Aufräumliste, teils mit fertigem Docker-Befehl |
 | Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
 | Hosts | Alle überwachten Server. Andere Server mit Agent hinzufügen, freigeben und entfernen |
-| Host updates | Welche Pakete könnte apt auf welchem Server aktualisieren, und welche bekommen gar keine Updates mehr? |
+| Host updates | Welche Pakete könnte apt auf welchem Server aktualisieren, und welche bekommen gar keine Updates mehr? Dazu Programme, die nicht von apt kommen |
 | Findings | Suche und Filter über alle Ziele, CSV-Export |
 | Packages | In welchen Images steckt Paket X in welcher Version? |
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
@@ -45,6 +45,13 @@ Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also 
 ### Neuere Versionen
 
 Für Images mit Versions-Tag sucht Bilgewatch in der Registry nach höheren Versionen mit gleicher Tag-Form, für `node:20-slim` also etwa `node:24-slim`. Bei offiziellen Images zählen nur Versionen, die noch Support bekommen. Wird ein Image benutzt und hat keinen Support mehr, scannt Bilgewatch die Kandidaten einmal pro Woche selbst und zeigt, wie viele Schwachstellen beim Wechsel übrig bleiben. Bei allen anderen Images startet man den Scan unter Actions von Hand. Die Kandidaten werden dafür aus der Registry geladen, aber nicht in Docker gespeichert.
+
+### Images ohne neue Builds
+
+Ein Image kann das neueste zu seinem Tag und trotzdem veraltet sein, weil der Hersteller aufgehört hat. Unter Actions stehen solche Images beim Support-Ende, auch wenn sie nur als Basis-Image dienen.
+
+- "Not maintained" heißt, dass das Repository auf Docker Hub archiviert ist oder seine Beschreibung sagt, dass es das Image oder den Tag nicht mehr pflegt. Bilgewatch zeigt den Text an. Es sucht darin nach englischen Formulierungen wie "no longer maintained" und erkennt nicht jede.
+- "No new build" ist nur ein Hinweis und gilt für alle Registries. Das Image ist älter als 45 Tage, und für kritische oder hohe Schwachstellen seiner Systempakete gibt es bereits einen Fix. Bei Tags mit fester Versionsnummer ist das normal, dort hilft ein neuerer Tag.
 
 ### Container-Prüfungen
 
@@ -90,11 +97,18 @@ Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installie
 - "Without a source" sind Pakete, die in keiner Quelle mehr stehen, meist Reste eines älteren Release. Ihre Schwachstellen behebt kein Update. Was niemand mehr braucht, entfernt `apt-get autoremove --purge`, den Rest einzeln prüfen. Selbst installierte `.deb`-Dateien stehen ebenfalls dort.
 - Bei den Schwachstellen eines Servers gilt ein Fix nur dann als verfügbar, wenn die Paketquellen des Servers ihn anbieten. Gibt es ihn nur in der Distribution, steht dort "Fix not in sources" und im Detail die Version.
 - "Restart needed" heißt, dass ein neuerer Kernel installiert ist als der, der gerade läuft. Erst ein Neustart aktiviert ihn. Ob einzelne Dienste noch alte Bibliotheken benutzen, erkennt Bilgewatch nicht.
+- "Without a package" sind Programme unter `/usr/local` und `/opt`, die zu keinem Paket gehören. apt aktualisiert sie nicht. Skripte stehen nicht in der Liste.
 - Updates, die Ubuntu erst an einen Teil der Rechner verteilt, erscheinen, sobald sie für alle freigegeben sind.
+
+### Programme ohne Paket
+
+Kennen die Scanner in `/usr/local` oder `/opt` Programme oder Bibliotheken, ist der Ordner zusätzlich ein Ziel im Inventory, mit seinen Schwachstellen. Das klappt bei Programmen in Go, bei Rust nur mit eingebauten Versionsdaten, bei Bibliotheken von Node.js, Python, PHP, Ruby und Java sowie bei bekannten Programmen wie nginx oder Redis. Alles andere steht nur in der Liste, und seine Schwachstellen kennt Bilgewatch nicht. Der Agent liest diese Ordner einmal am Tag neu ein und überspringt, was sein Benutzer nicht lesen darf. In `/home` und `/root` sucht er nicht.
+
+Wer das für den eigenen Server nicht will, entfernt die beiden Pfade beim Dienst `local-agent` aus der `docker-compose.yml`.
 
 ## Andere Server
 
-Ein Agent prüft stündlich, ob sich auf seinem Server etwas geändert hat, und schickt dann einen Bericht, mindestens aber einmal am Tag. Darin stehen die Paketliste und die fehlenden Updates. Findet er Docker, kommen Images und Container dazu, auch wenn Docker erst später installiert wird. Bilgewatch baut nie eine Verbindung zu diesen Servern auf und kann dort nichts auslösen. Voraussetzung sind Debian ab 11 oder Ubuntu ab 22.04 mit systemd auf amd64.
+Ein Agent prüft stündlich, ob sich auf seinem Server etwas geändert hat, und schickt dann einen Bericht, mindestens aber einmal am Tag. Darin stehen die Paketliste, die fehlenden Updates und die Programme ohne Paket. Findet er Docker, kommen Images und Container dazu, auch wenn Docker erst später installiert wird. Bilgewatch baut nie eine Verbindung zu diesen Servern auf und kann dort nichts auslösen. Voraussetzung sind Debian ab 11 oder Ubuntu ab 22.04 mit systemd auf amd64.
 
 Derselbe Agent läuft im Container `local-agent` auch für den Server, auf dem Bilgewatch selbst installiert ist. Alle Server werden damit auf die gleiche Weise geprüft. Der lokale Agent schaut jede Minute nach neuen Containern und braucht keine Freigabe.
 
@@ -211,7 +225,7 @@ docker compose logs bilgewatch | grep audit:
 - Jeder Server hat ein eigenes Token, von dem Bilgewatch nur den Hash speichert. Es gilt nur von der Adresse, mit der sich der Server angemeldet hat. Meldet er sich von einer anderen, steht das auf dem Dashboard. Die Adresse kommt aus dem Header `X-Real-IP`, den Programme auf dem Bilgewatch-Host fälschen können.
 - Ein übernommener Server kann nur seine eigenen Daten verfälschen, also zum Beispiel Schwachstellen verschweigen. Befehle, die Bilgewatch für ihn anzeigt, sollten auch nur dort ausgeführt werden.
 - Den Installationsbefehl zeigt Bilgewatch an, und er läuft auf dem anderen Server als root. Wer Bilgewatch übernimmt, könnte dort einen veränderten Befehl anzeigen. Bestehende Agenten holen sich nichts, was nicht zu den eingebauten Prüfsummen passt.
-- Der Agent läuft unter einem eigenen Benutzer ohne Rechte. Den Docker-Socket sieht nur ein zweiter Dienst, der als root läuft, aber weder Netzwerk noch Capabilities hat und ausschließlich lesende Abfragen durchlässt. Übertragen werden weder Umgebungsvariablen noch Dateien aus Images. Build-Befehle stehen im Bericht, aber ohne die Werte von Variablen und Build-Argumenten. Erkannte Passwörter darin sind geschwärzt. Eine Garantie ist das nicht, deshalb gehören Passwörter nicht in Build-Befehle.
+- Der Agent läuft unter einem eigenen Benutzer ohne Rechte. Den Docker-Socket sieht nur ein zweiter Dienst, der als root läuft, aber weder Netzwerk noch Capabilities hat und ausschließlich lesende Abfragen durchlässt. Von Programmen ohne Paket überträgt der Agent Pfad, Datum und Version. Übertragen werden weder Umgebungsvariablen noch Dateien aus Images. Build-Befehle stehen im Bericht, aber ohne die Werte von Variablen und Build-Argumenten. Erkannte Passwörter darin sind geschwärzt. Eine Garantie ist das nicht, deshalb gehören Passwörter nicht in Build-Befehle.
 - Unbekannte Hostnamen und seitenübergreifende Schreibzugriffe werden abgelehnt.
 
 Ausgehende Verbindungen:
@@ -223,6 +237,7 @@ Ausgehende Verbindungen:
 | cisa.gov, epss.empiricalsecurity.com, endoflife.date | Bedrohungsdaten und Support-Zeiträume |
 | raw.githubusercontent.com | offizielle Kopie der CISA-Liste, falls cisa.gov den Server abweist |
 | Registries der vorhandenen Images | Suche nach neueren Images und Versionen, Scan von Registry-Images und Kandidaten |
+| hub.docker.com | Hinweise, ob ein Image von Docker Hub noch gepflegt wird |
 | Maven Central | möglich beim Scan von Java-Archiven und `pom.xml` |
 
 Trivys Java-Datenbank und Prüfregeln laden der lokale Agent und die Agenten anderer Server selbst von mirror.gcr.io oder ghcr.io.

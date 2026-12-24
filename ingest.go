@@ -52,6 +52,8 @@ type agentReport struct {
 	Version  string            `json:"version"`
 	Files    map[string][]byte `json:"files,omitempty"`
 
+	Programs []program `json:"programs,omitempty"` // Programs in /usr/local and /opt that no package has
+
 	Updates *updateList `json:"updates,omitempty"` // Empty if the system has no package lists of apt.
 
 	Docker      bool              `json:"docker"`
@@ -417,6 +419,9 @@ func (r *agentReport) check(local bool) error {
 		return err
 	}
 	r.Updates.check()
+	if err := checkPrograms(r.Programs); err != nil {
+		return err
+	}
 	if len(r.Failed) > maxTargets {
 		return errors.New("too many images")
 	}

@@ -258,7 +258,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN "+isNew+" THEN 1 END) new,COUNT(CASE WHEN "+isNew+" AND f.sev>=3 THEN 1 END) new_high"+fromOpen+open+scope)
 	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
-	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
+	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
 	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
@@ -273,7 +273,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 // ---- Targets ----
 
 func (a *App) getTargets(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,t.host_id,COALESCE(u.n,0) urgent,
+	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,`+notice+` notice,`+stuck+` stuck,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,t.host_id,COALESCE(u.n,0) urgent,
 		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.medium,0) medium,COALESCE(c.low,0) low,COALESCE(c.unknown,0) unknown,COALESCE(c.fixable,0) fixable,COALESCE(c.new,0) new,
 		(SELECT s.status FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running') LIMIT 1) scan_status
 		FROM targets t LEFT JOIN (SELECT f.target_id,`+sevCount+`,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN `+isNew+` THEN 1 END) new FROM findings f WHERE 1=1`+open+`GROUP BY f.target_id) c ON c.target_id=t.id
@@ -297,6 +297,11 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	diff := t["diff_ids"].(string)
 	delete(t, "diff_ids")
 	t["containers"] = json.RawMessage(t["containers"].(string))
+	more, err := row(a.db, "SELECT "+notice+" notice,"+stuck+" stuck FROM targets t WHERE t.id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	t["notice"], t["stuck"] = more["notice"], more["stuck"]
 	products, err := rows(a.db, "SELECT p.name,p.version,l.eol,l.latest,l.eol<>'' AND l.eol<=date('now') past,l.eol<>'' AND l.eol<=date('now','+180 days') soon FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=? ORDER BY l.eol='',l.eol", id)
 	if err != nil {
 		return nil, err
@@ -320,7 +325,7 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	// Another image of the same host is a base image if its layers are the start of this image.
 	// The longest match is the nearest base image.
 	if diff != "" {
-		base, err := rows(a.db, `SELECT id,name,length(diff_ids)-length(replace(diff_ids,',',''))+1 layers FROM targets WHERE id<>? AND host_id=? AND present=1 AND diff_ids<>'' AND substr(?,1,length(diff_ids)+1)=diff_ids||',' ORDER BY length(diff_ids) DESC,name LIMIT 1`, id, t["host_id"], diff)
+		base, err := rows(a.db, `SELECT id,name,length(diff_ids)-length(replace(diff_ids,',',''))+1 layers,`+notice+` notice FROM targets t WHERE id<>? AND host_id=? AND present=1 AND diff_ids<>'' AND substr(?,1,length(diff_ids)+1)=diff_ids||',' ORDER BY length(diff_ids) DESC,name LIMIT 1`, id, t["host_id"], diff)
 		if err != nil {
 			return nil, err
 		}

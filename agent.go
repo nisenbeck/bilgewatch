@@ -42,7 +42,7 @@ const agentProtocol = "3"
 
 // agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
 // tells if somebody forgot it.
-const agentRevision = 1
+const agentRevision = 2
 
 func agentVersion() string {
 	return fmt.Sprintf("%s-%s-%s-%d", agentProtocol, trivyHash[:min(8, len(trivyHash))], syftHash[:min(8, len(syftHash))], agentRevision)
@@ -90,6 +90,9 @@ type agent struct {
 	pause            time.Duration
 	bin              string
 	binErr           error
+	programs         []program // See programs.go.
+	places           []string
+	looked           time.Time
 	aptKey           string // The state of the files for aptList.
 	aptList          updateList
 }
@@ -216,6 +219,7 @@ func (g *agent) send(ctx context.Context) error {
 	if g.spool != "" {
 		g.dirs = g.localDirs()
 	}
+	g.lookForPrograms()
 	if g.all {
 		clear(g.state.Images)
 	}
@@ -230,8 +234,8 @@ func (g *agent) send(ctx context.Context) error {
 	for id, f := range g.state.Failed {
 		rep.Failed[id] = f.Text
 	}
-	for _, d := range g.dirs {
-		if s, ok := g.state.Dirs[d]; ok {
+	for _, d := range g.allDirs() {
+		if s, ok := g.state.Dirs[d]; ok && s.ID != "" {
 			rep.Dirs = append(rep.Dirs, imageTarget{Name: d, ImageID: s.ID})
 		}
 	}
@@ -269,24 +273,36 @@ func (g *agent) beat() time.Duration {
 	return resend
 }
 
+// allDirs returns the directories of the user, then the places with programs that have no package.
+func (g *agent) allDirs() []string {
+	return append(slices.Clone(g.dirs), slices.DeleteFunc(slices.Clone(g.places), func(d string) bool { return slices.Contains(g.dirs, d) })...)
+}
+
 // listDirs makes the lists of the directories. Their contents can change, so it does this each day.
 func (g *agent) listDirs(ctx context.Context) {
 	if g.state.Dirs == nil {
 		g.state.Dirs = map[string]dirState{}
 	}
-	maps.DeleteFunc(g.state.Dirs, func(d string, _ dirState) bool { return !slices.Contains(g.dirs, d) })
-	for _, d := range g.dirs {
+	maps.DeleteFunc(g.state.Dirs, func(d string, _ dirState) bool { return !slices.Contains(g.allDirs(), d) })
+	for _, d := range g.allDirs() {
 		if s, ok := g.state.Dirs[d]; ok && !g.again && s.Version == agentVersion() && time.Since(time.Unix(s.Time, 0)) < resend {
 			f, bad := g.state.Failed[s.ID]
-			if _, err := os.Stat(g.listFile(s.ID)); err == nil || bad && !f.again() {
+			if _, err := os.Stat(g.listFile(s.ID)); err == nil || s.ID == "" || bad && !f.again() {
 				continue
 			}
 		}
 		rep, err := g.prepare(ctx, 0, func(ctx context.Context, tmp string) (imageReport, error) {
+			if !slices.Contains(g.dirs, d) {
+				return g.app.listProgramDir(ctx, tmp, filepath.Join(g.root, d))
+			}
 			return g.app.listDir(ctx, tmp, filepath.Join(g.scanDir, d))
 		})
 		if ctx.Err() != nil {
 			return
+		}
+		if err == nil && !slices.Contains(g.dirs, d) && rep.empty() {
+			g.state.Dirs[d] = dirState{"", now(), agentVersion()}
+			continue
 		}
 		if err == nil {
 			rep.ImageID, err = contentHash(d, rep)
@@ -315,6 +331,15 @@ func contentHash(dir string, rep imageReport) (string, error) {
 	for _, c := range list.Components {
 		all = append(all, fmt.Sprintf("%q", c))
 	}
+	var programs struct{ Artifacts []syftArtifact }
+	if rep.Programs != nil {
+		if err := json.Unmarshal(rep.Programs, &programs); err != nil {
+			return "", err
+		}
+	}
+	for _, p := range programs.Artifacts {
+		all = append(all, fmt.Sprintf("%q", p))
+	}
 	slices.Sort(all)
 	b, err := json.Marshal([]any{dir, all, rep.Checks})
 	return "sha256:" + hashOf(string(b)), err
@@ -341,7 +366,7 @@ func (g *agent) save() error { return writePrivate(g.path("state.json"), g.state
 
 // collect reads the system. An error of Docker is part of the report and does not stop the agent.
 func (g *agent) collect(ctx context.Context) (agentReport, error) {
-	rep := agentReport{Hostname: hostname(), Kernel: runningKernel(), Version: agentVersion(), Files: map[string][]byte{}}
+	rep := agentReport{Hostname: hostname(), Kernel: runningKernel(), Version: agentVersion(), Files: map[string][]byte{}, Programs: g.programs}
 	for name, limit := range agentFiles {
 		f, err := os.Open(filepath.Join(g.root, name))
 		if errors.Is(err, os.ErrNotExist) {

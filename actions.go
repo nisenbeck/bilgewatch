@@ -105,6 +105,9 @@ func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if out["bases"], err = a.baseActions(imgs, bases, q.Get("scope") == "in_use"); err != nil {
 		return nil, err
 	}
+	if out["abandoned"], err = a.abandonedImages(imgs, bases, hostSQL(q), q.Get("scope") == "in_use"); err != nil {
+		return nil, err
+	}
 	out["cleanup"], err = a.cleanup(imgs, bases, q)
 	return out, err
 }

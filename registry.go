@@ -460,6 +460,9 @@ func (a *App) checkRegistries(ctx context.Context) {
 	}
 	defer a.updating.Unlock()
 	a.checkUpdates(ctx)
+	if err := a.checkNotices(ctx); err != nil {
+		log.Printf("notices of the makers: %v", err)
+	}
 	if err := a.checkUpgrades(ctx); err != nil {
 		log.Printf("newer versions: %v", err)
 	}

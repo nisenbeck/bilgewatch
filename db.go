@@ -125,6 +125,9 @@ CREATE INDEX audit_at ON audit(at);
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
+// A database from an earlier version does not have this table. It has only data that the next check finds again.
+const notices = "CREATE TABLE IF NOT EXISTS image_notices(target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE, checked INTEGER NOT NULL, text TEXT NOT NULL)"
+
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-32000)&_txlock=immediate")
 	if err != nil {
@@ -132,6 +135,10 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(6)
 	if err := prepareDB(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(notices); err != nil {
 		db.Close()
 		return nil, err
 	}

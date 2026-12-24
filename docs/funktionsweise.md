@@ -51,7 +51,7 @@ Die Pfeile zeigen, wer die Verbindung aufbaut oder die Daten weitergibt. Von Bil
 | Dienst | Aufgabe | Zugriff |
 |---|---|---|
 | `bilgewatch` | Oberfläche, Vergleich mit den Schwachstellendaten, Datenbank | Internet, eigene Daten. Kein Docker, keine Dateien des Servers |
-| `local-agent` | Liest den eigenen Server ein | Docker nur über den Proxy, Paketdaten nur lesend |
+| `local-agent` | Liest den eigenen Server ein | Docker nur über den Proxy, Paketdaten, `/usr/local` und `/opt` nur lesend |
 | `docker-proxy` | Lässt lesende Abfragen an Docker durch und entfernt Umgebungsvariablen | Docker-Socket, kein Netzwerk |
 | `agents` | Nimmt Berichte anderer Server an, prüft sie und legt sie ab | Als einziger ohne SSO erreichbar, keine Datenbank |
 | `backup` | Schreibt die Sicherungen | Ordner `backup/`, kein Netzwerk |
@@ -65,7 +65,7 @@ sequenceDiagram
     participant D as Schwachstellendaten
 
     A->>A: Pakete, Images und Container lesen
-    A->>B: Bericht mit Paketliste, Containern und fehlenden Updates
+    A->>B: Bericht mit Paketliste, Containern, fehlenden Updates und Programmen ohne Paket
     loop für jedes neue Image
         A->>A: Inhalt mit Trivy und Syft auflisten, nach Secrets suchen
         A->>B: Liste des Images

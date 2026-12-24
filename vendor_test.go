@@ -97,11 +97,11 @@ func TestAgentBehind(t *testing.T) {
 // agentCode is the hash of the files with the code of the agent. If this test fails, you changed one of them:
 // 1. If the servers must get the change, add 1 to agentRevision.
 // 2. Then put the new hash here.
-const agentCode = "4bcd4561b2c92eed"
+const agentCode = "4c0806b3b804fece"
 
 func TestAgentRevision(t *testing.T) {
 	all := ""
-	for _, f := range []string{"agent.go", "docker.go", "updates.go"} {
+	for _, f := range []string{"agent.go", "docker.go", "updates.go", "programs.go"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

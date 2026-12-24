@@ -184,8 +184,10 @@ func uiData(a *App) error {
 	} {
 		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
 		add(a.keepUpdates(int64(id), agentReport{Token: []string{"", "t1"}[id], Updates: l, Kernel: "6.12.1-amd64",
-			Files: map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
+			Programs: [][]program{{{Path: "/usr/local/bin/cup", Time: n - 30*day}}, {{Path: "/usr/local/bin/caddy", Time: n - 90*day, Module: "example.org/caddy", Version: "v2.9.1"}, {Path: "/opt/tool/tool", Time: n}}}[id],
+			Files:    map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
 	}
+	add(exec("INSERT INTO image_notices VALUES(3,?,'This registry is no longer maintained.')", n))
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

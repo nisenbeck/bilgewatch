@@ -82,12 +82,13 @@ type hostUpdates struct {
 	Kernel    string      `json:"kernel"`
 	NewKernel string      `json:"new_kernel"`
 	List      *updateList `json:"list"`
+	Programs  []program   `json:"programs"`
 }
 
 func (a *App) updatesFile(id int64) string { return filepath.Join(a.hostDir(id), "updates.json") }
 
 func (a *App) keepUpdates(id int64, rep agentReport) error {
-	return writePrivate(a.updatesFile(id), hostUpdates{rep.Token, rep.Kernel, newerKernel(rep), rep.Updates})
+	return writePrivate(a.updatesFile(id), hostUpdates{rep.Token, rep.Kernel, newerKernel(rep), rep.Updates, rep.Programs})
 }
 
 func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
@@ -104,7 +105,7 @@ func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
 				u = hostUpdates{}
 			}
 		}
-		h["list"], h["kernel"], h["new_kernel"] = u.List, u.Kernel, u.NewKernel
+		h["list"], h["kernel"], h["new_kernel"], h["programs"] = u.List, u.Kernel, u.NewKernel, u.Programs
 		h["old_list"] = u.List != nil && time.Since(time.Unix(u.List.Time, 0)) > oldLists
 	}
 	return hs, nil
