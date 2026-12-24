@@ -221,6 +221,8 @@ const (
 	// urgent: known attacks, or high severity with a high probability of an attack.
 	urgent = "(f.class='vuln' AND (r.kev=1 OR (f.sev>=3 AND r.epss>=0.1)))"
 	// noSource: the distribution has a fix, but the host cannot get it with an update. See limitFixes.
+	// upstream: only the maker of the image can use the fixed version of a program or library.
+	upstream = "(f.class='vuln' AND f.fixed<>'' AND f.location<>'' AND t.kind<>'dir')"
 	noSource = "(f.status LIKE 'fixed in %')"
 	isNew    = "(f.baseline=0 AND f.first_seen>=unixepoch()-7*86400)"
 	fromOpen = " FROM findings f JOIN targets t ON t.id=f.target_id JOIN rules r ON r.id=f.rule WHERE t.present=1 AND t.enabled=1 "
@@ -254,10 +256,10 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"COUNT(DISTINCT CASE WHEN "+urgent+" THEN f.rule END) urgent,COUNT(DISTINCT CASE WHEN r.kev=1 THEN f.rule END) kev,"+
 		"COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,"+
 		"COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN "+isNew+" THEN 1 END) new,COUNT(CASE WHEN "+isNew+" AND f.sev>=3 THEN 1 END) new_high"+fromOpen+open+scope)
-	many("split", "SELECT f.fixed='' AND f.class='vuln' nofix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
+	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
-	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+	many("fix_first", "SELECT f.rule,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
@@ -473,7 +475,9 @@ func filter(q url.Values) (string, []any, error) {
 	case "no_source":
 		w += " AND " + noSource
 	case "can":
-		w += " AND NOT(f.fixed='' AND f.class='vuln')"
+		w += " AND NOT(f.fixed='' AND f.class='vuln') AND NOT " + upstream
+	case "upstream":
+		w += " AND " + upstream
 	}
 	if s := q.Get("pkg"); s != "" {
 		w += " AND f.pkg=?"
@@ -558,7 +562,7 @@ func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, err
 		}
 		out["items"], err = rows(a.db, `SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,MAX(r.cvss) cvss,COUNT(DISTINCT f.target_id) targets,
-			COUNT(*) findings,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,MAX(`+noSource+`) no_source,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
+			COUNT(*) findings,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX(`+noSource+`) no_source,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
 		return out, err
 	}
 	if out["total"], err = row(a.db, "SELECT COUNT(*) n"+from+w, args...); err != nil {
@@ -632,7 +636,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
-	w, args := " WHERE t.present=1"+hostSQL(q), []any{}
+	w, args := " WHERE t.present=1"+viewSQL(q), []any{}
 	if s := q.Get("target"); s != "" {
 		w = " WHERE (t.present=1 OR t.kind='candidate') AND p.target_id=?"
 		args = append(args, s)

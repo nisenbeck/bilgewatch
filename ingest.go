@@ -74,7 +74,7 @@ type imageReport struct {
 // The next functions stop before Go makes objects from the text: "{}," has 3 bytes, but the object for a
 // container has more than 300. Without this limit, a small upload could use all memory.
 func (r *agentReport) UnmarshalJSON(b []byte) error {
-	if manyValues(b, 400000) {
+	if manyValues(b, maxValues) {
 		return errors.New("too many values")
 	}
 	type plain agentReport
@@ -129,6 +129,7 @@ var agentFiles = map[string]int64{"etc/os-release": 64 << 10, "etc/debian_versio
 const (
 	maxUpload      = 16 << 20 // Compressed
 	maxReport      = 64 << 20
+	maxValues      = 400000
 	maxTargets     = 2000 // Images, and also containers.
 	reportInterval = 5 * time.Minute
 )
@@ -415,9 +416,7 @@ func (r *agentReport) check(local bool) error {
 	if err := checkFiles(r.Files); err != nil && !(local && len(r.Files) == 0) {
 		return err
 	}
-	if err := r.Updates.check(); err != nil {
-		return err
-	}
+	r.Updates.check()
 	if len(r.Failed) > maxTargets {
 		return errors.New("too many images")
 	}

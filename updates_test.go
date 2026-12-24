@@ -67,13 +67,21 @@ func TestFindUpdates(t *testing.T) {
 	if len(l.Orphans) != 1 || l.Orphans[0] != (orphan{"libssl1.1", "1.1.1w"}) {
 		t.Fatal(l.Orphans)
 	}
-	if err := l.check(); err != nil {
-		t.Fatal(err)
+	n := len(l.Items)
+	if l.check(); len(l.Items) != n || len(l.Orphans) != 1 {
+		t.Fatal("the check removes good entries", l)
 	}
 	// A new version comes with the next report, and a file that is not readable is an error and not "no updates".
 	write(lists+"trixie-security_main_binary-amd64_Packages", pkg("curl", "amd64", "1.2"))
 	if l := g.updates(status); l.Items[0].Version != "1.2" {
 		t.Fatal(l.Items[0])
+	}
+	// Each "apt-get update" fails: the folder is new, but the files of the sources are old.
+	write(lists+"trixie_InRelease", "Label: Debian\nSuite: stable\nDate: "+time.Now().Add(-9*24*time.Hour).UTC().Format(time.RFC1123)+"\n")
+	for range 2 {
+		if l := g.updates(status); l.good() || time.Since(time.Unix(l.Time, 0)) > 10*24*time.Hour {
+			t.Fatal(l.Time)
+		}
 	}
 	write(lists+"other_main_binary-amd64_Packages.lz4", "x")
 	if l := g.updates(status); !strings.Contains(l.Error, ".lz4") || len(l.Items) > 0 {
@@ -84,7 +92,7 @@ func TestFindUpdates(t *testing.T) {
 func TestLimitFixes(t *testing.T) {
 	vuln := func(pkg, fixed string) rVuln { return rVuln{PkgName: pkg, FixedVersion: fixed, Status: "fixed"} }
 	get := func(l *updateList) (out []string) {
-		rep := &Report{Results: []rResult{{Class: "os-pkgs", Vulns: []rVuln{vuln("curl", "1.1"), vuln("curl", "1.2"), vuln("libssl1.1", "3.5.6"), vuln("other", "2:1.0"), vuln("none", "")}}, {Class: "lang-pkgs", Vulns: []rVuln{vuln("lib", "9")}}}}
+		rep := &Report{Results: []rResult{{Class: "os-pkgs", Vulns: []rVuln{vuln("curl", "1.1"), vuln("curl", "1.2"), vuln("libssl1.1", "3.5.6"), vuln("other", "2:1.0"), vuln("none", ""), vuln("linux-image-6.12.121+deb13-amd64", "6.12.122-1")}}, {Class: "lang-pkgs", Vulns: []rVuln{vuln("lib", "9")}}}}
 		l.limitFixes(rep)
 		for _, r := range rep.Results {
 			for _, v := range r.Vulns {
@@ -94,10 +102,10 @@ func TestLimitFixes(t *testing.T) {
 		return out
 	}
 	l := &updateList{Time: now(), Items: []aptUpdate{{Name: "curl:amd64", Version: "1.1+deb13u1"}, {Name: "other", Version: "0.9"}}}
-	if got := strings.Join(get(l), ","); got != "1.1,,,2:1.0,,9" {
+	if got := strings.Join(get(l), ","); got != "1.1,,,2:1.0,,6.12.122-1,9" {
 		t.Fatal(got)
 	}
-	all := "1.1,1.2,3.5.6,2:1.0,,9"
+	all := "1.1,1.2,3.5.6,2:1.0,,6.12.122-1,9"
 	l.Time = now() - 5*86400 // Old lists prove nothing.
 	if got := strings.Join(get(l), ","); got != all || strings.Join(get(nil), ",") != all {
 		t.Fatal(got)
@@ -146,7 +154,64 @@ func TestUpdatesFromHost(t *testing.T) {
 	if s := x.admin("GET", "/api/updates", "", 200); !strings.Contains(s, `"version":"3.5.2"`) || !strings.Contains(s, `"list":null`) {
 		t.Fatal(s)
 	}
-	rep.Updates.Items[0].Name = "x; reboot"
+	// A name that is not valid must not stop the reports of the host, but it must not come to the page.
+	rep.Updates = &updateList{Time: now() + 9e6, Items: []aptUpdate{{Name: "x; reboot", Installed: "1", Version: "2"}}, Orphans: []orphan{{"vendor_tool", "1.0"}, {"y", "$(z)"}}}
 	x.ingest.last = map[string]time.Time{}
-	x.send("/v1/report", packed(rep), 400, auth...)
+	x.send("/v1/report", packed(rep), 200, auth...)
+	if s := x.admin("GET", "/api/updates", "", 200); !strings.Contains(s, `"items":[],"orphans":[{"name":"vendor_tool","version":"1.0"}]`) || !strings.Contains(s, `"old_list":false`) {
+		t.Fatal(s)
+	}
+}
+
+func TestUpdatesOfBadHost(t *testing.T) {
+	x := hostsApp(t)
+	x.enroll(tokenA, "192.0.2.7", "web1")
+	x.enroll(tokenB, "192.0.2.8", "web2")
+	x.admin("PATCH", "/api/hosts/1", `{"accept":true}`, 200)
+	x.admin("PATCH", "/api/hosts/2", `{"accept":true}`, 200)
+	send := func(token, ip, updates string) {
+		b, _ := json.Marshal(testReport(dpkg))
+		x.ingest.last = map[string]time.Time{}
+		x.send("/v1/report", packed([]byte(strings.TrimSuffix(string(b), "}")+`,"updates":`+updates+"}")), 200, "Authorization", "Bearer "+token, "X-Real-IP", ip)
+	}
+	send(tokenA, "192.0.2.7", `{"time":1}`) // Without the lists
+	send(tokenB, "192.0.2.8", `{"time":1,"items":[{"name":"curl","installed":"1","version":"2"}]}`)
+	if s := x.admin("GET", "/api/updates", "", 200); strings.Contains(s, `"items":null`) || !strings.Contains(s, `"version":"2"`) {
+		t.Fatal(s)
+	}
+	os.WriteFile(x.a.updatesFile(1), []byte("{"), 0o600)
+	if s := x.admin("GET", "/api/updates", "", 200); !strings.Contains(s, `"version":"2"`) {
+		t.Fatal(s)
+	}
+}
+
+// The ingest is on the internet. Its files must never become data of this server, the host 0.
+func TestNoLocalFilesFromIngest(t *testing.T) {
+	x := hostsApp(t)
+	for _, name := range []string{"report-0", "report-00", "report-000", "image-0-" + strings.Repeat("A", 26), "image-00-" + strings.Repeat("A", 26), "refused-00"} {
+		b, _ := json.Marshal(testReport(dpkg))
+		os.WriteFile(filepath.Join(x.a.cfg.AgentIn, name+".json"), b, 0o600)
+		x.a.readSpool(x.a.cfg.AgentIn, false)
+		if _, err := os.Stat(x.a.hostDir(0)); err == nil {
+			t.Fatalf("%s became data of this server", name)
+		}
+		if es, _ := os.ReadDir(x.a.cfg.AgentIn); len(es) > 0 {
+			t.Fatalf("%s stays in the folder", name)
+		}
+	}
+}
+
+func TestKernelSourceName(t *testing.T) {
+	const kernel = "6.12.122+deb13-amd64"
+	pkg := func(name, source string) string {
+		return "Package: linux-image-" + name + "\nSource: " + source + "\nVersion: 1\n\n"
+	}
+	old := pkg("6.12.121+deb13-amd64", "linux-signed-amd64 (6.12.121+1)")
+	in := old + pkg(kernel, "linux-signed-amd64 (6.12.122+1~bpo12+1)") + old
+	if got, want := string(kernelSourceName([]byte(in), kernel)), old+pkg(kernel, "linux (6.12.122-1~bpo12+1)")+old; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	if got := string(kernelSourceName([]byte(old), kernel)); got != old {
+		t.Fatal(got)
+	}
 }

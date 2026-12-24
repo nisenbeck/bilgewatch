@@ -182,7 +182,7 @@ func uiData(a *App) error {
 		{Time: n - 9*day, Items: []aptUpdate{{Name: "docker-ce", Installed: "5:28.0.1-1~debian.13~trixie", Version: "5:29.1.3-1~debian.13~trixie", Held: true}, {Name: "openssl", Installed: "3.5.1-1", Version: "3.5.2-1~deb13u1", Security: true}}, Orphans: []orphan{{"libssl1.1", "1.1.1w-0+deb11u1"}}},
 	} {
 		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
-		add(writePrivate(a.hostFile(int64(id)), agentReport{Token: []string{"", "t1"}[id], Updates: l, Kernel: "6.12.1-amd64",
+		add(a.keepUpdates(int64(id), agentReport{Token: []string{"", "t1"}[id], Updates: l, Kernel: "6.12.1-amd64",
 			Files: map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
 	}
 	add(applyIgnores(a.db))

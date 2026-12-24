@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -50,29 +52,23 @@ type aptUpdate struct {
 }
 
 var (
-	debName    = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,150}(:[a-z0-9-]{1,20})?$`)
+	debName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._-]{0,150}(:[a-z0-9-]{1,20})?$`)
 	debVersion = regexp.MustCompile(`^[A-Za-z0-9.+:~-]{1,150}$`)
 )
 
-func (l *updateList) check() error {
+// check removes what is not valid. The packages of the host are more important, so the report stays good.
+func (l *updateList) check() {
 	if l == nil {
-		return nil
+		return
 	}
 	l.Error = cutText(controlChar.ReplaceAllString(l.Error, " "), 300)
-	if max(len(l.Items), len(l.Orphans)) > maxUpdates || l.Time < 0 || l.Time > now()+86400 {
-		return errors.New("the list of updates is not valid")
-	}
-	for _, u := range l.Items {
-		if !debName.MatchString(u.Name) || !debVersion.MatchString(u.Installed) || !debVersion.MatchString(u.Version) {
-			return fmt.Errorf("the update %.80q is not valid", u.Name)
-		}
-	}
-	for _, o := range l.Orphans {
-		if !debName.MatchString(o.Name) || !debVersion.MatchString(o.Version) {
-			return fmt.Errorf("the package %.80q is not valid", o.Name)
-		}
-	}
-	return nil
+	l.Time = max(0, min(l.Time, now()))
+	l.Items = slices.DeleteFunc(append([]aptUpdate{}, l.Items[:min(len(l.Items), maxUpdates)]...), func(u aptUpdate) bool {
+		return !debName.MatchString(u.Name) || !debVersion.MatchString(u.Installed) || !debVersion.MatchString(u.Version)
+	})
+	l.Orphans = slices.DeleteFunc(append([]orphan{}, l.Orphans[:min(len(l.Orphans), maxUpdates)]...), func(o orphan) bool {
+		return !debName.MatchString(o.Name) || !debVersion.MatchString(o.Version)
+	})
 }
 
 type installedPkg struct {
@@ -103,6 +99,7 @@ func (g *agent) updates(status []byte) *updateList {
 	}
 	if hash := hashOf(key); hash == g.aptKey {
 		list.Items, list.Orphans, list.Error = g.aptList.Items, g.aptList.Orphans, g.aptList.Error
+		list.Time = min(list.Time, g.aptList.Time)
 	} else {
 		var err error
 		if list.Items, list.Orphans, err = findUpdates(files, rules, status); errors.Is(err, errNoLists) {
@@ -110,7 +107,20 @@ func (g *agent) updates(status []byte) *updateList {
 		} else if err != nil {
 			list.Error = err.Error()
 		}
+		// The folders also change if "apt-get update" fails. The files of the sources then become too old: Debian and
+		// Ubuntu sign them again at least each week.
+		newest := time.Time{}
+		for _, f := range files {
+			if t, err := time.Parse(time.RFC1123, releaseHead(f)["Date"]); err == nil && t.After(newest) {
+				newest = t
+			}
+		}
 		g.aptKey, g.aptList = hash, *list
+		g.aptList.Time = math.MaxInt64
+		if !newest.IsZero() && time.Since(newest) > 7*24*time.Hour {
+			g.aptList.Time = newest.Unix()
+		}
+		list.Time = min(list.Time, g.aptList.Time)
 	}
 	return list
 }
@@ -201,21 +211,7 @@ func listSource(list string, files []string) (prio int, security bool) {
 		}
 	}
 	prio = 500
-	f, err := os.Open(release)
-	if err != nil {
-		return prio, false
-	}
-	defer f.Close()
-	head := map[string]string{}
-	for s := bufio.NewScanner(io.LimitReader(f, 64<<10)); s.Scan(); {
-		k, v, ok := strings.Cut(s.Text(), ":")
-		if strings.HasPrefix(k, "MD5Sum") || strings.HasPrefix(k, "SHA") {
-			break
-		}
-		if ok {
-			head[k] = strings.TrimSpace(v)
-		}
-	}
+	head := releaseHead(release)
 	if head["NotAutomatic"] == "yes" {
 		prio = 1
 		if head["ButAutomaticUpgrades"] == "yes" {
@@ -223,6 +219,29 @@ func listSource(list string, files []string) (prio int, security bool) {
 		}
 	}
 	return prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security")
+}
+
+// releaseHead reads the first lines of a Release file. It is empty for all other files.
+func releaseHead(name string) map[string]string {
+	head := map[string]string{}
+	if !strings.HasSuffix(name, "_InRelease") && !strings.HasSuffix(name, "_Release") {
+		return head
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return head
+	}
+	defer f.Close()
+	for s := bufio.NewScanner(io.LimitReader(f, 64<<10)); s.Scan(); {
+		k, v, ok := strings.Cut(s.Text(), ":")
+		if k == "MD5Sum" || strings.HasPrefix(k, "SHA") {
+			break
+		}
+		if ok {
+			head[k] = strings.TrimSpace(v)
+		}
+	}
+	return head
 }
 
 func readList(name string, each func(map[string]string)) error {
@@ -380,7 +399,8 @@ func (l *updateList) limitFixes(rep *Report) {
 		}
 		for j := range rep.Results[i].Vulns {
 			v := &rep.Results[i].Vulns[j]
-			if v.FixedVersion == "" {
+			// The next kernel is a package with a new name, so the list never has an update for this one.
+			if v.FixedVersion == "" || kernelRelease.MatchString(v.PkgName) {
 				continue
 			}
 			// The fixed version is the one of the source package. Some binary packages have a different epoch.
@@ -414,20 +434,36 @@ func newerKernel(rep agentReport) string {
 
 // ---- API ----
 
-// getUpdates reads the last report of each host, so the lists need no table in the database.
+// hostUpdates is a small file for each host. A full report is large, and the pages need this data for all hosts.
+type hostUpdates struct {
+	Token     string      `json:"token"`
+	Kernel    string      `json:"kernel"`
+	NewKernel string      `json:"new_kernel"`
+	List      *updateList `json:"list"`
+}
+
+func (a *App) updatesFile(id int64) string { return filepath.Join(a.hostDir(id), "updates.json") }
+
+func (a *App) keepUpdates(id int64, rep agentReport) error {
+	return writePrivate(a.updatesFile(id), hostUpdates{rep.Token, rep.Kernel, newerKernel(rep), rep.Updates})
+}
+
 func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.version NOT LIKE ?||'-%' old_agent,t.id target_id FROM (SELECT id,name,version FROM hosts WHERE state='active' UNION ALL SELECT 0,?,?||'-') h
-		LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 ORDER BY h.id>0,h.name`, agentProtocol, a.cfg.HostLabel, agentProtocol)
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.version NOT LIKE ?||'-%' old_agent,h.last_report,h.last_report<unixepoch()-?*3600 silent,t.id target_id FROM (SELECT id,name,version,last_report FROM hosts WHERE state='active' UNION ALL SELECT 0,?,?||'-',unixepoch()) h
+		LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 ORDER BY h.id>0,h.name`, agentProtocol, silentHours, a.cfg.HostLabel, agentProtocol)
 	if err != nil {
 		return nil, err
 	}
 	for _, h := range hs {
-		rep, err := a.hostReport(h["id"].(int64))
-		if err != nil && !errors.Is(err, errNoReport) {
-			return nil, err
+		id, u := h["id"].(int64), hostUpdates{}
+		if b, err := os.ReadFile(a.updatesFile(id)); err == nil {
+			err = json.Unmarshal(b, &u)
+			if err != nil || !a.ownFile(id, u.Token) { // One bad file must not stop the page for the other hosts.
+				u = hostUpdates{}
+			}
 		}
-		h["list"], h["kernel"], h["new_kernel"] = rep.Updates, rep.Kernel, newerKernel(rep)
-		h["old_list"] = rep.Updates != nil && time.Since(time.Unix(rep.Updates.Time, 0)) > oldLists
+		h["list"], h["kernel"], h["new_kernel"] = u.List, u.Kernel, u.NewKernel
+		h["old_list"] = u.List != nil && time.Since(time.Unix(u.List.Time, 0)) > oldLists
 	}
 	return hs, nil
 }

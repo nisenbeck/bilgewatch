@@ -127,7 +127,7 @@ flowchart TD
 | Fixed upstream | Bei fremden Images auf eine neue Version des Herstellers warten. Im eigenen Projekt die Abhängigkeit aktualisieren |
 | Fix not in sources | Meist ein Rest aus einem älteren Release. Steht das Paket unter Host updates bei "Without a source", kann es weg, falls es niemand braucht. Sonst kommt das Update oft wenige Stunden später |
 
-Die Prüfung der Paketquellen setzt aktuelle Paketlisten voraus. Fehlen sie oder sind sie älter als drei Tage, übernimmt Bilgewatch die Angabe aus den Schwachstellendaten.
+Die Prüfung der Paketquellen setzt aktuelle Paketlisten voraus. Fehlen sie oder sind sie älter als drei Tage, übernimmt Bilgewatch die Angabe aus den Schwachstellendaten. Das gilt auch für den Kernel, denn ein neuer Kernel ist für apt ein neues Paket und kein Update des alten.
 
 ## Wo die Daten liegen
 

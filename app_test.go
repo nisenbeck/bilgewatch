@@ -69,6 +69,12 @@ func TestInactiveKernel(t *testing.T) {
 	}{
 		{"linux-modules-7.0.0-34-generic", "linux-hwe-7.0", run, true},
 		{"linux-modules-7.0.0-56-generic", "linux-hwe-7.0", run, false},
+		{"linux-image-6.12.122+deb13-amd64", "linux", "6.12.122+deb13-amd64", false},
+		{"linux-headers-6.12.122+deb13-common", "linux", "6.12.122+deb13-amd64", false},
+		{"linux-image-6.12.121+deb13-amd64", "linux", "6.12.122+deb13-amd64", true},
+		{"linux-image-6.12.90+deb13-amd64", "linux", "6.12.90+deb13.1-amd64", true},
+		{"linux-image-6.1.0-28-amd64", "linux", "6.1.0-28-amd64", false},
+		{"linux-image-6.12.1-own", "linux", "6.12.1-own", false},
 		{"linux-libc-dev", "linux", run, true},
 		{"linux-libc-dev", "linux", "", true},
 		{"kernel-headers", "kernel", "", true},

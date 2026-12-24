@@ -56,7 +56,7 @@ Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. W
 
 - Eine CVE in einem Quellpaket eines Ziels ist ein Finding. `trivy` auf der Kommandozeile zählt jedes Binärpaket einzeln und meldet deshalb mehr.
 - "Fix available" heißt, dass die Distribution ein Paket mit dem Fix hat. "Fixed upstream" steht bei Programmen und Bibliotheken in einem Image, für die es zwar eine korrigierte Version gibt, die der Hersteller des Images aber erst übernehmen muss.
-- Kernel-CVEs erscheinen nur für den laufenden Kernel des Hosts. In Images stammen sie aus Header-Paketen und werden weggelassen. Die Übersicht des Ziels nennt die Anzahl.
+- Kernel-CVEs erscheinen nur für den laufenden Kernel des Hosts. Auf Debian sind das oft mehrere hundert ohne Fix, weil Debian viele davon offen lässt. In Images stammen sie aus Header-Paketen und werden weggelassen. Die Übersicht des Ziels nennt die Anzahl.
 - Tragen mehrere Tags dasselbe Image, ist jeder Tag ein eigenes Ziel.
 - "New" sind Findings, die nach dem ersten Scan eines Ziels dazugekommen sind.
 
@@ -82,7 +82,7 @@ Der Agent vergleicht die Paketlisten von apt mit den installierten Paketen. Er s
 echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic
 ```
 
-Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installiert aber nichts. Sind die Listen älter als drei Tage, steht "Old lists" am Server, denn dann können Updates fehlen.
+Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installiert aber nichts. Sind die Listen älter als drei Tage, steht "Old lists" am Server, denn dann können Updates fehlen. Das gilt auch, wenn `apt-get update` zwar läuft, aber scheitert: Hat die Distribution die geladenen Listen vor mehr als sieben Tagen signiert, zählt dieses Datum.
 
 - "Security" heißt, dass das Update aus einer Sicherheitsquelle der Distribution kommt.
 - "On hold" sind Pakete mit `apt-mark hold` oder mit eigener Regel in `/etc/apt/preferences.d`. Sie zählen nicht als fehlend.

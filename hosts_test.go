@@ -145,9 +145,9 @@ func TestHostLife(t *testing.T) {
 	if n := x.count("SELECT COUNT(*) FROM scans WHERE status='queued'"); n != 1 {
 		t.Error("scans:", n)
 	}
-	root, kernel, err := x.a.hostRoot(1, t.TempDir())
-	if b, _ := os.ReadFile(root + "/var/lib/dpkg/status"); err != nil || string(b) != dpkg || kernel != "6.12.1" {
-		t.Error(err, kernel, string(b))
+	root, rep, err := x.a.hostRoot(1, t.TempDir())
+	if b, _ := os.ReadFile(root + "/var/lib/dpkg/status"); err != nil || string(b) != dpkg || rep.Kernel != "6.12.1" {
+		t.Error(err, rep.Kernel, string(b))
 	}
 
 	// The same list again starts no scan, and a different list starts one.

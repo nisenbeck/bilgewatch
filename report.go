@@ -209,7 +209,7 @@ type Normalized struct {
 }
 
 var (
-	kernelRelease = regexp.MustCompile(`\d+\.\d+\.\d+-\d+`)
+	kernelRelease = regexp.MustCompile(`\d+\.\d+\.\d+(-\d+|\+[a-z]+\d+([.+]\d+)*)`) // 6.8.0-90, and 6.12.122+deb13 since Debian 13
 	kernelSource  = regexp.MustCompile(`^(linux|kernel)(-headers|-hwe.*|-signed.*|-latest|-\d.*)?$`)
 )
 
@@ -221,7 +221,7 @@ func inactiveKernel(pkg, src, running string) bool {
 		return false
 	}
 	want := kernelRelease.FindString(running)
-	return want == "" || kernelRelease.FindString(pkg) != want
+	return running == "" || !strings.HasSuffix(pkg, "-"+running) && (want == "" || kernelRelease.FindString(pkg) != want)
 }
 
 func (p rPackage) fullVersion() string {

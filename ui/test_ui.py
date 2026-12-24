@@ -391,6 +391,34 @@ def test_agent_update(open_page):
     expect(page.locator("main pre")).to_contain_text("sudo ./bilgewatch-agent update")
 
 
+def test_host_without_data(open_page):
+    page = open_page("#/target/22")
+    expect(page.locator("main")).to_contain_text("The host sent its last report 5 d ago.")
+    expect(page.locator("main")).to_contain_text("The agent on this host is old and sends no updates.")
+    page = open_page("#/target/22?tab=updates")
+    expect(page.locator("main .note")).to_contain_text("Update the agent.")
+    expect(page.locator("main")).not_to_contain_text("No updates are missing")
+
+
+def test_exception_for_one_target(open_page):
+    """From a list by CVE, the user must select if the exception is for one target or for all."""
+    page = open_page("#/findings")
+    page.click('main a:text-is("CVE-2026-0001"), main button:text-is("CVE-2026-0001")')
+    page.click("dialog summary:has-text('Add an exception')")
+    places = page.locator('dialog label:has-text("Applies to") select')
+    expect(places).to_have_value("")
+    expect(places.locator('option:has-text("Only web1")')).to_have_count(1)
+
+
+def test_focus_after_menu(open_page):
+    page = open_page("#/")
+    page.focus('nav a:text-is("Findings")')
+    page.keyboard.press("Enter")
+    expect(page.locator("main h1")).to_have_text("Findings")
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.querySelector('main').contains(document.activeElement)")
+
+
 def test_own_server_in_hosts(open_page):
     page = open_page("#/hosts")
     own = page.locator("main tbody tr").nth(0)
@@ -456,11 +484,11 @@ def test_accept_new_host_after_copy(open_page):
 
 def test_host_updates(open_page):
     page = open_page("#/updates")
-    hosts, items = page.locator("main .card").nth(1), page.locator("main .card").nth(2)
+    hosts, items = page.locator("main .card").nth(0), page.locator("main .card").nth(3)
     expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists.*Restart needed", re.S), "1", "1", "1", "1", "9 d ago"])
     expect(hosts.locator('tr:has-text("mail")')).to_contain_text("No data")
     expect(hosts.locator('tr:has-text("docker-host")')).not_to_contain_text("Restart needed")
-    expect(page.locator("main pre")).to_contain_text("APT::Periodic::Update-Package-Lists")
+    expect(page.locator("main pre")).to_have_text([re.compile("apt-get upgrade"), re.compile("APT::Periodic::Update-Package-Lists")])
     expect(items.locator("tbody tr")).to_have_count(4)
     expect(items.locator("tbody tr").nth(0)).to_contain_text(re.compile("curl.*Security", re.S))
     expect(items.locator('tr:has-text("docker-ce")')).to_contain_text("On hold")
@@ -488,10 +516,12 @@ def test_kinds_of_fixes(open_page):
 def test_host_advice(open_page):
     """Updates do not correct the findings of a package from an older release."""
     page = open_page("#/target/21")
-    expect(page.locator("main")).to_contain_text("2 updates are missing on the host. Install the updates to correct 1 finding.")
+    expect(page.locator("main")).to_contain_text("1 update is missing on the host.")
+    expect(page.locator("main")).to_contain_text("1 update is on hold.")
+    expect(page.locator("main")).to_contain_text("The host loaded its package lists 9 d ago, so updates can be missing here.")
     expect(page.locator("main")).to_contain_text("1 package is not in a package source anymore")
     expect(page.locator("main")).to_contain_text("The kernel 6.12.9-amd64 is installed, but 6.12.1-amd64 still runs.")
-    page.click('main a:has-text("2 updates are missing")')
+    page.click('main a:has-text("1 update is missing")')
     expect(page.locator("main tbody tr")).to_have_count(3)
 
 

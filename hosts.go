@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -31,9 +32,10 @@ const (
 )
 
 var (
-	agentURL   = regexp.MustCompile(`^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$`)
-	hostName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	spoolName  = regexp.MustCompile(`^(?:(enroll)-([0-9a-f]{64})|(refused|report)-([0-9]{1,18})|(image)-([0-9]{1,18})-[A-Z0-9]{26})\.json$`)
+	agentURL = regexp.MustCompile(`^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$`)
+	hostName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	// "00" is not permitted: only the folder of the local agent can have files for the host 0. See takeFile.
+	spoolName  = regexp.MustCompile(`^(?:(enroll)-([0-9a-f]{64})|(refused|report)-(0|[1-9][0-9]{0,17})|(image)-(0|[1-9][0-9]{0,17})-[A-Z0-9]{26})\.json$`)
 	prettyName = regexp.MustCompile(`(?m)^PRETTY_NAME="?([^"\n]{1,100})`)
 )
 
@@ -302,9 +304,12 @@ func (a *App) keepReport(id int64, rep agentReport) error {
 		// Docker does not answer now. Keep the images and containers.
 		if old, err := a.hostReport(id); err == nil {
 			rep.Inventory = old.Inventory
+			if b, err := json.Marshal(rep); err != nil || manyValues(b, maxValues) {
+				rep.Inventory = nil // Together they are too large to read them again.
+			}
 		}
 	}
-	if err := writePrivate(a.hostFile(id), rep); err != nil {
+	if err := errors.Join(writePrivate(a.hostFile(id), rep), a.keepUpdates(id, rep)); err != nil {
 		return err
 	}
 	if id == 0 {
@@ -511,10 +516,13 @@ func (a *App) enrollHost(code string, rep agentReport) error {
 }
 
 // hostRoot unpacks the last package list, so that Trivy can read it like the files of a server.
-func (a *App) hostRoot(id int64, tmp string) (root, kernel string, err error) {
-	rep, err := a.hostReport(id)
+func (a *App) hostRoot(id int64, tmp string) (root string, rep agentReport, err error) {
+	rep, err = a.hostReport(id)
 	if err != nil {
-		return "", "", err
+		return "", rep, err
+	}
+	if s := rep.Files["var/lib/dpkg/status"]; s != nil {
+		rep.Files["var/lib/dpkg/status"] = kernelSourceName(s, rep.Kernel)
 	}
 	root = filepath.Join(tmp, "root")
 	for name := range agentFiles { // The names are from this program, not from the report.
@@ -523,13 +531,26 @@ func (a *App) hostRoot(id int64, tmp string) (root, kernel string, err error) {
 		}
 		p := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return "", "", err
+			return "", rep, err
 		}
 		if err := os.WriteFile(p, rep.Files[name], 0o600); err != nil {
-			return "", "", err
+			return "", rep, err
 		}
 	}
-	return root, rep.Kernel, nil
+	return root, rep, nil
+}
+
+var signedKernel = regexp.MustCompile(`(?m)^Source: linux-signed-\S+ \(([^+)]+)\+([^)]+)\)$`)
+
+// kernelSourceName changes the source of the running Debian kernel from "linux-signed-amd64 (6.12.122+1)" to
+// "linux (6.12.122-1)". The vulnerability data only has the second name, so Trivy finds nothing with the first one.
+func kernelSourceName(status []byte, kernel string) []byte {
+	before, rest, ok := bytes.Cut(status, []byte("Package: linux-image-"+kernel+"\n"))
+	if !ok {
+		return status
+	}
+	pkg, after, _ := bytes.Cut(rest, []byte("\n\n"))
+	return slices.Concat(before, []byte("Package: linux-image-"+kernel+"\n"), signedKernel.ReplaceAll(pkg, []byte("Source: linux ($1-$2)")), []byte("\n\n"), after)
 }
 
 func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {

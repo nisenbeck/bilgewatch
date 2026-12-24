@@ -59,7 +59,7 @@ const pct = (x) => !x ? '–' : x < 0.001 ? '<0.1%' : (x * 100).toFixed(1) + '%'
 const sev = (n) => h('span', { class: 'sev' }, h('i', { style: `background:var(--s${n})` }), SEV[n]);
 const tag = (text, cls, title) => h('span', { class: 'tag ' + (cls || ''), title }, text);
 // 2: a package of the system has the fix. 1: only the project of the program or library has it.
-const fixTag = (f) => f.fixable === 2 ? tag('Fix available', 'good', 'The distribution has a package with the fix') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
+const fixTag = (f) => f.fixable === 2 ? tag(f.fix_targets < f.targets ? `Fix available for ${num(f.fix_targets)} of ${num(f.targets)}` : 'Fix available', 'good', 'The distribution has a package with the fix') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
   : f.no_source ? tag('Fix not in sources', '', 'The distribution has a fix, but the package sources of this host do not have it. The host gets no update.') : null;
 const kevTag = () => tag('Known attacks', 'bad', 'CISA KEV: attackers use this vulnerability');
 // The name of the host is only important if there is more than one host, and if the target is not the host itself.
@@ -184,11 +184,12 @@ function trend(data) {
 const scanAll = () => me.admin && h('button', { class: 'p', onclick: act(async () => { const r = await api('scans', 'POST', { all: true }); toast(`${r.queued} scans are in the queue.`); poll(); }) }, 'Scan all now');
 
 function splitCard(s) {
-  const c = s.counts, find = (split) => s.split.find((x) => x.nofix === split) || {};
+  const c = s.counts, find = (fix) => s.split.find((x) => x.fix === fix) || {};
   const line = (title, text, d, href) => h('div', { class: 'split' }, h('div', { class: 'head', style: 'margin:0' }, h('a', { href }, title), h('span', { class: 'sp' }), h('span', { class: 'm' }, text)), sevBar(d, true));
   return h('section', { class: 'card' }, h('h2', {}, `Open findings: ${num(c.total)}`), sevLegend(c),
-    line(`You can correct: ${num(total(find(0)))}`, 'Update, new image or changed setting', find(0), link('findings', { fix: 'can', group: 'none' })),
-    line(`No fix is available: ${num(c.nofix)}`, 'Wait, or change to a different image', find(1), link('findings', { fix: 'no', group: 'none' })));
+    line(`You can correct: ${num(total(find('can')))}`, 'Update, new image or changed setting', find('can'), link('findings', { fix: 'can', group: 'none' })),
+    line(`Fixed upstream: ${num(total(find('upstream')))}`, 'Wait for a new image, or update your project', find('upstream'), link('findings', { fix: 'upstream', group: 'none' })),
+    line(`No fix that you can install: ${num(c.nofix)}`, 'Wait, remove the package or use a different image', find('no'), link('findings', { fix: 'no', group: 'none' })));
 }
 function fixTimeCard(s) {
   return h('section', { class: 'card' }, h('h2', {}, 'Time to fix'), h('p', { class: 'm' }, 'The time starts when Bilgewatch finds a problem for the first time.'), table([
@@ -197,7 +198,8 @@ function fixTimeCard(s) {
   ], s.fix_times));
 }
 async function dashboard() {
-  const [s, { problems }] = await Promise.all([api('summary' + view()), api('status')]), c = s.counts, t = s.targets;
+  const [s, { problems }, apt] = await Promise.all([api('summary' + view()), api('status'), api('updates')]), c = s.counts, t = s.targets;
+  const security = apt.filter((x) => onHost({ host_id: x.id })).map((x) => waiting(x).filter((u) => u.security).length).filter(Boolean);
   const tile = (l, v, d, href) => h('a', { class: 'card tile', href }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, num(v)), h('div', { class: 'd' }, d));
   return [
     head('Dashboard', scanAll()),
@@ -205,7 +207,7 @@ async function dashboard() {
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'grid tiles' },
       tile('Act now', c.urgent, `CVEs, ${num(c.kev)} with known attacks`, link('findings', { urgent: '1' })),
-      tile('Fixed version exists', c.fixable_high, 'Critical and high findings', link('actions', { tab: 'packages' })),
+      tile('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : 'No security updates are missing', '#/updates'),
       tile('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
       tile('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : 'Targets with old software', link('actions', { tab: 'eol' })),
       tile('Container settings', c.container, `${count(t.exposed, 'target')} open to the network`, link('findings', { class: 'container', group: 'none' })),
@@ -217,7 +219,7 @@ async function dashboard() {
         table([
           { h: 'CVE', s: (f) => f.rule, f: (f) => [ruleLink(f.rule), h('div', { class: 'm' }, pkgs(f.pkgs))] },
           { h: 'Severity', desc: 1, s: (f) => f.sev, f: (f) => sev(f.sev) },
-          { h: 'Signals', desc: 1, s: (f) => f.exposed * 4 + f.kev * 2 + f.fixable, f: (f) => [f.exposed ? tag('Open to network', 'bad') : null, f.kev ? kevTag() : null, fixTag(f)] },
+          { h: 'Signals', desc: 1, s: (f) => f.exposed * 8 + f.kev * 4 + f.fixable, f: (f) => [f.exposed ? tag('Open to network', 'bad') : null, f.kev ? kevTag() : null, fixTag(f)] },
           { h: 'EPSS', n: 1, title: 'Probability of an attack in the next 30 days', s: (f) => f.epss, f: (f) => pct(f.epss) },
           { h: 'Targets', n: 1, s: (f) => f.targets, f: (f) => num(f.targets) }, mapCol((f) => [{ cve: f.rule }, f.rule]),
         ], s.fix_first, { id: 'fix', click: (f) => openRule(f.rule), empty: 'No urgent findings.' })),
@@ -253,7 +255,7 @@ const pick = (checked, update) => ({ h: '', label: 'Select', f: (i) => h('input'
 
 async function actions({ q }) {
   const d = await api('actions' + view()), tab = q.get('tab') || 'updates', c = d.cleanup;
-  const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Packages', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.length], ['cleanup', 'Clean up', c.items.length]];
+  const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Package fixes', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.length], ['cleanup', 'Clean up', c.items.length]];
   let content;
   if (tab === 'updates') {
     const checked = new Set(d.updates.map((x) => x.id)), cmd = commandBox((n) => n.map((x) => 'docker pull ' + x).join('\n'), d.updates, checked);
@@ -274,7 +276,7 @@ async function actions({ q }) {
         { h: 'Newer versions', f: (x) => upgradeCell(x) }, mapCol(mapTarget),
       ], d.upgrades, { id: 'upg', empty: 'No image has a newer version, or the check did not run yet.' }))];
   } else if (tab === 'packages') {
-    content = [h('p', { class: 'sub2' }, 'One package update can resolve many findings. The list has the critical and high findings with a fix.'),
+    content = [h('p', { class: 'sub2' }, 'One package update can resolve many findings. The list has the critical and high findings with a fix. For the packages of a server, see ', h('a', { href: '#/updates' }, 'Host updates'), '.'),
       h('div', { class: 'card' }, table([
         { h: 'Update this package', s: (x) => x.pkg, f: (x) => [h('a', { href: link('findings', { pkg: x.pkg, eco: x.eco, class: 'vuln', fix: 'yes', sev: '4,3', group: 'none' }) }, x.pkg), h('div', { class: 'm' }, x.eco === 'binary' ? 'Program without a package' : `${x.eco} package`)] },
         { h: 'Act now', n: 1, title: 'CVEs with known attacks or a high attack probability', s: (x) => x.urgent, f: (x) => num(x.urgent) },
@@ -661,10 +663,12 @@ function overview(d, x) {
   if (t.update_state === 'available') advice.push([false, `The registry has a newer image for this tag. Pull it${on(t)}: `, h('code', { class: 'mono' }, 'docker pull ' + t.name)]);
   if (t.update_state === 'no_access') advice.push([false, 'Bilgewatch cannot examine if a newer image is available. The registry does not have this image, or it needs a login. ', h('a', { href: '#/settings' }, 'Add a login')]);
   if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1' }) }, `${num(c.urgent)} CVEs have known attacks or a high probability of an attack.`), ' Correct these first.']);
-  if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. Pull a new base image and rebuild to correct these.`]);
+  if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. ${t.origin === 'registry' ? 'The maker of this image must correct these. Pull a newer image when it is available.' : 'Pull a new base image and rebuild to correct these.'}`]);
   if (t.kind === 'container' && c.total) advice.push([true, h('a', { href: find({}) }, `${count(c.total, 'setting')} of this container make${c.total === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
+  if (x?.silent) advice.push([true, `The host sent its last report ${ago(x.last_report)}. Examine the agent on the host.`]);
   if (x?.new_kernel) advice.push([true, restartText(x)]);
-  if (apt && !apt.error) advice.push(...hostAdvice(t, apt, c.fixable));
+  if (x && listProblem(x)) advice.push([false, listProblem(x), ' ', h('a', { href: x.old_agent ? '#/hosts' : find({ tab: 'updates' }) }, 'Show the command')]);
+  if (x?.list && !x.list.error) advice.push(...hostAdvice(t, x, c.fixable));
   else if (c.fixable) advice.push([false, h('a', { href: find({ fix: 'yes' }) }, `${count(c.fixable, 'finding')} ${c.fixable === 1 ? 'has' : 'have'} a fixed version.`), t.kind === 'host' ? ' Install the package updates on the host. Packages from an older release get no updates, so remove these.' : t.kind === 'dir' ? ' Update the dependencies.' : ' Pull or rebuild the image to get the fixed packages. For programs and libraries with the label "Fixed upstream", the maker of the image must first use the new version.']);
   if (c.secrets) advice.push([true, h('a', { href: find({ class: 'secret' }) }, `${num(c.secrets)} possible secrets are in the files.`), ' Examine them.']);
   if (t.note) advice.push([false, t.note]);
@@ -686,7 +690,7 @@ function overview(d, x) {
         ['Last scan', time(t.last_scan_at)],
       ].filter(Boolean).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])))),
     d.upgrades.length ? h('section', { class: 'card', style: 'margin-bottom:16px' }, h('h2', {}, 'Newer versions'), upgradeCell(d.upgrades[0])) : null,
-    h('section', {}, h('h2', {}, 'Recommended steps'), advice.length ? advice.map(([b, ...x]) => h('div', { class: 'note' + (b ? ' bad' : '') }, h('p', {}, x))) : h('p', { class: 'm' }, 'No steps are necessary.')),
+    h('section', {}, h('h2', {}, 'Recommended steps'), advice.length ? advice.map(([b, ...x]) => h('div', { class: 'note' + (b ? ' bad' : '') }, h('p', {}, x))) : h('p', { class: 'm' }, c.total ? 'Bilgewatch knows no step for the open findings. Wait for a fix.' : 'No steps are necessary.')),
   ];
 }
 
@@ -735,7 +739,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       select('State', 'state', q, [['new', 'New in 7 days'], ['resolved', 'Resolved'], ['ignored', 'With exception']]),
       select('Severity', 'sev', q, [['4', 'Critical'], ['4,3', 'Critical and high'], ['3', 'High'], ['2', 'Medium'], ['1', 'Low']]),
       select('Type', 'class', q, Object.entries(CLASS)),
-      select('Fix', 'fix', q, [['can', 'You can correct'], ['yes', 'Fixed version exists'], ['no_source', 'Fix not in sources'], ['no', 'Not available']]),
+      select('Fix', 'fix', q, [['can', 'You can correct'], ['yes', 'Fixed version exists'], ['upstream', 'Fixed upstream'], ['no_source', 'Fix not in sources'], ['no', 'No fix to install']]),
       check('Known attacks', 'kev', q), check('Act now', 'urgent', q),
       q.get('pkg') ? h('button', { onclick: () => setQuery({ pkg: '', eco: '' }) }, `Package ${q.get('pkg')}${q.get('eco') ? ` (${q.get('eco')})` : ''} ✕`) : null,
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
@@ -763,7 +767,9 @@ async function openRule(id, ctx = {}) {
   try { r = await api('rules/' + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
   const dlg = $('drawer'), openF = r.findings.filter((f) => !f.ignore_id);
   const reason = reasonField();
-  const where = h('select', {}, ctx.target_id ? h('option', { value: ctx.target_id }, 'Only ' + (ctx.target || 'this target') + (ctx.host_id && ctx.kind !== 'host' ? ' on ' + hostName(ctx.host_id) : '')) : null, h('option', { value: '0' }, 'All targets'));
+  const places = ctx.target_id ? [] : [...new Map(openF.map((f) => [f.target_id, f])).values()];
+  const only = (f) => h('option', { value: f.target_id }, 'Only ' + f.target + (f.host_id && f.kind !== 'host' ? ' on ' + hostName(f.host_id) : ''));
+  const where = h('select', { required: true }, places.length > 1 ? h('option', { value: '' }, 'Select where it applies') : null, places.map(only), ctx.target_id ? h('option', { value: ctx.target_id }, 'Only ' + (ctx.target || 'this target') + (ctx.host_id && ctx.kind !== 'host' ? ' on ' + hostName(ctx.host_id) : '')) : null, h('option', { value: '0' }, 'All targets'));
   const days = daysField();
   const submit = act(async () => {
     await api('ignores', 'POST', { rule: r.id, pkg: ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
@@ -780,7 +786,7 @@ async function openRule(id, ctx = {}) {
     table([
       { h: 'Target', s: (f) => f.target, f: (f) => [h('a', { href: '#/target/' + f.target_id, onclick: () => dlg.close() }, f.target), h('div', {}, usage(f), f.ignore_id ? tag('Exception') : null)] },
       { h: 'Location', s: (f) => f.pkg || f.location, f: (f) => [f.pkg ? h('b', {}, f.pkg) : null, h('div', { class: 'm' }, f.location), h('div', { class: 'm' }, f.message), f.layer_command ? h('div', { class: 'm mono', title: f.layer_command }, `Layer ${f.layer_idx + 1}: ${cut(cleanCmd(f.layer_command), 90)}`) : null] },
-      { h: 'Version', s: (f) => f.installed, f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), h('div', { class: f.fixed ? 'mono' : 'm' }, f.fixed ? '→ ' + f.fixed : (f.status || 'no fix').replaceAll('_', ' '))] : '–' },
+      { h: 'Version', s: (f) => f.installed, f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), h('div', { class: f.fixed ? 'mono' : 'm' }, f.fixed ? '→ ' + f.fixed : (f.status === 'affected' ? 'no fix' : f.status || 'no fix').replaceAll('_', ' '))] : '–' },
     ], r.findings, { empty: 'No target has this finding now.' }),
     r.refs.length || r.url ? h('details', {}, h('summary', {}, 'References'), [r.url, ...r.refs.filter((u) => u !== r.url)].filter(Boolean).slice(0, 25).map((u) => h('div', { class: 'm' }, ext(u)))) : '',
     me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
@@ -796,7 +802,7 @@ async function findings({ q }) { return [head('Findings'), await findingsList(q)
 // ---- Packages ----
 async function packageList(q, target, ecos, onMap = true) {
   const p = new URLSearchParams({ q: q.get('q') || '', eco: q.get('eco') || '', page: q.get('page') || '0', target: target || '', sort: q.get('sort') || '', dir: q.get('dir') || '' });
-  if (!target) p.set('host', new URLSearchParams(view()).get('host'));
+  if (!target) for (const [k, v] of new URLSearchParams(view())) p.set(k, v);
   const r = await api('packages?' + p);
   return [
     h('div', { class: 'filters' }, search(q, 'Package name'), ecos ? select('Package type', 'eco', q, ecos.map((e) => [e.eco, e.eco])) : null),
@@ -825,7 +831,7 @@ async function hosts() {
     active.filter((x) => x.refused_ip).map((x) => h('div', { class: 'note bad' }, h('p', {}, `${x.name} sent a report from the address ${x.refused_ip} on ${time(x.refused_at)}. Bilgewatch refused it, because only ${x.ip} is permitted. If you do not know the new address, delete the host. `),
       me.admin && h('button', { style: 'margin-top:8px', onclick: change(x, { refused_ip: x.refused_ip }) }, 'Permit the new address'), me.admin && [' ', h('button', { onclick: change(x, { forget: true }) }, 'Remove this message')])),
     h('div', { class: 'card' }, table([
-      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('No report', 'bad', x.id ? 'The last report is more than two days old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'acc', 'Update the agent on this host') : null)] },
+      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than two days old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'acc', 'Update the agent on this host') : null)] },
       { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, f: (x) => num(x.pkg_count) },
       { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, count(x.images, 'image')), h('div', { class: 'nw' }, count(x.containers, 'container')), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
@@ -838,11 +844,10 @@ async function hosts() {
 // ---- Updates of the hosts ----
 const securityTag = () => tag('Security', 'bad', 'A security source of the distribution has this update');
 const waiting = (x) => (x.list?.items || []).filter((u) => !u.held);
-function updateState(x) {
-  if (!x.list) return tag('No data', '', x.old_agent ? 'Update the agent on this host' : 'The agent found no package lists of apt');
-  if (x.list.error) return tag('Error', 'bad', x.list.error);
-  return x.old_list ? tag('Old lists', 'bad', 'The host did not load its package lists for more than three days, so updates can be missing here') : null;
-}
+// The reason if the list of updates is not good. It is a sentence, because a phone does not show tooltips.
+const listProblem = (x) => !x.list ? x.old_agent ? 'The agent on this host is old and sends no updates. Update the agent.' : 'The agent found no package lists of apt. Load them on the host.'
+  : x.list.error ? 'The agent cannot read the package lists: ' + x.list.error : x.old_list ? `The host loaded its package lists ${ago(x.list.time)}, so updates can be missing here.` : null;
+const updateState = (x) => listProblem(x) ? tag(!x.list ? 'No data' : x.list.error ? 'Error' : 'Old lists', x.list ? 'bad' : '', listProblem(x)) : null;
 const restartText = (x) => `The kernel ${x.new_kernel} is installed, but ${x.kernel} still runs. The host uses the new kernel only after a restart.`;
 const restartTag = (x) => x.new_kernel ? tag('Restart needed', 'bad', restartText(x)) : null;
 function updateTable(hosts, one) {
@@ -851,8 +856,7 @@ function updateTable(hosts, one) {
     { h: 'Package', s: (u) => u.name, f: (u) => [u.name, h('div', {}, u.security ? securityTag() : null, u.held ? tag('On hold', '', 'The package is on hold, or a rule in the preferences of apt has its name') : null)] },
     !one && { h: 'Host', s: (u) => u.host.name, f: (u) => u.host.name },
     { h: 'Installed', c: 'mono', f: (u) => u.installed }, { h: 'Available', c: 'mono', f: (u) => u.version },
-    { h: 'Security', desc: 1, s: (u) => +u.security, f: (u) => u.security ? 'Yes' : 'No' },
-  ].filter(Boolean), items.sort((a, b) => b.security - a.security || a.name.localeCompare(b.name)), { id: 'updates', empty: hosts.some((x) => x.list && !x.list.error) ? 'No updates are missing.' : 'There is no data.' });
+  ].filter(Boolean), items.sort((a, b) => b.security - a.security || a.name.localeCompare(b.name)), { id: 'updates', empty: hosts.some(listProblem) ? 'No missing updates are known, but the data of one or more hosts is old or not available.' : 'No updates are missing.' });
 }
 function orphanTable(hosts, one) {
   const items = hosts.flatMap((x) => (x.list?.orphans || []).map((o) => ({ ...o, host: x })));
@@ -860,14 +864,15 @@ function orphanTable(hosts, one) {
     h('p', { class: 'm' }, 'No package source of the host has these packages, so they get no updates. Usually they are from an older release of the system, or somebody installed them from a file. Remove a package if nothing uses it.'),
     table([{ h: 'Package', s: (o) => o.name, f: (o) => o.name }, !one && { h: 'Host', s: (o) => o.host.name, f: (o) => o.host.name }, { h: 'Installed', c: 'mono', f: (o) => o.version }].filter(Boolean), items, { id: 'orphans' })) : null;
 }
-const listCommand = `echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic`;
-const listHelp = (hosts) => hosts.some((x) => x.old_list) ? h('div', { class: 'card cmd-card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Load the package lists each day'), h('span', { class: 'sp' }), copyBtn(() => listCommand)),
-  h('p', { class: 'm' }, 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists". Then apt loads the lists each day, but it installs nothing.'), h('pre', { class: 'cmdbox mono' }, listCommand)) : null;
+const commandCard = (title, text, cmd) => h('div', { class: 'card cmd-card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, title), h('span', { class: 'sp' }), copyBtn(() => cmd)), h('p', { class: 'm' }, text), h('pre', { class: 'cmdbox mono' }, cmd));
+const updateHelp = (hosts) => [
+  hosts.some((x) => waiting(x).length) ? commandCard('Install the updates', 'Start this command on the host. Read the list of packages before you confirm.', 'sudo apt-get update && sudo apt-get upgrade') : null,
+  hosts.some((x) => x.list ? x.old_list && !x.list.error : !x.old_agent) ? commandCard('Load the package lists each day', 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists" or "No data". It loads the lists now and then each day, but it installs nothing.',
+    `echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic && sudo apt-get update`) : null];
 async function updates() {
   const hosts = (await api('updates')).filter((x) => onHost({ host_id: x.id }));
   return [head('Host updates'),
     h('p', { class: 'sub' }, 'These packages have a newer version in the package sources of the host, but the host did not install it. The data is from the last time that the host loaded its package lists. Bilgewatch installs nothing.'),
-    listHelp(hosts),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, table([
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: link('target/' + x.target_id, { tab: 'updates' }) }, x.name) : x.name, h('div', {}, updateState(x), restartTag(x))] },
       { h: 'Missing updates', n: 1, s: (x) => x.list ? waiting(x).length : null, f: (x) => x.list && !x.list.error ? num(waiting(x).length) : '–' },
@@ -876,18 +881,22 @@ async function updates() {
       { h: 'Without a source', n: 1, s: (x) => x.list ? (x.list.orphans || []).length : null, f: (x) => x.list && !x.list.error ? num(x.list.orphans?.length) : '–' },
       { h: 'Package lists', c: 'nw', desc: 1, s: (x) => x.list?.time || null, f: (x) => x.list ? ago(x.list.time) : '–' },
     ], hosts, { id: 'update-hosts' })),
-    h('div', { class: 'card' }, updateTable(hosts)), orphanTable(hosts)];
+    updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), orphanTable(hosts)];
 }
-function hostAdvice(t, apt, fixable) {
-  const n = apt.items.length, o = (apt.orphans || []).length, to = link('target/' + t.id, { tab: 'updates' });
+function hostAdvice(t, x, fixable) {
+  const n = waiting(x).length, held = x.list.items.length - n, o = (x.list.orphans || []).length, to = link('target/' + t.id, { tab: 'updates' }), be = (k) => k === 1 ? 'is' : 'are';
   return [
-    n ? [false, h('a', { href: to }, `${count(n, 'update')} ${n === 1 ? 'is' : 'are'} missing on the host.`), fixable ? [' Install the updates to correct ', h('a', { href: link('target/' + t.id, { tab: 'findings', fix: 'yes' }) }, count(fixable, 'finding')), '.'] : null] : null,
-    o ? [false, h('a', { href: to }, `${count(o, 'package')} ${o === 1 ? 'is' : 'are'} not in a package source anymore.`), ' Updates do not correct these, so remove them if nothing uses them.'] : null].filter(Boolean);
+    n ? [false, h('a', { href: to }, `${count(n, 'update')} ${be(n)} missing on the host.`), ' Install the updates.'] : null,
+    held ? [false, h('a', { href: to }, `${count(held, 'update')} ${be(held)} on hold.`), ' A usual upgrade does not install these.'] : null,
+    fixable ? [false, h('a', { href: link('target/' + t.id, { tab: 'findings', fix: 'yes' }) }, `${count(fixable, 'finding')} ${fixable === 1 ? 'has' : 'have'} a fix.`), n || held ? ' The updates correct these.' : x.new_kernel ? ' Restart the host, then scan it again.' : ' Load the package lists on the host again.'] : null,
+    o ? [false, h('a', { href: to }, `${count(o, 'package')} ${be(o)} not in a package source anymore.`), ' Updates do not correct these, so remove them if nothing uses them.'] : null].filter(Boolean);
 }
 async function hostUpdates(id) {
   const x = (await api('updates')).find((y) => y.id === id);
   if (!x) return h('div', { class: 'card empty' }, 'There is no data.');
-  return [x.new_kernel ? h('div', { class: 'note bad' }, restartText(x)) : null, h('p', { class: 'm' }, x.list ? 'The host loaded its package lists ' + ago(x.list.time) + '. ' : null, updateState(x)), x.list?.error ? h('div', { class: 'note bad' }, x.list.error) : null, listHelp([x]), h('div', { class: 'card' }, updateTable([x], true)), orphanTable([x], true)];
+  return [x.new_kernel ? h('div', { class: 'note bad' }, restartText(x)) : null,
+    listProblem(x) ? h('div', { class: 'note' }, listProblem(x), !x.list && x.old_agent ? [' ', h('a', { href: '#/hosts' }, 'Show the command')] : null) : h('p', { class: 'm' }, `The host loaded its package lists ${ago(x.list.time)}.`),
+    updateHelp([x]), x.list ? h('div', { class: 'card' }, updateTable([x], true)) : null, orphanTable([x], true)];
 }
 const dockerText = (x) => !x.docker ? 'No' : x.docker_error ? 'Does not answer' : 'Yes';
 function dialog(title, ...content) {
@@ -1037,12 +1046,18 @@ const PAGES = { dashboard, map: mapPage, project: projectPage, actions, compare,
 let seq = 0, lastPath = '';
 async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
-  $('nav').replaceChildren(...NAV.map(([k, l]) => h('a', { href: k === 'dashboard' ? '#/' : '#/' + k, 'aria-current': k === r.page || (k === 'inventory' && (r.page === 'target' || r.page === 'project')) ? 'page' : null }, l)));
-  $('scope').replaceChildren(...[['in_use', 'In use'], ['all', 'All']].map(([v, l]) => h('button', { 'aria-pressed': String(scope.value === v), onclick: () => { scope.value = v; } }, l)));
+  // New elements would lose the focus of the keyboard.
+  if (!$('nav').firstChild) {
+    $('nav').append(...NAV.map(([k, l]) => h('a', { href: k === 'dashboard' ? '#/' : '#/' + k }, l)));
+    $('scope').append(...[['in_use', 'In use'], ['all', 'All']].map(([v, l]) => h('button', { value: v, onclick: () => { scope.value = v; } }, l)));
+  }
+  const menu = ['target', 'project'].includes(r.page) ? 'inventory' : r.page;
+  NAV.forEach(([k], i) => { const a = $('nav').children[i]; k === menu ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
+  for (const b of $('scope').children) b.setAttribute('aria-pressed', String(scope.value === b.value));
   const key = JSON.stringify([host.value, me.label, me.hosts]);
   if ($('host').dataset.key !== key) $('host').replaceChildren(...(me.hosts?.length ? [h('label', { class: 'f' }, 'Host', h('select', { onchange: (e) => { host.value = e.target.value; } },
     [['', 'All hosts'], ['0', me.label], ...me.hosts.map((x) => [String(x.id), x.name])].map(([v, l]) => h('option', { value: v, selected: v === host.value }, l))))] : []));
-  $('host').dataset.key = key; // A new element would lose the focus of the keyboard.
+  $('host').dataset.key = key;
   let c;
   try { c = await (PAGES[r.page] || (() => [head('This page does not exist')]))(r); } catch (e) { c = [head('The page did not load'), h('div', { class: 'note bad' }, e.message)]; }
   if (my !== seq) return; // A newer navigation is active.
@@ -1050,7 +1065,11 @@ async function render() {
   $('main').replaceChildren(h('div', {}, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
   document.title = ($('main').querySelector('h1')?.textContent || '') + ' · Bilgewatch';
-  if (path !== lastPath) { scrollTo(0, 0); lastPath = path; }
+  if (path !== lastPath) {
+    scrollTo(0, 0);
+    if (lastPath && !$('drawer').open && !$('host').contains(document.activeElement)) $('main').focus({ preventScroll: true }); // The next Tab goes into the new page.
+    lastPath = path;
+  }
 }
 
 let lastFinished, wasBusy, timer;
