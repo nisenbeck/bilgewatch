@@ -146,6 +146,13 @@ var migrations = []string{
 	ALTER TABLE targets ADD COLUMN excluded_by TEXT NOT NULL DEFAULT '';
 	ALTER TABLE targets ADD COLUMN excluded_at INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE targets ADD COLUMN excluded_until INTEGER NOT NULL DEFAULT 0;`,
+	// host_id 0 is the server on which Bilgewatch runs. An ID must never come back for a different host.
+	`CREATE TABLE hosts(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, hostname TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', token TEXT NOT NULL UNIQUE,
+		ip TEXT NOT NULL, pin_ip INTEGER NOT NULL DEFAULT 1, last_ip TEXT NOT NULL DEFAULT '', refused_ip TEXT NOT NULL DEFAULT '', refused_at INTEGER NOT NULL DEFAULT 0,
+		os TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', code_by TEXT NOT NULL, enrolled_at INTEGER NOT NULL,
+		accepted_by TEXT NOT NULL DEFAULT '', accepted_at INTEGER NOT NULL DEFAULT 0, last_report INTEGER NOT NULL DEFAULT 0);
+	CREATE TABLE host_codes(hash TEXT PRIMARY KEY, until INTEGER NOT NULL, created_by TEXT NOT NULL);
+	ALTER TABLE targets ADD COLUMN host_id INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {

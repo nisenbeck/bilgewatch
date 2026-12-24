@@ -90,6 +90,10 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("POST /api/ignores", a.change("Exception added", a.addIgnore))
 	api.HandleFunc("DELETE /api/ignores/{id}", a.change("Exception removed", a.deleteIgnore))
 	api.HandleFunc("GET /api/exclusions", handle(a.getExclusions))
+	api.HandleFunc("GET /api/hosts", handle(a.getHosts))
+	api.HandleFunc("POST /api/hosts/codes", a.change("Code for a new host made", a.postHostCode))
+	api.HandleFunc("PATCH /api/hosts/{id}", a.change("Host changed", a.patchHost))
+	api.HandleFunc("DELETE /api/hosts/{id}", a.change("Host deleted", a.deleteHost))
 	api.HandleFunc("GET /api/audit", handle(a.getAudit))
 	api.HandleFunc("GET /api/settings", handle(a.getSettings))
 	api.HandleFunc("PUT /api/settings", a.change("Settings changed", a.putSettings))
@@ -188,6 +192,10 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	queue["admin"] = a.isAdmin(r)
 	queue["roles"] = a.cfg.Roles
 	queue["proxy_secret"] = a.cfg.ProxySecret != ""
+	if queue["hosts"], err = rows(a.db, "SELECT id,name FROM hosts WHERE accepted_at>0 ORDER BY name"); err != nil {
+		return nil, err
+	}
+	queue["label"] = a.cfg.HostLabel
 	queue["feeds"] = a.cfg.Feeds
 	queue["feeds_error"] = a.setting("feeds_error")
 	if n := a.nextFullRun(); !n.IsZero() {
@@ -212,9 +220,13 @@ const (
 )
 
 func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
-	scope, scopeName := scopeSQL(r.URL.Query().Get("scope")), "all"
-	if scope != "" {
+	q := r.URL.Query()
+	scope, scopeName := viewSQL(q), "all"
+	if q.Get("scope") == "in_use" {
 		scopeName = "in_use"
+	}
+	if hostSQL(q) != "" {
+		scopeName += "@" + q.Get("host")
 	}
 	out := map[string]any{}
 	var err error
@@ -240,7 +252,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
-	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0) findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0")
+	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0"+hostSQL(q)+") findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0"+hostSQL(q))
 	if err == nil {
 		out["fix_times"], err = a.fixTimes(scope)
 	}
@@ -249,13 +261,13 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 // ---- Targets ----
 
-func (a *App) getTargets(http.ResponseWriter, *http.Request) (any, error) {
-	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,COALESCE(u.n,0) urgent,
+func (a *App) getTargets(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,t.host_id,COALESCE(u.n,0) urgent,
 		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.medium,0) medium,COALESCE(c.low,0) low,COALESCE(c.unknown,0) unknown,COALESCE(c.fixable,0) fixable,COALESCE(c.new,0) new,
 		(SELECT s.status FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running') LIMIT 1) scan_status
 		FROM targets t LEFT JOIN (SELECT f.target_id,`+sevCount+`,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN `+isNew+` THEN 1 END) new FROM findings f WHERE 1=1`+open+`GROUP BY f.target_id) c ON c.target_id=t.id
 		LEFT JOIN (SELECT f.target_id,COUNT(DISTINCT f.rule) n FROM findings f JOIN rules r ON r.id=f.rule WHERE `+urgent+open+`GROUP BY 1) u ON u.target_id=t.id
-		WHERE t.present=1 ORDER BY critical DESC,high DESC,t.name`)
+		WHERE t.present=1`+hostSQL(r.URL.Query())+` ORDER BY critical DESC,high DESC,t.name`)
 	for _, t := range ts {
 		t["containers"] = json.RawMessage(t["containers"].(string))
 	}
@@ -420,7 +432,7 @@ func filter(q url.Values) (string, []any, error) {
 	default:
 		return "", nil, bad("invalid state")
 	}
-	w += scopeSQL(q.Get("scope"))
+	w += viewSQL(q)
 	if s := q.Get("sev"); s != "" {
 		var ns []string
 		for _, x := range strings.Split(s, ",") {
@@ -609,7 +621,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
-	w, args := " WHERE t.present=1", []any{}
+	w, args := " WHERE t.present=1"+hostSQL(q), []any{}
 	if s := q.Get("target"); s != "" {
 		w = " WHERE (t.present=1 OR t.kind='candidate') AND p.target_id=?"
 		args = append(args, s)

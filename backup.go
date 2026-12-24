@@ -154,7 +154,9 @@ func (a *App) prepareRestore(name string) error {
 		return bad("This backup cannot be used: %v", err)
 	}
 	// The copy can contain the error of the backup before it. This error is not current.
-	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value;" +
+		// An old backup can have hosts that an admin deleted later. For this reason, an admin must accept each host again.
+		"UPDATE hosts SET state='pending'; DELETE FROM host_codes")
 	if err == nil {
 		err = a.keepAudit(db, name)
 	}
@@ -308,6 +310,9 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 		if need := max(5<<30, largest+largest/5+minFree); free < need {
 			add("#/actions?tab=cleanup", "Clean up", "Only %.1f GB of disk space are free. The scans can need %.1f GB.", float64(free)/1e9, float64(need)/1e9)
 		}
+	}
+	if err := a.hostProblems(add); err != nil {
+		return nil, err
 	}
 	if a.backupsOn() {
 		all, err := a.backups()

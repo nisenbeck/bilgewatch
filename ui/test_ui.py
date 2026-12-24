@@ -42,6 +42,8 @@ PAGES = {
     "packages": "#/packages?q=ssl",
     "scans": "#/scans",
     "exceptions": "#/exceptions",
+    "hosts": "#/hosts",
+    "other-host": "#/target/21",
     "audit": "#/audit",
     "excluded": "#/target/12",
     "settings": "#/settings",
@@ -277,7 +279,7 @@ def test_settings(open_page):
     expect(field).to_have_value("all")
 
 
-CHANGES = re.compile("scan|cancel|clear|exclude|include|delete|remove|save|add|back up|restore", re.I)
+CHANGES = re.compile("accept|permit|scan|cancel|clear|exclude|include|delete|remove|save|add|back up|restore", re.I)
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -318,6 +320,66 @@ def test_exclude_and_include(open_page):
     expect(row).to_have_count(2)
     expect(row.first).to_contain_text("included again")
     expect(row.last).to_contain_text("nico")
+
+
+def test_host_filter(open_page):
+    page = open_page("#/inventory")
+    every = page.locator("main tbody tr").count()
+    page.select_option("#host select", label="web1")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    assert every > 5
+    page.click('nav a:has-text("Findings")')
+    expect(page.locator("main h1")).to_have_text("Findings")
+    assert rows(page) == 1
+    page.click('nav a:has-text("Dashboard")')
+    expect(tile(page, "Act now").locator(".v")).to_have_text("1")
+    page.click('nav a:has-text("Map")')
+    expect(page.locator(".node")).to_have_count(1)
+    page.click('nav a:has-text("Packages")')
+    expect(page.locator("main h1")).to_have_text("Packages")
+    for tab in ["", "?tab=cleanup", "?tab=bases"]:
+        page.goto(page.url.split("#")[0] + "#/actions" + tab)
+        expect(page.locator("main h1")).to_have_text("Actions")
+    page.reload()
+    expect(page.locator("#host option:checked")).to_have_text("web1")
+    page.select_option("#host select", label="docker-host")
+    page.click('nav a:has-text("Inventory")')
+    expect(page.locator('main tbody a:text-is("node:20")')).to_have_count(1)
+    expect(page.locator('main tbody a:text-is("web1")')).to_have_count(0)
+
+
+def test_map_shows_all_hosts(open_page):
+    page = open_page("#/map?cve=CVE-2026-0001")
+    page.click('.node:has-text("web1")')
+    expect(page.locator('.node:has-text("CVE-2026-0001")')).to_be_visible()
+
+
+def test_add_host(open_page):
+    page = open_page("#/hosts", bypass_csp=True)
+    page.click('main button:has-text("Add host")')
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_contain_text("https://agents.example.org/agent.sh")
+    assert re.search(r"[0-9a-f]{64}  bilgewatch-agent.sh' \| sha256sum -c && sudo sh bilgewatch-agent.sh install https://agents.example.org [A-Z0-9]{26}", dialog.inner_text())
+    assert Axe().run(page, options={"runOnly": ["wcag2a", "wcag2aa"]}).response["violations"] == []
+
+
+def test_accept_host(open_page):
+    page = open_page("#/hosts", bypass_csp=True)
+    page.click('main button:text-is("Accept")')
+    assert Axe().run(page, options={"runOnly": ["wcag2a", "wcag2aa"]}).response["violations"] == []
+    field = page.locator('dialog label:has-text("Name in Bilgewatch") input')
+    expect(field).to_have_value("db1")
+    field.fill("web1")
+    page.click('dialog button:has-text("Accept the host")')
+    expect(page.locator("#toast.on")).to_contain_text("already has this name")
+    assert "400" in open_page.errors.pop()
+    field.fill("database")
+    page.click('dialog button:has-text("Accept the host")')
+    expect(page.locator('main tbody a:text-is("database")')).to_have_count(1)
+    expect(page.locator('#host option:text-is("database")')).to_have_count(1)
+    page.on("dialog", lambda d: d.accept())
+    page.click('main tr:has-text("database") button:has-text("Delete")')
+    expect(page.locator('main tbody a:text-is("database")')).to_have_count(0)
 
 
 def test_restore_command(open_page):

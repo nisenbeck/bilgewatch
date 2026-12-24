@@ -17,6 +17,7 @@ func TestUIServer(t *testing.T) {
 		t.Skip("UI_ADDR is not set")
 	}
 	a, _ := testApp(t)
+	a.cfg.AgentURL, a.cfg.AgentIn, a.cfg.AgentAuth, a.cfg.HostLabel = "https://agents.example.org", t.TempDir(), t.TempDir(), "docker-host"
 	a.cfg.Roles, a.cfg.Admins, a.cfg.BackupDir = true, []string{"nico"}, t.TempDir()
 	if err := os.WriteFile(a.cfg.BackupDir+time.Now().Format("/bilgewatch-20060102-150405.db.gz"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -156,6 +157,13 @@ func uiData(a *App) error {
 	add(exec("INSERT INTO ignores(rule,reason,created_by,created_at) VALUES('CVE-2026-0019','The code does not use this function.','nico',?)", n-day))
 	add(exec("UPDATE targets SET enabled=0,excluded_reason='A test system.',excluded_by='nico',excluded_at=?,excluded_until=? WHERE id=12", n-day, n+30*day))
 	add(exec("INSERT INTO audit(at,user,action,detail) VALUES(?,'nico','Exception added','CVE-2026-0019 for all targets, without an end date. Reason: The code does not use this function.'),(?,'','Scan started','All targets (9)')", n-day, n-2*day))
+	add(exec(`INSERT INTO hosts(id,name,hostname,state,token,ip,last_ip,refused_ip,refused_at,os,kernel,code_by,enrolled_at,accepted_by,accepted_at,last_report) VALUES
+		(1,'web1','web1','active','t1','192.0.2.7','192.0.2.7','198.51.100.4',?1,'Debian GNU/Linux 13 (trixie)','6.12.1-amd64','nico',?2,'nico',?2,?1),
+		(2,'mail','mail','active','t2','2001:db8:1234:5678:9abc:def0:1234:5678','2001:db8:1234:5678:9abc:def0:1234:5678','',0,'Ubuntu 24.04.3 LTS','6.8.0-90-generic','nico',?2,'nico',?2,?2)`, n-3600, n-5*day))
+	add(exec("INSERT INTO hosts(id,name,hostname,token,ip,last_ip,os,kernel,code_by,enrolled_at,last_report) VALUES(3,'db1','db1','t3','192.0.2.9','192.0.2.9','Debian GNU/Linux 12 (bookworm)','6.1.0-30-amd64','nico',?1,?1)", n-120))
+	add(exec("INSERT INTO targets(id,kind,name,host_id,os,in_use,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES(21,'host','web1',1,'debian 13',1,?1,?1,?1,412,'vuln'),(22,'host','mail',2,'ubuntu 24.04',1,?1,?1,?1,633,'vuln')", n-5*day))
+	add(finding(21, "vuln", "CVE-2026-0001", "openssl", "debian", "3.5.1", "3.5.2", 4, "", "", n-3*day, 0))
+	add(finding(22, "vuln", "CVE-2026-0007", "zlib", "ubuntu", "1.3.0", "", 2, "", "", n-3*day, 0))
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

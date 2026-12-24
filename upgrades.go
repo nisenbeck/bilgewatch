@@ -266,7 +266,7 @@ func (a *App) getGraph(_ http.ResponseWriter, r *http.Request) (any, error) {
 	} else if s := q.Get("pkg"); s != "" {
 		cond, args = "f.class='vuln' AND f.pkg=? AND f.eco=?", []any{s, q.Get("eco")}
 	}
-	return rows(a.db, "SELECT f.target_id,f.class,f.pkg,f.eco,f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,MAX(f.fixed<>'') fixable"+fromOpen+open+scopeSQL(q.Get("scope"))+
+	return rows(a.db, "SELECT f.target_id,f.class,f.pkg,f.eco,f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,MAX(f.fixed<>'') fixable"+fromOpen+open+viewSQL(q)+
 		" AND "+cond+" GROUP BY f.target_id,f.pkg,f.eco,f.rule ORDER BY r.kev DESC,sev DESC,r.epss DESC", args...)
 }
 

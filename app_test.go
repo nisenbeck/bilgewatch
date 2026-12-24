@@ -603,7 +603,7 @@ func TestProxySecretAndCrossSite(t *testing.T) {
 func TestRegistryImageIsolation(t *testing.T) {
 	a, _ := testApp(t)
 	args := func(kind string) string {
-		return strings.Join(a.trivyArgs(target{Kind: kind, Name: "x/y:1", ImageID: "sha256:1"}, []string{"vuln"}, "o"), " ")
+		return strings.Join(a.trivyArgs(target{Kind: kind, Name: "x/y:1", ImageID: "sha256:1"}, []string{"vuln"}, "o", "/host"), " ")
 	}
 	if !strings.Contains(args("registry"), "--cache-backend memory") || strings.Contains(args("image"), "memory") {
 		t.Error(args("registry"), args("image"))

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +40,7 @@ type App struct {
 	updating      sync.Mutex
 	sbomMu        sync.Mutex
 	backupMu      sync.Mutex
+	authMu        sync.Mutex
 }
 
 func now() int64 { return time.Now().Unix() }
@@ -149,7 +151,7 @@ func (a *App) discover(ctx context.Context) error {
 			ON CONFLICT(kind,name) DO UPDATE SET present=1,in_use=1,last_seen=excluded.last_seen`, kind, name, ts, ts)
 		return err
 	}
-	if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0 WHERE kind IN('dir','host')"); err != nil {
+	if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0 WHERE kind IN('dir','host') AND host_id=0"); err != nil {
 		return err
 	}
 	entries, _ := os.ReadDir(a.cfg.ScanDir)
@@ -182,6 +184,16 @@ func scopeSQL(scope string) string {
 	}
 	return ""
 }
+
+// hostSQL limits a query to one host. 0 is the server on which Bilgewatch runs, and without a number there is no limit.
+func hostSQL(q url.Values) string {
+	if n, err := strconv.ParseUint(q.Get("host"), 10, 32); err == nil {
+		return fmt.Sprintf(" AND t.host_id=%d", n)
+	}
+	return ""
+}
+
+func viewSQL(q url.Values) string { return scopeSQL(q.Get("scope")) + hostSQL(q) }
 
 // queueNew adds a scan for each new target and for each tag that has a new image.
 // It tries each image only one time. After a failure, the next scheduled rescan tries again.
@@ -293,6 +305,7 @@ func (a *App) housekeeping() error {
 		{"DELETE FROM scans WHERE status NOT IN('queued','running') AND queued_at<?", t - 180*day},
 		{"DELETE FROM targets WHERE present=0 AND kind<>'registry' AND last_seen<?", t - 30*day},
 		{"DELETE FROM targets WHERE present=0 AND kind='container' AND last_seen<?", t - 7*day},
+		{"DELETE FROM host_codes WHERE until<?", t},
 		{"DELETE FROM audit WHERE at<?", t - auditDays*day},
 	} {
 		if _, err := a.db.Exec(q.sql, q.arg); err != nil {
@@ -337,7 +350,9 @@ func applyIgnores(x execer) error {
 func (a *App) snapshot() error {
 	_, err := a.db.Exec(`INSERT INTO snapshots(day,scope,critical,high,medium,low,fixable)
 		SELECT ?,s.scope,COUNT(CASE WHEN f.sev=4 THEN 1 END),COUNT(CASE WHEN f.sev=3 THEN 1 END),COUNT(CASE WHEN f.sev=2 THEN 1 END),COUNT(CASE WHEN f.sev=1 THEN 1 END),COUNT(CASE WHEN f.fixed<>'' THEN 1 END)
-		FROM (SELECT 'all' scope UNION SELECT 'in_use') s JOIN targets t ON t.present=1 AND t.enabled=1 AND (s.scope='all' OR t.in_use=1)
+		FROM (SELECT v.scope||COALESCE('@'||h.id,'') scope,v.scope='in_use' used,h.id host FROM (SELECT 'all' scope UNION SELECT 'in_use') v,
+		(SELECT NULL id UNION SELECT 0 WHERE EXISTS(SELECT 1 FROM hosts) UNION SELECT id FROM hosts) h) s
+		JOIN targets t ON t.present=1 AND t.enabled=1 AND (s.used=0 OR t.in_use=1) AND (s.host IS NULL OR t.host_id=s.host)
 		JOIN findings f ON f.target_id=t.id AND f.resolved_at=0 AND f.ignore_id=0 WHERE 1 GROUP BY s.scope
 		ON CONFLICT(day,scope) DO UPDATE SET critical=excluded.critical,high=excluded.high,medium=excluded.medium,low=excluded.low,fixable=excluded.fixable`,
 		time.Now().Format("2006-01-02"))
@@ -350,6 +365,7 @@ type target struct {
 	ID                  int64
 	Kind, Name, ImageID string
 	Size                int64
+	Host                int64
 }
 
 func (a *App) worker(ctx context.Context) {
@@ -371,8 +387,8 @@ func (a *App) worker(ctx context.Context) {
 func (a *App) runNext(ctx context.Context) bool {
 	var id int64
 	var t target
-	err := a.db.QueryRow(`SELECT s.id,t.id,t.kind,t.name,t.image_id,t.size FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='queued'
-		ORDER BY s.trigger='manual' DESC,t.running>0 DESC,t.in_use DESC,s.id LIMIT 1`).Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size)
+	err := a.db.QueryRow(`SELECT s.id,t.id,t.kind,t.name,t.image_id,t.size,t.host_id FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='queued'
+		ORDER BY s.trigger='manual' DESC,t.running>0 DESC,t.in_use DESC,s.id LIMIT 1`).Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("queue: %v", err)
@@ -444,7 +460,7 @@ func (a *App) scanPlan(kind string) (on, off []string) {
 	return on, off
 }
 
-func (a *App) trivyArgs(t target, on []string, out string) []string {
+func (a *App) trivyArgs(t target, on []string, out, root string) []string {
 	misconf := slices.Contains(on, "misconfig")
 	args := []string{"--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "45m", "--format", "json", "--list-all-pkgs", "--output", out}
 	scanners := []string{"vuln"}
@@ -473,7 +489,7 @@ func (a *App) trivyArgs(t target, on []string, out string) []string {
 		return append(args, "--scanners", strings.Join(scanners, ","), filepath.Join(a.cfg.ScanDir, t.Name))
 	}
 	args = append([]string{"rootfs"}, args...)
-	return append(args, "--scanners", "vuln", "--pkg-types", "os", a.cfg.HostRoot)
+	return append(args, "--scanners", "vuln", "--pkg-types", "os", root)
 }
 
 const minFree = 1 << 30
@@ -535,7 +551,17 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		}
 	}
 	out := filepath.Join(tmp, "report.json")
-	if err := a.runTrivy(ctx, tmp, a.trivyArgs(t, on, out)); err != nil {
+	root, kernel := a.cfg.HostRoot, ""
+	if t.Kind == "host" {
+		kernel = runningKernel()
+		if t.Host != 0 {
+			var err error
+			if root, kernel, err = a.hostRoot(t.Host, tmp); err != nil {
+				return err
+			}
+		}
+	}
+	if err := a.runTrivy(ctx, tmp, a.trivyArgs(t, on, out, root)); err != nil {
 		return err
 	}
 	f, err := os.Open(out)
@@ -546,10 +572,6 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	rep, err := parseReport(f)
 	if err != nil {
 		return err
-	}
-	kernel := ""
-	if t.Kind == "host" {
-		kernel = runningKernel()
 	}
 	warning := ""
 	if slices.Contains(on, "runtime") {

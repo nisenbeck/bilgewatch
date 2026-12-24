@@ -23,10 +23,10 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket string
-	AllowedHosts                                                                                                              []string
-	Admins                                                                                                                    []string
-	Feeds, Roles                                                                                                              bool
+	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket, AgentURL, AgentIn, AgentAuth string
+	AllowedHosts                                                                                                                                            []string
+	Admins                                                                                                                                                  []string
+	Feeds, Roles                                                                                                                                            bool
 }
 
 func env(k, def string) string {
@@ -49,6 +49,9 @@ func loadConfig() Config {
 		ProxySecret:  env("PROXY_SECRET", ""),
 		BackupDir:    env("BACKUP_DIR", "/backup"),
 		BackupSocket: env("BACKUP_SOCKET", "/run/backup/backup.sock"),
+		AgentURL:     strings.TrimRight(env("AGENT_URL", ""), "/"),
+		AgentIn:      env("AGENT_IN", "/agents/in"),
+		AgentAuth:    env("AGENT_AUTH", "/agents/auth"),
 		Feeds:        env("THREAT_FEEDS", "on") != "off",
 	}
 	for _, h := range strings.Split(env("ALLOWED_HOSTS", ""), ",") {
@@ -82,6 +85,9 @@ func main() {
 		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"))
 	case "backup-keeper":
 		err = runBackupKeeper(ctx, env("BACKUP_DIR", "/backup"), env("KEEPER_LISTEN", "/run/backup/backup.sock"))
+	case "agent-ingest":
+		c := loadConfig()
+		err = runIngest(ctx, c.Listen, c.AgentIn, c.AgentAuth)
 	case "restore":
 		err = restoreCommand(loadConfig(), os.Args[2:], os.Stdout, stopMain)
 	case "healthcheck":
@@ -164,6 +170,19 @@ func serve(ctx context.Context, cfg Config) error {
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); app.worker(ctx) }()
 	go app.scheduler(ctx)
+	if cfg.AgentURL != "" {
+		if !agentURL.MatchString(cfg.AgentURL) {
+			return errors.New("AGENT_URL must be an address with https://")
+		}
+		var name string
+		if db.QueryRow("SELECT name FROM hosts WHERE name=? COLLATE NOCASE", cfg.HostLabel).Scan(&name) == nil {
+			return fmt.Errorf("HOST_LABEL is %q, but a different host already has this name", name)
+		}
+		if err := app.writeAuth(); err != nil {
+			return fmt.Errorf("agents: %w", err)
+		}
+		go app.agentLoop(ctx)
+	}
 	if cfg.Feeds {
 		go app.feedLoop(ctx)
 	}

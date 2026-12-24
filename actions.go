@@ -69,7 +69,8 @@ func nearestBases(imgs []imageRow) map[int64]*imageRow {
 }
 
 func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
-	scope := scopeSQL(r.URL.Query().Get("scope"))
+	q := r.URL.Query()
+	scope := viewSQL(q)
 	out := map[string]any{}
 	var err error
 	if out["updates"], err = rows(a.db, `SELECT t.id,t.name,t.running,t.in_use,t.kind,t.exposed,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.fixable,0) fixable,t.created FROM targets t
@@ -88,15 +89,20 @@ func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if out["upgrades"], err = a.upgradeList(scope, 0); err != nil {
 		return nil, err
 	}
-	if out["stale"], err = rows(a.db, "SELECT t.id,t.name,t.kind,t.running,t.in_use,t.exposed,t.project,t.service,t.workdir,t.image_name,t.wanted_image"+present+"AND t.wanted_image<>'' ORDER BY t.running DESC,t.name"); err != nil {
+	if out["stale"], err = rows(a.db, "SELECT t.id,t.name,t.kind,t.running,t.in_use,t.exposed,t.project,t.service,t.workdir,t.image_name,t.wanted_image"+present+"AND t.wanted_image<>''"+hostSQL(q)+" ORDER BY t.running DESC,t.name"); err != nil {
 		return nil, err
 	}
 	imgs, err := a.imageRows()
 	if err != nil {
 		return nil, err
 	}
+	// Only the server with Bilgewatch has images.
+	if h := q.Get("host"); h != "" && h != "0" {
+		out["bases"], out["cleanup"] = []any{}, map[string]any{"items": []any{}, "reclaimable": 0, "dangling": 0, "dangling_size": 0}
+		return out, nil
+	}
 	bases := nearestBases(imgs)
-	if out["bases"], err = a.baseActions(imgs, bases, scope != ""); err != nil {
+	if out["bases"], err = a.baseActions(imgs, bases, q.Get("scope") == "in_use"); err != nil {
 		return nil, err
 	}
 	out["cleanup"], err = a.cleanup(imgs, bases)
