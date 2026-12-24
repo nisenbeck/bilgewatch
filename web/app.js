@@ -213,7 +213,7 @@ async function dashboard() {
     problems.map((p) => h('div', { class: 'note bad', role: 'alert' }, h('p', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => localStorage.setItem('host', '') }, p.link_text) : null))),
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'grid tiles' },
-      tile('Signs of an attack', c.compromise, c.compromise ? 'Examine these first' : 'No changed files or malicious packages', link('findings', { class: 'compromise', group: 'none' })),
+      tile('Signs of an attack', c.compromise, c.compromise ? 'Examine these first' : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
       tile('Act now', c.urgent, `${num(c.kev)} CVEs with known attacks`, link('findings', { urgent: '1' })),
       tile('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : 'No security updates are missing', '#/updates'),
       tile('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
@@ -1048,7 +1048,7 @@ async function settings() {
     h('label', { class: 'f' }, 'Automatic scans include', sel('scan_scope', [['in_use', 'Only targets in use (images with a container, directories, host, registry images)'], ['all', 'All targets']])),
     chk('auto_scan', 'Scan new and changed images immediately'),
     h('h2', { style: 'margin-top:12px' }, 'Scanners'), h('p', { class: 'm', style: 'margin:0' }, 'The vulnerability scanner is always on.'),
-    chk('scan_runtimes', 'Programs without a package, such as PHP, Node.js or Redis (Syft and Grype, needs approximately 4 GB)'), chk('scan_secrets', 'Secrets'), chk('scan_misconfig', 'Settings of images and files'), chk('scan_compromise', 'Signs of an attack: malicious packages, new programs in containers and changed system files'),
+    chk('scan_runtimes', 'Programs without a package, such as PHP, Node.js or Redis (Syft and Grype, needs approximately 4 GB)'), chk('scan_secrets', 'Secrets'), chk('scan_misconfig', 'Settings of images and files'), chk('scan_compromise', 'Signs of an attack: malicious packages, new programs in containers, changed system files and backdoors on hosts'),
     h('h2', { style: 'margin-top:12px' }, 'Newer images'), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch asks the registry of each image one time each day. It does not send the names of images that were built here to Docker Hub.'),
     chk('check_updates', 'Look for newer images and versions'), chk('scan_upgrades', 'Scan the newer versions of images that are in use and end of life'),
     me.admin && h('div', {}, h('button', { class: 'p' }, 'Save')));

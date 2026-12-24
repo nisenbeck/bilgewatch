@@ -369,6 +369,29 @@ var compromiseRules = map[string]Rule{
 		Resolution: "Examine which process made the file, for example with \"docker diff\" and the logs of the container. If you do not know it, stop the container, keep a copy of the file, and change the passwords and keys of the container. Then create the container again from a new image. If the container always installs this program, put the program into the image or add an exception."},
 	"IOC-002": {Title: "A system file is different from its package", Description: "The checksum of this program or library is not the one of its Debian or Ubuntu package. Attackers replace such files to hide or to get passwords. A person who changed the file, or a defective disk, also causes this finding.",
 		Resolution: "Compare the file with the package: \"dpkg --verify\" and the name of the package. If you do not know the reason for the change, disconnect the server from the network before you examine it. An attacker with root rights can change more than this file, so a new installation is the safe solution. If the change is correct, install the package again or add an exception."},
+	"IOC-003": {Title: "A library is loaded into all programs", Description: "The file /etc/ld.so.preload has an entry. Rootkits use this to hide files and processes. Usually this file does not exist on Debian and Ubuntu. Some tools, for example for memory management or for a log of commands, also use it.",
+		Resolution: "Find out which package contains the library: \"dpkg -S\" and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+	"IOC-004": {Title: "A second user has all rights of root", Description: "A user with the ID 0 is the same as root, but has a different name and password. Attackers add such a user to come back later.",
+		Resolution: "Ask all administrators of the server about this user. If you need the user, use \"sudo\" and a usual ID. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+	"IOC-005": {Title: "An unknown program runs with root rights", Description: "The program has the SUID bit and belongs to root, but it is not from a package. Attackers put such a program on a server to get root rights again from any user. Software that you installed without apt can also have such a program.",
+		Resolution: "Find out where the program comes from. If it does not need root rights, remove the SUID bit: \"chmod u-s\" and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+	"IOC-006": {Title: "A service or cron job starts a program from a temporary folder", Description: "Each user can write to this folder, so a program there is not safe. Malicious software often starts again from there after a restart of the server.",
+		Resolution: "Examine the program and the file that starts it. If you know the program, move it to a folder such as /usr/local/bin that only root can write to. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+}
+
+// hostRules has the message for each sign that an agent can send.
+var hostRules = map[string]string{
+	"IOC-003": "Almost each program on this server loads this library first.",
+	"IOC-004": "This user has the ID 0 and thus all rights of root.",
+	"IOC-005": "Each user can start this program with the rights of root, and no package contains it.",
+	"IOC-006": "This file starts a program from a folder that each user can write to.",
+}
+
+func signFindings(l []sign) (out []Finding) {
+	for _, s := range l {
+		out = append(out, Finding{Class: "compromise", Rule: s.Rule, Pkg: s.Name, Location: s.Where, Sev: sevHigh, Message: hostRules[s.Rule]})
+	}
+	return out
 }
 
 const malwareText = "The version of this package has malicious code, or the complete package was made for an attack. If you have your own package with the same name, and it does not come from the public registry, this is a false alarm."
@@ -383,7 +406,7 @@ func (n *Normalized) addCompromise(fs []Finding) {
 		}
 		r.ID, r.Class = f.Rule, "compromise"
 		if f.FP == "" {
-			f.FP = strings.Join([]string{f.Class, f.Rule, f.Pkg}, "|")
+			f.FP = strings.TrimSuffix(strings.Join([]string{f.Class, f.Rule, f.Pkg, f.Location}, "|"), "|")
 		}
 		n.Findings, n.Rules[f.Rule] = append(n.Findings, f), r
 	}
@@ -409,6 +432,9 @@ func (p *containerPrograms) findings() (out []Finding) {
 }
 
 func (x *integrity) findings() (out []Finding) {
+	if x == nil {
+		return nil
+	}
 	for _, f := range x.Changed {
 		out = append(out, Finding{Class: "compromise", Rule: "IOC-002", Pkg: f.Path, Sev: sevHigh, Message: "The file is a part of the package " + f.Package + "."})
 	}

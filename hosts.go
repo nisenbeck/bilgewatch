@@ -296,6 +296,9 @@ func contentOf(rep agentReport) string {
 	if rep.System != nil && len(rep.System.Changed) > 0 {
 		updates += fmt.Sprint(rep.System.Changed)
 	}
+	if len(rep.Signs) > 0 {
+		updates += fmt.Sprint(rep.Signs)
+	}
 	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files["var/lib/dpkg/status"]) + updates)
 }
 

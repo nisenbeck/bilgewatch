@@ -14,6 +14,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - docker-ro:/run/docker-ro
+      # Suche nach Hintertüren: Benutzer, Dienste und Cronjobs. Weitergegeben werden nur Treffer. Zum Abschalten entfernen.
+      - /etc:/host/etc:ro
     network_mode: none
     read_only: true
     cap_drop: [ALL]

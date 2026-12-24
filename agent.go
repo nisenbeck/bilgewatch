@@ -42,7 +42,7 @@ const agentProtocol = "3"
 
 // agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
 // tells if somebody forgot it.
-const agentRevision = 4
+const agentRevision = 5
 
 func agentVersion() string {
 	return fmt.Sprintf("%s-%s-%s-%d", agentProtocol, trivyHash[:min(8, len(trivyHash))], syftHash[:min(8, len(syftHash))], agentRevision)
@@ -109,6 +109,8 @@ type sentState struct {
 
 	System     *integrity                  `json:"system,omitempty"`
 	SystemAt   int64                       `json:"system_at,omitempty"`
+	Signs      []sign                      `json:"signs,omitzero"`
+	SignsAt    int64                       `json:"signs_at,omitempty"`
 	Containers map[string]checkedContainer `json:"containers,omitempty"`
 }
 
@@ -170,7 +172,7 @@ func agentMain(ctx context.Context, args []string) error {
 		}
 		return g.send(ctx)
 	case cmd == "docker-proxy" && len(args) == 0:
-		return runSocketProxy(ctx, dockerSock, agentSocket, 0o660)
+		return runSocketProxy(ctx, dockerSock, agentSocket, "", 0o660)
 	}
 	return errors.New("use: bilgewatch-agent show | install <url> <code> | update | uninstall")
 }
@@ -396,6 +398,7 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 	if rep.Files != nil {
 		rep.Updates = g.updates(rep.Files["var/lib/dpkg/status"])
 		rep.System = g.systemFiles(ctx)
+		rep.Signs = g.hostSigns(ctx)
 	}
 	if _, err := os.Stat(g.docker); err != nil && g.spool == "" {
 		return rep, nil

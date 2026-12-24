@@ -57,6 +57,7 @@ type agentReport struct {
 	Updates *updateList `json:"updates,omitempty"` // Empty if the system has no package lists of apt.
 
 	System *integrity `json:"system,omitempty"` // Files that are different from their package
+	Signs  []sign     `json:"signs,omitzero"`   // Empty: nothing found. Missing: not examined.
 
 	Docker      bool              `json:"docker"`
 	DockerError string            `json:"docker_error,omitempty"`
@@ -424,7 +425,7 @@ func (r *agentReport) check(local bool) error {
 	if err := checkPrograms(r.Programs); err != nil {
 		return err
 	}
-	if err := r.System.check(); err != nil {
+	if err := errors.Join(r.System.check(), checkSigns(r.Signs)); err != nil {
 		return err
 	}
 	if len(r.Failed) > maxTargets {

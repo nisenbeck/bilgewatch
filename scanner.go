@@ -530,13 +530,14 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	programs := ""
 	var updates *updateList
 	var system *integrity
+	var signs []sign
 	switch {
 	case t.Kind == "host":
 		root, from, err := a.hostRoot(t.Host, tmp)
 		if err != nil {
 			return err
 		}
-		kernel, updates, system = from.Kernel, from.Updates, from.System
+		kernel, updates, system, signs = from.Kernel, from.Updates, from.System, from.Signs
 		args = append(append([]string{"rootfs"}, trivyCommon(out)...), "--scanners", "vuln", "--pkg-types", "os", root)
 	case !listed:
 		args = registryArgs(t.Name, on, out)
@@ -618,10 +619,11 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	switch {
 	case a.setting("scan_compromise") != "1":
 		off = append(off, "compromise")
-	case system != nil:
+	case system != nil || signs != nil:
 		on = append(on, "compromise")
 		n.addCompromise(system.findings())
-		if system.More {
+		n.addCompromise(signFindings(signs))
+		if system != nil && system.More {
 			n.Note = strings.TrimSpace(fmt.Sprintf("%s More than %d system files are different from their package.", n.Note, maxChanged))
 		}
 	case t.Kind != "host" && a.setting("malware_since") != "":

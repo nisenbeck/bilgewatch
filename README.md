@@ -67,15 +67,16 @@ Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. W
 
 ### Anzeichen eines Angriffs
 
-Schwachstellen zeigen, wo jemand einbrechen könnte. Drei weitere Prüfungen suchen nach Spuren, dass es schon passiert ist:
+Schwachstellen zeigen, wo jemand einbrechen könnte. Weitere Prüfungen suchen nach Spuren, dass es schon passiert ist:
 
 - **Bösartige Pakete:** Bilgewatch vergleicht die Paketlisten aller Images und Verzeichnisse mit den [Meldungen der OpenSSF](https://github.com/ossf/malicious-packages), also gekaperten oder untergeschobenen Paketen bei npm, PyPI, RubyGems und anderen. Der Abgleich läuft lokal, die Namen der eigenen Pakete verlassen den Server nicht. Der erste Abruf lädt rund 270 MB, danach holt Bilgewatch stündlich nur die Änderungen. Kommt eine Meldung dazu, werden betroffene Ziele neu gescannt. Mit `THREAT_FEEDS=off` entfällt diese Prüfung.
 - **Neue Programme in Containern:** Der Agent fragt Docker etwa stündlich, was sich in jedem laufenden Container seit dem Start geändert hat, und meldet ausführbare Dateien, die nicht aus dem Image stammen. Liegt so eine Datei in einem temporären Ordner, ist sie versteckt oder ersetzt sie ein Programm des Images, bekommt das Finding die Severity High, sonst Medium.
 - **Veränderte Systemdateien:** Einmal am Tag vergleicht der Agent Programme und Bibliotheken des Servers mit den Prüfsummen ihrer Debian- oder Ubuntu-Pakete. Bei einer Abweichung prüft er stündlich nach.
+- **Hintertüren:** Etwa stündlich sucht der Agent auf dem Server nach vier Dingen, die dort normalerweise nicht vorkommen: Einträge in `/etc/ld.so.preload`, ein zweiter Benutzer mit der UID 0, SUID-Programme von root unter `/usr` und `/opt` ohne Paket sowie systemd-Dienste und systemweite Cronjobs, die ein Programm aus `/tmp`, `/var/tmp` oder `/dev/shm` starten. Alle Treffer haben die Severity High.
 
 Ein Finding ist kein Beweis. Container, die beim Start Software nachinstallieren, lösen die zweite Prüfung aus, von Hand ersetzte Programme die dritte. Für bekannte Dateien legt man eine Ausnahme an, am besten nur für die einzelne Datei.
 
-Ein EDR ersetzt das nicht. Bilgewatch sieht nur Dateien, und zwar mit bis zu einem Tag Verzögerung. Es erkennt keine Prozesse, keine Netzwerkverbindungen und keine Angriffe, die nur im Speicher ablaufen. In Containern fehlen Volumes, tmpfs und Skripte ohne Ausführungsrecht, zum Beispiel PHP-Webshells. Auf dem Server fehlen Dateien, die zu keinem Paket gehören. Wer dort root ist, kann außerdem die Prüfsummen oder den Agenten selbst fälschen.
+Ein EDR ersetzt das nicht. Bilgewatch sieht nur Dateien, und zwar mit bis zu einem Tag Verzögerung. Es erkennt keine Prozesse, keine Netzwerkverbindungen und keine Angriffe, die nur im Speicher ablaufen. In Containern fehlen Volumes, tmpfs und Skripte ohne Ausführungsrecht, zum Beispiel PHP-Webshells. Auf dem Server fehlen SSH-Schlüssel, persönliche Crontabs und Dateien ohne Paket, die kein SUID-Bit haben. Wer dort root ist, kann außerdem die Prüfsummen oder den Agenten selbst fälschen.
 
 ### Zählweise
 
@@ -234,7 +235,7 @@ docker compose logs bilgewatch | grep audit:
 ## Sicherheit
 
 - Der Docker-Socket bedeutet Root-Rechte auf dem Host. Ihn sieht nur der Container `docker-proxy`. Er hat kein Netzwerk und lässt ausschließlich lesende Abfragen durch.
-- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Von Volumes gibt er Name, Datum und Größe weiter, nicht den Inhalt oder den Speicherort. Für die Suche nach neuen Programmen liest er die Liste der geänderten Dateien eines Containers und gibt davon nur Pfad und Größe der ausführbaren weiter.
+- Diese Abfragen stellt nur der Container `local-agent`. Aus Container-Daten entfernt der Proxy vorher Umgebungsvariablen, Labels und Befehle. Nur Projekt, Dienst und Verzeichnis aus den Compose-Labels kommen durch. Von Volumes gibt er Name, Datum und Größe weiter, nicht den Inhalt oder den Speicherort. Für die Suche nach neuen Programmen liest er die Liste der geänderten Dateien eines Containers und gibt davon nur Pfad und Größe der ausführbaren weiter. Er sieht außerdem `/etc` des Servers, weil der Agent dort sonst Passwort-Hashes und private Schlüssel lesen könnte. Heraus gibt er nur Treffer der Suche nach Hintertüren, also Namen und Pfade, keine Befehlszeilen.
 - Bilgewatch selbst hat weder Zugriff auf Docker noch auf Dateien des Servers. Es liest die Berichte des Agenten aus einem gemeinsamen Ordner und zeigt Befehle für Docker nur zum Kopieren an.
 - In den Ordner `backup/` darf nur ein eigener Container ohne Netzwerk schreiben. Der Scanner kann Sicherungen weder ändern noch direkt löschen. Ein übernommener Scanner könnte aber über 14 Tage hinweg alle guten Stände durch wertlose verdrängen. Dagegen hilft nur eine Kopie auf einem anderen Rechner.
 - Alle Container laufen mit schreibgeschütztem Dateisystem. Bis auf `backup`, der eine Capability zum Schreiben braucht, haben sie keine. Bilgewatch und der lokale Agent haben je ein Speicherlimit (`MEM_LIMIT`) und brechen ab, wenn weniger als 1 GB Plattenplatz frei ist.

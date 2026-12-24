@@ -20,9 +20,9 @@ import (
 // ---- Read-only socket proxy ----
 
 // Only these calls pass. Trivy needs inspect, history and export of images.
-// The inventory needs the image list, the container list, the container configuration, the new programs in containers and
+// "signs" is not a call of Docker: the proxy answers it itself (see backdoors.go). The inventory needs the image list, the container list, the container configuration, the new programs in containers and
 // the volumes.
-var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/(json|changes)|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
+var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|signs|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/(json|changes)|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
 
 func proxyPermits(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -32,7 +32,7 @@ func proxyPermits(r *http.Request) bool {
 	return !strings.Contains(p, "..") && !strings.Contains(p, "//") && proxyAllowed.MatchString(p)
 }
 
-func runSocketProxy(ctx context.Context, upstream, listen string, mode os.FileMode) error {
+func runSocketProxy(ctx context.Context, upstream, listen, hostRoot string, mode os.FileMode) error {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = "http", "docker"
@@ -49,6 +49,10 @@ func runSocketProxy(ctx context.Context, upstream, listen string, mode os.FileMo
 		if !proxyPermits(r) {
 			log.Printf("denied: %s %q", r.Method, r.URL.Path)
 			http.Error(w, `{"message":"bilgewatch socket proxy: call not permitted"}`, http.StatusForbidden)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/signs") {
+			serveSigns(w, r, hostRoot)
 			return
 		}
 		if _, p, ok := strings.Cut(r.URL.Path, "/containers/"); ok {

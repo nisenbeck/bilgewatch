@@ -90,7 +90,7 @@ func main() {
 	case "serve":
 		err = serve(ctx, loadConfig())
 	case "socket-proxy":
-		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"), 0o600)
+		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"), env("HOST_ROOT", "/host"), 0o600)
 	case "backup-keeper":
 		err = runBackupKeeper(ctx, env("BACKUP_DIR", "/backup"), env("KEEPER_LISTEN", "/run/backup/backup.sock"))
 	case "agent-ingest":
