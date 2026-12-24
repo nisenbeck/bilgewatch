@@ -59,7 +59,7 @@ const pct = (x) => !x ? '–' : x < 0.001 ? '<0.1%' : (x * 100).toFixed(1) + '%'
 const sev = (n) => h('span', { class: 'sev' }, h('i', { style: `background:var(--s${n})` }), SEV[n]);
 const tag = (text, cls, title) => h('span', { class: 'tag ' + (cls || ''), title }, text);
 // 2: a package of the system has the fix. 1: only the project of the program or library has it.
-const fixTag = (f) => f.fixable === 2 ? tag(f.fix_targets < f.targets ? `Fix available for ${num(f.fix_targets)} of ${num(f.targets)}` : 'Fix available', 'good', 'The distribution has a package with the fix') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
+const fixTag = (f) => f.fixable === 2 ? tag(f.fix_targets < f.targets ? `Fix available for ${num(f.fix_targets)} of ${num(f.targets)}` : 'Fix available', 'good', 'The package source has a package with the fix') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
   : f.no_source ? tag('Fix not in sources', '', 'The distribution has a fix, but the package sources of this host do not have it. The host gets no update.') : null;
 const kevTag = () => tag('Known attacks', 'bad', 'CISA KEV: attackers use this vulnerability');
 // The name of the host is only important if there is more than one host, and if the target is not the host itself.
@@ -95,6 +95,7 @@ const sevLegend = (c) => h('div', { class: 'legend' }, KEYS.map((k, i) => (k !==
 
 // A click on a header sorts: first click, reverse, then the standard order again.
 // Column fields: s = value for a sort in the browser, k = key for a sort on the server (paged tables, opt.q).
+// l = address of the list that a number counts. A zero has no link.
 const sorted = new Map(); // The live update draws tables again. The sort must stay.
 let refocus;
 function sortItems(items, col, dir) {
@@ -104,6 +105,10 @@ function sortItems(items, col, dir) {
     const c = typeof a === 'string' ? a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }) : a - b;
     return dir === 'desc' ? -c : c;
   }).map(([, it]) => it);
+}
+function cell(c, it) {
+  const to = c.l && (!c.s || c.s(it)) && c.l(it), what = c.f(it);
+  return to ? h('a', { href: to, 'aria-label': `${c.h}: ${[what].flat(9).map((x) => x?.textContent ?? x).join(' ')}` }, what) : what;
 }
 function table(cols, items, opt = {}) {
   if (!items.length) return h('div', { class: 'empty' }, opt.empty || 'No entries.');
@@ -126,7 +131,7 @@ function table(cols, items, opt = {}) {
     };
     box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, cols.map(th))),
       h('tbody', {}, (col ? sortItems(items, col, state.dir) : items).map((it) => h('tr', opt.click ? { class: 'click', onclick: (e) => { if (!e.target.closest('a,button,input')) opt.click(it); } } : {},
-        cols.map((c) => h('td', { class: (c.n ? 'n ' : '') + (c.c || '') }, c.f(it))))))));
+        cols.map((c) => h('td', { class: (c.n ? 'n ' : '') + (c.c || '') }, cell(c, it))))))));
   };
   draw();
   // A keyboard user must be able to scroll a table that is wider than the page.
@@ -142,6 +147,8 @@ function route() {
   return { page: page || 'dashboard', id, q: new URLSearchParams(q || '') };
 }
 const link = (page, q) => { const s = new URLSearchParams(q || {}).toString(); return '#/' + page + (s ? '?' + s : ''); };
+const inTarget = (id, q) => link('target/' + id, { tab: 'findings', ...q });
+const allFindings = (q) => link('findings', { group: 'none', ...q });
 function setQuery(changes) {
   const r = route();
   for (const [k, v] of Object.entries(changes)) v ? r.q.set(k, v) : r.q.delete(k);
@@ -193,7 +200,7 @@ function splitCard(s) {
 }
 function fixTimeCard(s) {
   return h('section', { class: 'card' }, h('h2', {}, 'Time to fix'), h('p', { class: 'm' }, 'The time starts when Bilgewatch finds a problem for the first time.'), table([
-    { h: 'Severity', f: (x) => sev(x.sev) }, { h: 'Open', n: 1, f: (x) => num(x.open) }, { h: 'Open for more than 30 days', n: 1, f: (x) => num(x.old) },
+    { h: 'Severity', f: (x) => sev(x.sev) }, { h: 'Open', n: 1, l: (x) => x.open && allFindings({ sev: x.sev }), f: (x) => num(x.open) }, { h: 'Open for more than 30 days', n: 1, f: (x) => num(x.old) },
     { h: 'Resolved in 90 days', n: 1, f: (x) => num(x.resolved) }, { h: 'Usual time to fix', n: 1, title: 'Median', f: (x) => !x.resolved ? '–' : x.median_days < 1 ? 'Less than 1 day' : count(Math.round(x.median_days), 'day') },
   ], s.fix_times));
 }
@@ -221,13 +228,13 @@ async function dashboard() {
           { h: 'Severity', desc: 1, s: (f) => f.sev, f: (f) => sev(f.sev) },
           { h: 'Signals', desc: 1, s: (f) => f.exposed * 8 + f.kev * 4 + f.fixable, f: (f) => [f.exposed ? tag('Open to network', 'bad') : null, f.kev ? kevTag() : null, fixTag(f)] },
           { h: 'EPSS', n: 1, title: 'Probability of an attack in the next 30 days', s: (f) => f.epss, f: (f) => pct(f.epss) },
-          { h: 'Targets', n: 1, s: (f) => f.targets, f: (f) => num(f.targets) }, mapCol((f) => [{ cve: f.rule }, f.rule]),
+          { h: 'Targets', n: 1, s: (f) => f.targets, l: (f) => allFindings({ rule: f.rule, urgent: '1' }), f: (f) => num(f.targets) }, mapCol((f) => [{ cve: f.rule }, f.rule]),
         ], s.fix_first, { id: 'fix', click: (f) => openRule(f.rule), empty: 'No urgent findings.' })),
       h('div', { class: 'grid', style: 'margin:0;align-content:start' }, splitCard(s),
         h('section', { class: 'card' }, h('h2', {}, 'Targets with the most critical findings'),
           table([
             { h: 'Target', s: (x) => x.name, f: (x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', {}, usage(x), x.eol ? tag('End of life', 'bad') : null)] },
-            { h: 'Critical', n: 1, s: (x) => x.critical, f: (x) => num(x.critical) }, { h: 'High', n: 1, s: (x) => x.high, f: (x) => num(x.high) }, mapCol(mapTarget),
+            ...sevCols, mapCol(mapTarget),
           ], s.top_targets, { id: 'top', click: (x) => { location.hash = '#/target/' + x.id; }, empty: 'No findings.' })))),
     h('div', { class: 'grid two' }, h('section', { class: 'card' }, h('h2', {}, 'Trend'), trend(s.trend)), fixTimeCard(s)),
   ];
@@ -235,7 +242,8 @@ async function dashboard() {
 
 // ---- Actions ----
 const targetCell = (x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', {}, usage(x))];
-const sevCols = [{ h: 'Critical', n: 1, s: (x) => x.critical, f: (x) => num(x.critical) }, { h: 'High', n: 1, s: (x) => x.high, f: (x) => num(x.high) }];
+// A Compose project has no number and no list of its own.
+const sevCols = [['Critical', 'critical', '4'], ['High', 'high', '3']].map(([l, k, n]) => ({ h: l, n: 1, s: (x) => x[k], l: (x) => x.id && inTarget(x.id, { sev: n }), f: (x) => num(x[k]) }));
 const eolText = (d) => d === '1970-01-01' ? 'Ended' : d <= new Date().toISOString().slice(0, 10) ? 'Ended ' + day(d) : 'Ends ' + day(d);
 // Names come from Docker and registries. A name with other characters must not go into a command.
 const shellSafe = (n) => /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/.test(n);
@@ -254,6 +262,7 @@ function commandBox(command, items, checked) {
 const pick = (checked, update) => ({ h: '', label: 'Select', f: (i) => h('input', { type: 'checkbox', 'aria-label': 'Select ' + i.name, checked: checked.has(i.id), onchange: (e) => { e.target.checked ? checked.add(i.id) : checked.delete(i.id); update(); } }) });
 
 async function actions({ q }) {
+  const fixes = (x, o) => allFindings({ pkg: x.pkg, eco: x.eco, class: 'vuln', fix: 'yes', sev: '4,3', ...o });
   const d = await api('actions' + view()), tab = q.get('tab') || 'updates', c = d.cleanup;
   const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Package fixes', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.length], ['cleanup', 'Clean up', c.items.length]];
   let content;
@@ -261,7 +270,7 @@ async function actions({ q }) {
     const checked = new Set(d.updates.map((x) => x.id)), cmd = commandBox((n) => n.map((x) => 'docker pull ' + x).join('\n'), d.updates, checked);
     content = [h('p', { class: 'sub2' }, 'The registry has a newer image for these tags. Pull the image and create the container again, for example with "docker compose up -d". Bilgewatch then scans the new image automatically.'),
       d.updates.length ? cmd.box : null,
-      h('div', { class: 'card' }, table([pick(checked, cmd.update), { h: 'Image', s: (x) => x.name, f: targetCell }, { h: 'Your image is from', desc: 1, s: (x) => x.created, f: (x) => day(x.created) }, ...sevCols, { h: 'With fix', n: 1, s: (x) => x.fixable, f: (x) => num(x.fixable) }, mapCol(mapTarget)], d.updates, { id: 'upd', empty: 'All images from a registry are current, or the check did not run yet.' }))];
+      h('div', { class: 'card' }, table([pick(checked, cmd.update), { h: 'Image', s: (x) => x.name, f: targetCell }, { h: 'Your image is from', desc: 1, s: (x) => x.created, f: (x) => day(x.created) }, ...sevCols, { h: 'With fix', n: 1, s: (x) => x.fixable, l: (x) => inTarget(x.id, { fix: 'yes' }), f: (x) => num(x.fixable) }, mapCol(mapTarget)], d.updates, { id: 'upd', empty: 'All images from a registry are current, or the check did not run yet.' }))];
   } else if (tab === 'stale') {
     const compose = d.stale.filter((x) => x.project && safePath(x.workdir) && shellSafe(x.service));
     const text = perHost(compose, (on) => Object.values(Object.groupBy(on, (x) => x.project + '\n' + x.workdir)).map((xs) => inProject(xs[0], 'docker compose up -d ' + xs.map((x) => x.service).join(' '))).filter(Boolean).map((c) => `(${c})`).join('\n'));
@@ -272,15 +281,15 @@ async function actions({ q }) {
   } else if (tab === 'upgrades') {
     content = [h('p', { class: 'sub2' }, 'These images have a tag with a higher version that still gets support. Bilgewatch scans the newer versions of images that are in use and end of life automatically. For all other images, you start the scan. The numbers of an image that is end of life can be too low, because fewer new vulnerabilities are published for old software. A new major version can need changes in your software.'),
       h('div', { class: 'card' }, table([
-        { h: 'Your image', s: (x) => x.name, f: (x) => [targetCell(x), x.eol ? tag('End of life', 'bad') : null] }, ...sevCols, { h: 'All', n: 1, title: 'All vulnerabilities', s: (x) => x.total, f: (x) => num(x.total) },
+        { h: 'Your image', s: (x) => x.name, f: (x) => [targetCell(x), x.eol ? tag('End of life', 'bad') : null] }, ...sevCols, { h: 'All', n: 1, title: 'All vulnerabilities', s: (x) => x.total, l: (x) => inTarget(x.id, { class: 'vuln' }), f: (x) => num(x.total) },
         { h: 'Newer versions', f: (x) => upgradeCell(x) }, mapCol(mapTarget),
       ], d.upgrades, { id: 'upg', empty: 'No image has a newer version, or the check did not run yet.' }))];
   } else if (tab === 'packages') {
     content = [h('p', { class: 'sub2' }, 'One package update can resolve many findings. The list has the critical and high findings with a fix. For the packages of a server, see ', h('a', { href: '#/updates' }, 'Host updates'), '.'),
       h('div', { class: 'card' }, table([
-        { h: 'Update this package', s: (x) => x.pkg, f: (x) => [h('a', { href: link('findings', { pkg: x.pkg, eco: x.eco, class: 'vuln', fix: 'yes', sev: '4,3', group: 'none' }) }, x.pkg), h('div', { class: 'm' }, x.eco === 'binary' ? 'Program without a package' : `${x.eco} package`)] },
-        { h: 'Act now', n: 1, title: 'CVEs with known attacks or a high attack probability', s: (x) => x.urgent, f: (x) => num(x.urgent) },
-        { h: 'Resolves findings', n: 1, s: (x) => x.findings, f: (x) => num(x.findings) }, { h: 'Of these critical', n: 1, s: (x) => x.critical, f: (x) => num(x.critical) }, { h: 'Targets', n: 1, s: (x) => x.targets, f: (x) => num(x.targets) }, { h: 'Where', s: (x) => x.names, f: (x) => h('span', { class: 'm' }, pkgs(x.names)) }, mapCol((x) => [{ pkg: x.pkg, eco: x.eco }, x.pkg]),
+        { h: 'Update this package', s: (x) => x.pkg, f: (x) => [h('a', { href: fixes(x) }, x.pkg), h('div', { class: 'm' }, x.eco === 'binary' ? 'Program without a package' : `${x.eco} package`)] },
+        { h: 'Act now', n: 1, title: 'CVEs with known attacks or a high attack probability', s: (x) => x.urgent, l: (x) => fixes(x, { urgent: '1' }), f: (x) => num(x.urgent) },
+        { h: 'Resolves findings', n: 1, s: (x) => x.findings, l: (x) => fixes(x), f: (x) => num(x.findings) }, { h: 'Of these critical', n: 1, s: (x) => x.critical, l: (x) => fixes(x, { sev: '4' }), f: (x) => num(x.critical) }, { h: 'Targets', n: 1, s: (x) => x.targets, l: (x) => fixes(x, { sort: 'target' }), f: (x) => num(x.targets) }, { h: 'Where', s: (x) => x.names, f: (x) => h('span', { class: 'm' }, pkgs(x.names)) }, mapCol((x) => [{ pkg: x.pkg, eco: x.eco }, x.pkg]),
       ], d.packages, { id: 'pkgs', empty: 'No critical or high finding has a fix.' }))];
   } else if (tab === 'bases') {
     content = [h('p', { class: 'sub2' }, 'These images are the base of other images on the same host. Pull the base image, then rebuild the images that use it.'),
@@ -356,9 +365,9 @@ async function projectPage({ id }) {
     h('div', { class: 'card' }, table([
       { h: 'Service', s: (c) => c.service, f: (c) => [h('a', { href: '#/target/' + c.id }, c.service || c.name), h('div', {}, usage(c), c.wanted_image ? tag('Uses an old image', 'bad') : null)] },
       { h: 'Image', s: (c) => c.image_name, f: (c) => { const i = imageOf(all, c); return i ? [h('a', { href: '#/target/' + i.id }, i.name), h('div', {}, i.eol ? tag('End of life', 'bad') : null, i.update_state === 'available' ? tag('Newer image', 'acc') : null)] : c.image_name; } },
-      { h: 'Setting problems', n: 1, s: total, f: (c) => num(total(c)) },
-      ...KEYS.slice(0, 2).map((k, n) => ({ h: SEV[4 - n], n: 1, s: (c) => imageOf(all, c)?.[k] || 0, f: (c) => num(imageOf(all, c)?.[k]) })),
-      { h: 'Act now', n: 1, s: (c) => imageOf(all, c)?.urgent || 0, f: (c) => num(imageOf(all, c)?.urgent) }, mapCol(mapTarget),
+      { h: 'Setting problems', n: 1, s: total, l: (c) => inTarget(c.id), f: (c) => num(total(c)) },
+      ...KEYS.slice(0, 2).map((k, n) => ({ h: SEV[4 - n], n: 1, s: (c) => imageOf(all, c)?.[k] || 0, l: (c) => inTarget(imageOf(all, c).id, { sev: 4 - n }), f: (c) => num(imageOf(all, c)?.[k]) })),
+      { h: 'Act now', n: 1, s: (c) => imageOf(all, c)?.urgent || 0, l: (c) => inTarget(imageOf(all, c).id, { urgent: '1' }), f: (c) => num(imageOf(all, c)?.urgent) }, mapCol(mapTarget),
     ], p.containers, { id: 'project' })),
   ];
 }
@@ -604,8 +613,8 @@ async function inventory({ q }) {
       { h: 'System or image', s: (t) => t.os || t.image_name, f: (t) => t.os || t.image_name || '–' },
       { h: 'Image built', c: 'nw', desc: 1, s: (t) => t.created > 315532800 ? t.created : null, f: (t) => t.created > 315532800 ? day(t.created) : '–' },
       { h: 'Size', n: 1, s: (t) => t.size || null, f: (t) => size(t.size) },
-      { h: 'Packages', n: 1, s: (t) => t.last_scan_at ? t.pkg_count : null, f: (t) => t.last_scan_at && t.kind !== 'container' ? num(t.pkg_count) : '–' },
-      { h: 'Critical', n: 1, s: (t) => t.last_scan_at ? t.critical : null, f: (t) => t.last_scan_at ? num(t.critical) : '–' }, { h: 'High', n: 1, s: (t) => t.last_scan_at ? t.high : null, f: (t) => t.last_scan_at ? num(t.high) : '–' },
+      { h: 'Packages', n: 1, s: (t) => t.last_scan_at ? t.pkg_count : null, l: (t) => link('target/' + t.id, { tab: 'packages' }), f: (t) => t.last_scan_at && t.kind !== 'container' ? num(t.pkg_count) : '–' },
+      { h: 'Critical', n: 1, s: (t) => t.last_scan_at ? t.critical : null, l: (t) => inTarget(t.id, { sev: '4' }), f: (t) => t.last_scan_at ? num(t.critical) : '–' }, { h: 'High', n: 1, s: (t) => t.last_scan_at ? t.high : null, l: (t) => inTarget(t.id, { sev: '3' }), f: (t) => t.last_scan_at ? num(t.high) : '–' },
       { h: 'Distribution', desc: 1, title: 'Sorts by the total number of findings', s: (t) => t.last_scan_at ? total(t) : null, f: (t) => t.last_scan_at ? sevBar(t) : h('span', { class: 'm' }, 'No scan yet') },
       { h: 'Last scan', c: 'nw', desc: 1, s: (t) => t.last_scan_at || null, f: (t) => t.scan_status ? tag(t.scan_status === 'running' ? 'Scan runs' : 'In queue', 'acc') : ago(t.last_scan_at) }, mapCol((t) => t.enabled ? mapTarget(t) : null),
     ], items, { id: 'inv', click: (t) => { location.hash = '#/target/' + t.id; }, empty: 'No target agrees with the filter.' })),
@@ -623,7 +632,7 @@ async function targetPage({ id, q }) {
   if (tab === 'findings') content = await findingsList(q, { target: id }, onMap);
   else if (tab === 'packages') content = await packageList(q, id, d.ecosystems, onMap);
   else if (tab === 'layers') content = layersTab(d);
-  else if (tab === 'updates') content = await hostUpdates(t.host_id);
+  else if (tab === 'updates') content = await hostUpdates(t.host_id, q);
   else if (tab === 'scans') content = h('div', { class: 'card' }, scanTable(d.scans));
   else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
@@ -742,6 +751,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       select('Fix', 'fix', q, [['can', 'You can correct'], ['yes', 'Fixed version exists'], ['upstream', 'Fixed upstream'], ['no_source', 'Fix not in sources'], ['no', 'No fix to install']]),
       check('Known attacks', 'kev', q), check('Act now', 'urgent', q),
       q.get('pkg') ? h('button', { onclick: () => setQuery({ pkg: '', eco: '' }) }, `Package ${q.get('pkg')}${q.get('eco') ? ` (${q.get('eco')})` : ''} ✕`) : null,
+      q.get('rule') ? h('button', { onclick: () => setQuery({ rule: '', group: '' }) }, `${q.get('rule')} ✕`) : null,
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
       h('span', { style: 'flex:1' }),
       fixed.target ? null : h('select', { 'aria-label': 'Grouping', onchange: (e) => setQuery({ group: e.target.value, sort: '', dir: '' }) }, h('option', { value: '' }, 'Group by CVE'), h('option', { value: 'none', selected: !grouped }, 'One row per finding')),
@@ -753,7 +763,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       grouped ? { h: 'Package', k: 'pkg', f: (f) => pkgs(f.pkgs) || '–' } : { h: 'Package or file', k: 'pkg', f: (f) => [f.pkg || f.message || f.location, f.pkg && f.location ? h('div', { class: 'm' }, f.location) : null] },
       ...(grouped ? [] : [{ h: 'Version', k: 'installed', f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), f.fixed ? h('div', { class: 'mono' }, '→ ' + f.fixed) : null] : '–' }]),
       { h: 'EPSS', n: 1, k: 'epss', title: 'Probability of an attack in the next 30 days', f: (f) => pct(f.epss) },
-      ...(fixed.target ? [] : [grouped ? { h: 'Targets', n: 1, k: 'targets', f: (f) => num(f.targets) } : { h: 'Target', k: 'target', f: (f) => [h('a', { href: '#/target/' + f.target_id }, f.target), h('div', {}, hostTag(f))] }]),
+      ...(fixed.target ? [] : [grouped ? { h: 'Targets', n: 1, k: 'targets', l: (f) => link('findings', { ...Object.fromEntries(q), page: '0', sort: '', dir: '', group: 'none', rule: f.rule }), f: (f) => num(f.targets) } : { h: 'Target', k: 'target', f: (f) => [h('a', { href: '#/target/' + f.target_id }, f.target), h('div', {}, hostTag(f))] }]),
       { h: q.get('state') === 'resolved' && !grouped ? 'Resolved' : 'First seen', k: q.get('state') === 'resolved' && !grouped ? 'resolved_at' : 'first_seen', desc: 1, c: 'nw', f: (f) => day(q.get('state') === 'resolved' && !grouped ? f.resolved_at : f.first_seen) },
       ...(!onMap || ['resolved', 'ignored'].includes(q.get('state')) ? [] : [mapCol((f) => [{ cve: f.rule }, f.rule])]),
     ], r.items, { q, click: (f) => openRule(f.rule, f), empty: 'No finding agrees with the filter.' }), pager(r, q)),
@@ -807,7 +817,8 @@ async function packageList(q, target, ecos, onMap = true) {
   return [
     h('div', { class: 'filters' }, search(q, 'Package name'), ecos ? select('Package type', 'eco', q, ecos.map((e) => [e.eco, e.eco])) : null),
     h('div', { class: 'card' }, table([
-      { h: 'Package', k: 'name', f: (x) => h('b', {}, x.name) }, { h: 'Version', k: 'version', f: (x) => h('span', { class: 'mono' }, x.version) }, { h: 'Type', k: 'eco', f: (x) => x.eco },
+      { h: 'Package', k: 'name', f: (x) => h('b', {}, x.name) }, { h: 'Version', k: 'version', f: (x) => h('span', { class: 'mono' }, x.version) },
+      { h: 'Findings', n: 1, k: 'findings', title: 'Open vulnerabilities of this package. Packages from the same source share them.', l: (x) => x.findings && inTarget(x.target_id, { pkg: x.risk, eco: x.eco }), f: (x) => num(x.findings) }, { h: 'Type', k: 'eco', f: (x) => x.eco },
       ...(target ? [{ h: 'Layer', n: 1, k: 'layer', f: (x) => x.layer_idx == null ? '–' : x.layer_idx + 1 }] : [{ h: 'Target', k: 'target', f: (x) => [h('a', { href: '#/target/' + x.target_id }, x.target), ' ', hostTag(x), x.running ? tag('Running', 'good') : null] }]),
       { h: 'Location', k: 'location', f: (x) => h('span', { class: 'm' }, x.location || 'System package') }, { h: 'License', k: 'licenses', f: (x) => h('span', { class: 'm' }, cut(x.licenses, 80)) }, ...(onMap ? [mapCol((x) => x.risk ? [{ pkg: x.risk, eco: x.eco }, x.name] : null)] : []),
     ], r.items, { q, empty: 'No package agrees with the search.' }), pager(r, q)),
@@ -821,6 +832,7 @@ async function packages({ q }) {
 async function hosts() {
   const d = await api('hosts'), change = (x, o) => act(async () => { await api('hosts/' + x.id, 'PATCH', o); await poll(); render(); });
   const remove = (x) => act(async () => { if (confirm(`Delete ${x.name} and all its results? Its agent cannot send reports after this.`)) { await api('hosts/' + x.id, 'DELETE'); await poll(); render(); } });
+  const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => localStorage.setItem('host', x.id) }, count(n, kind)) : count(n, kind);
   const wait = d.items.filter((x) => x.state === 'pending'), active = d.items.filter((x) => x.state === 'active');
   return [head('Hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
     h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
@@ -831,15 +843,15 @@ async function hosts() {
     active.filter((x) => x.refused_ip).map((x) => h('div', { class: 'note bad' }, h('p', {}, `${x.name} sent a report from the address ${x.refused_ip} on ${time(x.refused_at)}. Bilgewatch refused it, because only ${x.ip} is permitted. If you do not know the new address, delete the host. `),
       me.admin && h('button', { style: 'margin-top:8px', onclick: change(x, { refused_ip: x.refused_ip }) }, 'Permit the new address'), me.admin && [' ', h('button', { onclick: change(x, { forget: true }) }, 'Remove this message')])),
     h('div', { class: 'card' }, table([
-      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than two days old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'acc', 'Update the agent on this host') : null)] },
-      { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, f: (x) => num(x.pkg_count) },
-      { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, count(x.images, 'image')), h('div', { class: 'nw' }, count(x.containers, 'container')), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
+      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than two days old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null)] },
+      { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => num(x.pkg_count) },
+      { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, ofHost(x, 'image', x.images)), h('div', { class: 'nw' }, ofHost(x, 'container', x.containers)), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
       { h: 'Address', s: (x) => x.pin_ip ? x.ip : x.last_ip || '', f: (x) => !x.id ? '–' : [x.pin_ip ? x.ip : x.last_ip, h('div', { class: 'm' }, x.pin_ip ? 'Only this address' : 'Each address')] },
       me.admin && { h: '', c: 'nw', f: (x) => !x.id ? null : [h('button', { onclick: change(x, { pin_ip: !x.pin_ip }) }, x.pin_ip ? 'Permit each address' : 'Only this address'), ' ', h('button', { onclick: remove(x) }, 'Delete')] },
     ].filter(Boolean), [d.local, ...active], { id: 'hosts' })),
-    d.on && active.some((x) => x.old) ? h('div', { class: 'card cmd-card', style: 'margin-top:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Update an agent'), h('span', { class: 'sp' }), copyBtn(() => d.update)),
-      h('p', { class: 'm' }, 'Start this command on each host with the label "Old agent".'), h('pre', { class: 'cmdbox mono' }, d.update)) : null];
+    d.on && active.some((x) => x.old || x.behind) ? h('div', { class: 'card cmd-card', style: 'margin-top:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Update an agent'), h('span', { class: 'sp' }), copyBtn(() => d.update)),
+      h('p', { class: 'm' }, 'Start this command on each host with the label "Old agent" or "Update available". An old agent sends reports in an old format. An agent with an available update works, but it can miss something.'), h('pre', { class: 'cmdbox mono' }, d.update)) : null];
 }
 // ---- Updates of the hosts ----
 const securityTag = () => tag('Security', 'bad', 'A security source of the distribution has this update');
@@ -850,13 +862,13 @@ const listProblem = (x) => !x.list ? x.old_agent ? 'The agent on this host is ol
 const updateState = (x) => listProblem(x) ? tag(!x.list ? 'No data' : x.list.error ? 'Error' : 'Old lists', x.list ? 'bad' : '', listProblem(x)) : null;
 const restartText = (x) => `The kernel ${x.new_kernel} is installed, but ${x.kernel} still runs. The host uses the new kernel only after a restart.`;
 const restartTag = (x) => x.new_kernel ? tag('Restart needed', 'bad', restartText(x)) : null;
-function updateTable(hosts, one) {
-  const items = hosts.flatMap((x) => (x.list?.items || []).map((u) => ({ ...u, host: x })));
+function updateTable(hosts, one, show) {
+  const items = hosts.flatMap((x) => (x.list?.items || []).map((u) => ({ ...u, host: x }))).filter((u) => !show || (show === 'held' ? u.held : !u.held && (show !== 'security' || u.security)));
   return table([
     { h: 'Package', s: (u) => u.name, f: (u) => [u.name, h('div', {}, u.security ? securityTag() : null, u.held ? tag('On hold', '', 'The package is on hold, or a rule in the preferences of apt has its name') : null)] },
     !one && { h: 'Host', s: (u) => u.host.name, f: (u) => u.host.name },
     { h: 'Installed', c: 'mono', f: (u) => u.installed }, { h: 'Available', c: 'mono', f: (u) => u.version },
-  ].filter(Boolean), items.sort((a, b) => b.security - a.security || a.name.localeCompare(b.name)), { id: 'updates', empty: hosts.some(listProblem) ? 'No missing updates are known, but the data of one or more hosts is old or not available.' : 'No updates are missing.' });
+  ].filter(Boolean), items.sort((a, b) => b.security - a.security || a.name.localeCompare(b.name)), { id: 'updates', empty: show ? 'No package agrees with the filter.' : hosts.some(listProblem) ? 'No missing updates are known, but the data of one or more hosts is old or not available.' : 'No updates are missing.' });
 }
 function orphanTable(hosts, one) {
   const items = hosts.flatMap((x) => (x.list?.orphans || []).map((o) => ({ ...o, host: x })));
@@ -870,15 +882,16 @@ const updateHelp = (hosts) => [
   hosts.some((x) => x.list ? x.old_list && !x.list.error : !x.old_agent) ? commandCard('Load the package lists each day', 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists" or "No data". It loads the lists now and then each day, but it installs nothing.',
     `echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic && sudo apt-get update`) : null];
 async function updates() {
+  const ofList = (x, show) => x.target_id && link('target/' + x.target_id, { tab: 'updates', show });
   const hosts = (await api('updates')).filter((x) => onHost({ host_id: x.id }));
   return [head('Host updates'),
     h('p', { class: 'sub' }, 'These packages have a newer version in the package sources of the host, but the host did not install it. The data is from the last time that the host loaded its package lists. Bilgewatch installs nothing.'),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, table([
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: link('target/' + x.target_id, { tab: 'updates' }) }, x.name) : x.name, h('div', {}, updateState(x), restartTag(x))] },
-      { h: 'Missing updates', n: 1, s: (x) => x.list ? waiting(x).length : null, f: (x) => x.list && !x.list.error ? num(waiting(x).length) : '–' },
-      { h: 'Security', n: 1, s: (x) => x.list ? waiting(x).filter((u) => u.security).length : null, f: (x) => x.list && !x.list.error ? num(waiting(x).filter((u) => u.security).length) : '–' },
-      { h: 'On hold', n: 1, s: (x) => x.list ? x.list.items.length - waiting(x).length : null, f: (x) => x.list && !x.list.error ? num(x.list.items.length - waiting(x).length) : '–' },
-      { h: 'Without a source', n: 1, s: (x) => x.list ? (x.list.orphans || []).length : null, f: (x) => x.list && !x.list.error ? num(x.list.orphans?.length) : '–' },
+      { h: 'Missing updates', n: 1, s: (x) => x.list ? waiting(x).length : null, l: (x) => ofList(x, 'missing'), f: (x) => x.list && !x.list.error ? num(waiting(x).length) : '–' },
+      { h: 'Security', n: 1, s: (x) => x.list ? waiting(x).filter((u) => u.security).length : null, l: (x) => ofList(x, 'security'), f: (x) => x.list && !x.list.error ? num(waiting(x).filter((u) => u.security).length) : '–' },
+      { h: 'On hold', n: 1, s: (x) => x.list ? x.list.items.length - waiting(x).length : null, l: (x) => ofList(x, 'held'), f: (x) => x.list && !x.list.error ? num(x.list.items.length - waiting(x).length) : '–' },
+      { h: 'Without a source', n: 1, s: (x) => x.list ? (x.list.orphans || []).length : null, l: (x) => ofList(x, 'orphans'), f: (x) => x.list && !x.list.error ? num(x.list.orphans?.length) : '–' },
       { h: 'Package lists', c: 'nw', desc: 1, s: (x) => x.list?.time || null, f: (x) => x.list ? ago(x.list.time) : '–' },
     ], hosts, { id: 'update-hosts' })),
     updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), orphanTable(hosts)];
@@ -891,12 +904,14 @@ function hostAdvice(t, x, fixable) {
     fixable ? [false, h('a', { href: link('target/' + t.id, { tab: 'findings', fix: 'yes' }) }, `${count(fixable, 'finding')} ${fixable === 1 ? 'has' : 'have'} a fix.`), n || held ? ' The updates correct these.' : x.new_kernel ? ' Restart the host, then scan it again.' : ' Load the package lists on the host again.'] : null,
     o ? [false, h('a', { href: to }, `${count(o, 'package')} ${be(o)} not in a package source anymore.`), ' Updates do not correct these, so remove them if nothing uses them.'] : null].filter(Boolean);
 }
-async function hostUpdates(id) {
+async function hostUpdates(id, q) {
   const x = (await api('updates')).find((y) => y.id === id);
   if (!x) return h('div', { class: 'card empty' }, 'There is no data.');
+  const show = q.get('show');
   return [x.new_kernel ? h('div', { class: 'note bad' }, restartText(x)) : null,
     listProblem(x) ? h('div', { class: 'note' }, listProblem(x), !x.list && x.old_agent ? [' ', h('a', { href: '#/hosts' }, 'Show the command')] : null) : h('p', { class: 'm' }, `The host loaded its package lists ${ago(x.list.time)}.`),
-    updateHelp([x]), x.list ? h('div', { class: 'card' }, updateTable([x], true)) : null, orphanTable([x], true)];
+    updateHelp([x]), x.list ? h('div', { class: 'filters' }, select('Show', 'show', q, [['missing', 'Missing updates'], ['security', 'Security updates'], ['held', 'On hold'], ['orphans', 'Without a source']])) : null,
+    x.list && show !== 'orphans' ? h('div', { class: 'card' }, updateTable([x], true, show)) : null, !show || show === 'orphans' ? orphanTable([x], true) : null];
 }
 const dockerText = (x) => !x.docker ? 'No' : x.docker_error ? 'Does not answer' : 'Yes';
 function dialog(title, ...content) {
@@ -1043,6 +1058,8 @@ async function registryCard() {
 // ---- Shell ----
 const NAV = [['dashboard', 'Dashboard'], ['map', 'Map'], ['actions', 'Actions'], ['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['findings', 'Findings'], ['packages', 'Packages'], ['compare', 'Compare'], ['scans', 'Scans'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['settings', 'Settings']];
 const PAGES = { dashboard, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, settings };
+// The pages that use the host filter
+const FILTERED = ['dashboard', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
 let seq = 0, lastPath = '';
 async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
@@ -1062,7 +1079,10 @@ async function render() {
   try { c = await (PAGES[r.page] || (() => [head('This page does not exist')]))(r); } catch (e) { c = [head('The page did not load'), h('div', { class: 'note bad' }, e.message)]; }
   if (my !== seq) return; // A newer navigation is active.
   $('tip').hidden = true;
-  $('main').replaceChildren(h('div', {}, c));
+  // A forgotten filter looks like lost data.
+  const filtered = me.hosts?.length && host.value && FILTERED.includes(r.page);
+  $('host').classList.toggle('on', !!(me.hosts?.length && host.value));
+  $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, hostName(+host.value)), '.'), h('button', { onclick: () => { host.value = ''; $('main').focus(); } }, 'Show all hosts')) : null, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
   document.title = ($('main').querySelector('h1')?.textContent || '') + ' · Bilgewatch';
   if (path !== lastPath) {

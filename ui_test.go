@@ -160,6 +160,7 @@ func uiData(a *App) error {
 	add(exec(`INSERT INTO hosts(id,name,hostname,state,token,ip,last_ip,refused_ip,refused_at,os,kernel,code_by,enrolled_at,accepted_by,accepted_at,last_report) VALUES
 		(1,'web1','web1','active','t1','192.0.2.7','192.0.2.7','198.51.100.4',?1,'Debian GNU/Linux 13 (trixie)','6.12.1-amd64','nico',?2,'nico',?2,?1),
 		(2,'mail','mail','active','t2','2001:db8:1234:5678:9abc:def0:1234:5678','2001:db8:1234:5678:9abc:def0:1234:5678','',0,'Ubuntu 24.04.3 LTS','6.8.0-90-generic','nico',?2,'nico',?2,?2)`, n-3600, n-5*day))
+	add(exec("INSERT INTO hosts(id,name,hostname,state,token,ip,last_ip,os,kernel,version,code_by,enrolled_at,accepted_by,accepted_at,last_report) VALUES(4,'shop','shop','active','t4','192.0.2.11','192.0.2.11','Debian GNU/Linux 13 (trixie)','6.12.1-amd64',?3||'-a-b','nico',?1,'nico',?1,?2)", n-day, n-60, agentProtocol))
 	add(exec("INSERT INTO hosts(id,name,hostname,token,ip,last_ip,os,kernel,code_by,enrolled_at,last_report) VALUES(3,'db1','db1','t3','192.0.2.9','192.0.2.9','Debian GNU/Linux 12 (bookworm)','6.1.0-30-amd64','nico',?1,?1)", n-120))
 	add(exec("INSERT INTO targets(id,kind,name,host_id,os,in_use,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES(21,'host','web1',1,'debian 13',1,?1,?1,?1,412,'vuln'),(22,'host','mail',2,'ubuntu 24.04',1,?1,?1,?1,633,'vuln')", n-5*day))
 	// The host web1 has Docker, and a project and an image with the same names as this server.

@@ -601,3 +601,84 @@ def test_missing_checks_are_visible(open_page):
     expect(page.locator("main")).to_contain_text("Pull it on web1")
     page.goto(page.url.split("#")[0] + "#/target/2")
     expect(page.locator("main dl")).not_to_contain_text("Not examined")
+
+
+def test_numbers_open_their_list(open_page):
+    page = open_page("#/actions?tab=packages")
+    row = page.locator("main tbody tr").first
+    n = row.locator("td").nth(2).inner_text()
+    row.locator("td").nth(2).locator("a").click()
+    expect(page.locator("main h1")).to_have_text("Findings")
+    expect(page.locator(".pager")).to_contain_text(f"of {n}")
+
+    page = open_page("#/inventory")
+    row = page.locator('main tr:has(a:text-is("web1"))')
+    row.get_by_role("link", name="Critical: 1").click()
+    expect(page).to_have_url(re.compile(r"#/target/21\?tab=findings&sev=4$"))
+    expect(page.locator("main tbody tr")).to_have_count(1)
+
+    # A zero has no list.
+    page = open_page("#/inventory")
+    zero = page.locator('main td.n:text-is("0")')
+    assert zero.count() > 0 and zero.locator("a").count() == 0
+
+
+def test_targets_of_one_cve(open_page):
+    page = open_page("#/findings?sev=4")
+    row = page.locator('main tr:has-text("CVE-2026-0001")')
+    n = int(row.locator('a[aria-label^="Targets:"]').inner_text())
+    row.locator('a[aria-label^="Targets:"]').click()
+    expect(page.get_by_role("button", name="CVE-2026-0001 ✕")).to_be_visible()
+    for text in page.locator("main tbody tr td:first-child").all_inner_texts():
+        assert "CVE-2026-0001" in text
+    assert page.locator("main tbody tr").count() >= n
+    page.get_by_role("button", name="CVE-2026-0001 ✕").click()
+    expect(page.get_by_role("button", name="CVE-2026-0001 ✕")).to_have_count(0)
+
+
+def test_findings_of_a_package(open_page):
+    page = open_page("#/packages?q=openssl")
+    link = page.locator('main a[aria-label^="Findings:"]').first
+    n = link.inner_text()
+    link.click()
+    expect(page.locator(".pager")).to_contain_text(f"of {n}")
+
+
+def test_updates_of_one_type(open_page):
+    page = open_page("#/updates")
+    page.locator('main tr:has(a:text-is("web1"))').get_by_role("link", name="Without a source: 1").click()
+    expect(page.locator("main")).to_contain_text("libssl1.1")
+    expect(page.locator("main")).not_to_contain_text("docker-ce")
+    page.get_by_label("Show", exact=True).select_option("held")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    expect(page.locator("main tbody tr")).to_contain_text("docker-ce")
+
+
+def test_host_filter_is_visible(open_page):
+    page = open_page("#/")
+    expect(page.locator(".note.filter")).to_have_count(0)
+    page.locator("#host select").select_option(label="web1")
+    for path in ["#/", "#/map", "#/findings", "#/packages", "#/inventory", "#/updates"]:
+        page.evaluate("(p) => { location.hash = p; }", path)
+        expect(page.locator(".note.filter")).to_contain_text("only web1")
+    page.evaluate("location.hash = '#/target/2'")
+    expect(page.locator(".note.filter")).to_have_count(0)
+    page.evaluate("location.hash = '#/findings'")
+    page.get_by_role("button", name="Show all hosts").click()
+    expect(page.locator(".note.filter")).to_have_count(0)
+    expect(page.locator("#host select")).to_have_value("")
+
+
+def test_images_of_a_host(open_page):
+    page = open_page("#/hosts")
+    page.locator('main tr:has(a:text-is("web1"))').get_by_role("link", name="images").click()
+    expect(page.locator(".note.filter")).to_contain_text("only web1")
+    expect(page.locator('main a:text-is("node:20")')).to_be_visible()
+
+
+def test_agent_with_an_available_update(open_page):
+    page = open_page("#/hosts")
+    row = page.locator('main tr:has(td:first-child:has-text("shop"))')
+    expect(row).to_contain_text("Update available")
+    expect(row).not_to_contain_text("Old agent")
+    expect(page.locator('main tr:has(a:text-is("web1"))')).not_to_contain_text("Update available")

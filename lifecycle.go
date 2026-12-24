@@ -43,6 +43,8 @@ func productOf(eco, name, version string) string {
 		return libraryProducts[name]
 	case pgPackage.MatchString(name) && strings.Contains(version, "pgdg"):
 		return "postgresql"
+	case name == "nginx" && nginxOrg.MatchString(version):
+		return "nginx"
 	case name == "mariadb-server" && strings.Contains(version, "+maria"):
 		return "mariadb"
 	case name == "mysql-community-server" || name == "mysql-community-server-minimal":

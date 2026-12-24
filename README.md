@@ -57,6 +57,7 @@ Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. W
 - Eine CVE in einem Quellpaket eines Ziels ist ein Finding. `trivy` auf der Kommandozeile zählt jedes Binärpaket einzeln und meldet deshalb mehr.
 - "Fix available" heißt, dass die Distribution ein Paket mit dem Fix hat. "Fixed upstream" steht bei Programmen und Bibliotheken in einem Image, für die es zwar eine korrigierte Version gibt, die der Hersteller des Images aber erst übernehmen muss.
 - Kernel-CVEs erscheinen nur für den laufenden Kernel des Hosts. Auf Debian sind das oft mehrere hundert ohne Fix, weil Debian viele davon offen lässt. In Images stammen sie aus Header-Paketen und werden weggelassen. Die Übersicht des Ziels nennt die Anzahl.
+- nginx, PostgreSQL, MariaDB, Docker und Node.js aus den Paketquellen der Hersteller vergleicht Grype mit den allgemeinen CVE-Daten, denn die Daten der Distribution gelten für diese Pakete nicht. Dafür muss in den Einstellungen "Programs without a package" eingeschaltet sein. Andere fremde Pakete, etwa von Checkmk, prüft niemand. Erkennt Bilgewatch so ein Paket, nennt es die Übersicht des Ziels unter "Recommended steps".
 - Tragen mehrere Tags dasselbe Image, ist jeder Tag ein eigenes Ziel.
 - "New" sind Findings, die nach dem ersten Scan eines Ziels dazugekommen sind.
 
@@ -135,7 +136,7 @@ journalctl -u bilgewatch-agent                                     # Protokoll
 sudo /usr/local/lib/bilgewatch-agent/bilgewatch-agent uninstall    # Entfernen
 ```
 
-Der Agent aktualisiert sich nicht selbst. Passt seine Version nicht mehr zu Bilgewatch, steht auf der Seite Hosts "Old agent" und darunter der Befehl für das Update.
+Der Agent aktualisiert sich nicht selbst. Auf der Seite Hosts steht dann eine von zwei Markierungen und darunter der Befehl für das Update. "Old agent" heißt, dass seine Berichte nicht mehr zu Bilgewatch passen. Bei "Update available" funktioniert er noch, ihm fehlt aber eine Verbesserung.
 
 Nach Secrets und Fehlern im Aufbau der Images sucht der Agent auf dem Server selbst. Übertragen werden davon nur Fundstelle und Regel, nicht der gefundene Text.
 

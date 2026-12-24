@@ -487,6 +487,10 @@ func filter(q url.Values) (string, []any, error) {
 		w += " AND f.eco=?"
 		args = append(args, s)
 	}
+	if s := q.Get("rule"); s != "" {
+		w += " AND f.rule=?"
+		args = append(args, s)
+	}
 	if q.Get("exposed") == "1" {
 		w += " AND t.exposed=1"
 	}
@@ -652,7 +656,7 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 	page, _ := strconv.Atoi(q.Get("page"))
 	order, err := orderBy(q, map[string]string{
 		"name": "p.name COLLATE NATCMP", "version": "p.version COLLATE NATCMP", "eco": "p.eco", "layer": "layer_idx",
-		"target": "t.name COLLATE NATCMP", "location": "p.location COLLATE NATCMP", "licenses": "p.licenses COLLATE NATCMP",
+		"findings": "findings", "target": "t.name COLLATE NATCMP", "location": "p.location COLLATE NATCMP", "licenses": "p.licenses COLLATE NATCMP",
 	}, "p.name,p.version,t.name")
 	if err != nil {
 		return nil, err
@@ -663,7 +667,8 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	items, err := rows(a.db, "SELECT p.name,p.version,p.eco,p.location,p.licenses,t.id target_id,t.name target,t.host_id,t.kind,t.running,(SELECT idx FROM layers l WHERE l.target_id=t.id AND l.diff_id=p.layer LIMIT 1) layer_idx,"+
-		"COALESCE((SELECT f.pkg FROM findings f WHERE f.target_id=t.id AND f.class='vuln' AND f.eco=p.eco AND f.pkg IN(p.src,p.name)"+open+"LIMIT 1),'') risk"+
+		"COALESCE((SELECT f.pkg FROM findings f WHERE f.target_id=t.id AND f.class='vuln' AND f.eco=p.eco AND f.pkg IN(p.src,p.name)"+open+"LIMIT 1),'') risk,"+
+		"(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.class='vuln' AND f.eco=p.eco AND f.pkg=COALESCE(NULLIF(p.src,''),p.name)"+open+") findings"+
 		from+fmt.Sprintf(" ORDER BY "+order+",p.rowid LIMIT %d OFFSET %d", pageSize, max(0, page)*pageSize), args...)
 	return map[string]any{"total": total, "items": items, "page_size": pageSize}, err
 }

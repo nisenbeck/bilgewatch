@@ -20,6 +20,7 @@ type rPackage struct {
 	Epoch                                         int
 	Licenses                                      []string
 	Layer                                         rLayer
+	Repository                                    struct{ Class string } // "third-party" if the package is not from the distribution.
 }
 
 type rVuln struct {
@@ -28,6 +29,7 @@ type rVuln struct {
 	References, CweIDs                                                               []string
 	CVSS                                                                             map[string]struct{ V2Score, V3Score, V40Score float64 }
 	Layer                                                                            rLayer
+	vendor                                                                           bool // See matchVendor.
 }
 
 type rSecret struct {
@@ -297,7 +299,7 @@ func normalize(rep *Report, runningKernel string) Normalized {
 					score = max(score, s.V3Score, s.V40Score)
 				}
 				n.Rules[v.VulnerabilityID] = Rule{ID: v.VulnerabilityID, Class: "vuln", Title: v.Title, Description: v.Description,
-					URL: v.PrimaryURL, Refs: v.References, CWE: strings.Join(v.CweIDs, ", "), CVSS: score, Published: v.PublishedDate, Weak: res.Type == ecoBinary}
+					URL: v.PrimaryURL, Refs: v.References, CWE: strings.Join(v.CweIDs, ", "), CVSS: score, Published: v.PublishedDate, Weak: res.Type == ecoBinary || v.vendor}
 			}
 		}
 		for _, s := range res.Secrets {

@@ -589,6 +589,9 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
 	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
 		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentProtocol, silentHours)
+	for _, h := range hs {
+		h["behind"] = agentBehind(h["version"].(string))
+	}
 	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
 	if err == nil {
 		out["local"], err = a.localHost()

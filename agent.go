@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,8 +40,25 @@ var trivyHash, syftHash string
 // of packages from an older version is still good.
 const agentProtocol = "3"
 
+// agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
+// tells if somebody forgot it.
+const agentRevision = 1
+
 func agentVersion() string {
-	return agentProtocol + "-" + trivyHash[:min(8, len(trivyHash))] + "-" + syftHash[:min(8, len(syftHash))]
+	return fmt.Sprintf("%s-%s-%s-%d", agentProtocol, trivyHash[:min(8, len(trivyHash))], syftHash[:min(8, len(syftHash))], agentRevision)
+}
+
+// agentBehind tells if the agent of a server has an earlier revision. The first agents had no revision.
+func agentBehind(version string) bool {
+	p := strings.Split(version, "-")
+	if p[0] != agentProtocol {
+		return false // It is too old, and this has its own message.
+	}
+	n := 0
+	if len(p) > 3 {
+		n, _ = strconv.Atoi(p[3])
+	}
+	return n < agentRevision
 }
 
 const (

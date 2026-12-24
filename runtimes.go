@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -263,6 +265,146 @@ func parseGrype(r io.Reader) ([]rVuln, error) {
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// ---- Packages from the maker ----
+
+// Some images and servers get nginx, PostgreSQL and other programs from the package source of the maker. Trivy
+// only has the data of the distribution, and it finds nothing for these packages. Grype compares the version of the
+// program with the general CVE data. This is not correct for a package of the distribution, because
+// the distribution puts fixes into old versions.
+var (
+	nginxOrg = regexp.MustCompile(`^\d+(\.\d+)+-\d+~[a-z]+$`) // 1.31.7-1~trixie. Debian has 1.26.3-3+deb13u12.
+
+	vendorPackages = []struct {
+		name, version *regexp.Regexp
+		products      []string // The names in the CVE data
+	}{
+		{regexp.MustCompile(`^nginx$`), nginxOrg, []string{"f5:nginx"}},
+		{regexp.MustCompile(`^postgresql-\d+$`), regexp.MustCompile(`\.pgdg`), []string{"postgresql:postgresql"}},
+		{regexp.MustCompile(`^mariadb-server$`), regexp.MustCompile(`\+maria`), []string{"mariadb:mariadb"}},
+		{regexp.MustCompile(`^docker-ce$`), regexp.MustCompile(``), []string{"docker:docker", "mobyproject:moby"}},
+		{regexp.MustCompile(`^containerd\.io$`), regexp.MustCompile(``), []string{"linuxfoundation:containerd"}},
+		{regexp.MustCompile(`^nodejs$`), regexp.MustCompile(`nodesource`), []string{"nodejs:node.js"}},
+	}
+	plainVersion = regexp.MustCompile(`^(?:\d+:)?(\d+(?:\.\d+)+)`)
+)
+
+// The CVE data gives this one to all versions of PostgreSQL, but it is a problem of a script from Debian.
+const notPostgres = "CVE-2017-8806"
+
+func vendorProducts(p rPackage) []string {
+	for _, v := range vendorPackages {
+		if v.name.MatchString(p.Name) && v.version.MatchString(p.fullVersion()) {
+			return v.products
+		}
+	}
+	return nil
+}
+
+// matchVendor adds the CVEs of packages from the maker to the packages of the system.
+func (a *App) matchVendor(ctx context.Context, tmp string, rep *Report) error {
+	type component struct {
+		Type    string `json:"type"`
+		Ref     string `json:"bom-ref"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+		CPE     string `json:"cpe"`
+	}
+	type place struct {
+		result int
+		pkg    rPackage
+	}
+	var list []component
+	places := map[string]place{}
+	for i, res := range rep.Results {
+		if res.Class != "os-pkgs" {
+			continue
+		}
+		for _, p := range res.Packages {
+			v := plainVersion.FindStringSubmatch(p.fullVersion())
+			if v == nil {
+				continue
+			}
+			for _, product := range vendorProducts(p) {
+				list = append(list, component{"application", fmt.Sprint(len(list)), p.Name, v[1], "cpe:2.3:a:" + product + ":" + v[1] + ":*:*:*:*:*:*:*"})
+				places[p.Name] = place{i, p}
+			}
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	in, out := filepath.Join(tmp, "vendor.json"), filepath.Join(tmp, "vendor-cves.json")
+	b, err := json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": list})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(in, b, 0o600); err != nil {
+		return err
+	}
+	if err := a.runTool(ctx, tmp, "grype", "sbom:"+in, "--output", "json", "--file", out); err != nil {
+		a.cleanGrype()
+		return err
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	vulns, err := parseGrype(f)
+	if err != nil {
+		return err
+	}
+	for _, v := range vulns {
+		at, ok := places[v.PkgName]
+		if !ok || v.VulnerabilityID == notPostgres {
+			continue
+		}
+		v.FixedVersion = nextFix(v.InstalledVersion, v.FixedVersion)
+		v.PkgID, v.PkgPath, v.InstalledVersion, v.Layer, v.vendor = cmp.Or(at.pkg.ID, at.pkg.Name+"@"+at.pkg.Version), "", at.pkg.fullVersion(), at.pkg.Layer, true
+		rep.Results[at.result].Vulns = append(rep.Results[at.result].Vulns, v)
+	}
+	return nil
+}
+
+// nextFix selects the lowest fixed version that is higher than the installed one: each release series has its own.
+func nextFix(installed, fixed string) string {
+	best := ""
+	for _, v := range strings.Split(fixed, ", ") {
+		if compareDeb(v, installed) > 0 && (best == "" || compareDeb(v, best) < 0) {
+			best = v
+		}
+	}
+	return best
+}
+
+// notChecked returns the packages for which no scanner has data.
+func notChecked(rep *Report, vendors bool) (out []string) {
+	for _, res := range rep.Results {
+		if res.Class != "os-pkgs" {
+			continue
+		}
+		checked := map[string]bool{} // For example, the modules of nginx with the same version are parts of nginx.
+		for _, p := range res.Packages {
+			if vendors && vendorProducts(p) != nil {
+				checked[p.fullVersion()] = true
+			}
+		}
+		for _, p := range res.Packages {
+			known := vendorProducts(p) != nil
+			// Trivy looks at the name of the maker, and it thinks that Checkmk is from the distribution.
+			foreign := known || p.Repository.Class == "third-party" || strings.HasPrefix(p.Name, "check-mk-")
+			if !foreign || checked[p.fullVersion()] {
+				continue
+			}
+			if s := cmp.Or(p.SrcName, p.Name) + " " + p.fullVersion(); !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func firstSentence(s string) string {
