@@ -39,7 +39,6 @@ type App struct {
 	updating      sync.Mutex
 	sbomMu        sync.Mutex
 	backupMu      sync.Mutex
-	stop          context.CancelFunc
 }
 
 func now() int64 { return time.Now().Unix() }
@@ -236,6 +235,9 @@ func (a *App) scheduler(ctx context.Context) {
 		if err := a.discover(ctx); err != nil {
 			log.Printf("inventory: %v", err)
 		}
+		if err := a.endExclusions(); err != nil {
+			log.Printf("exclusions: %v", err)
+		}
 		go a.checkRegistries(ctx)
 		if a.setting("last_full_run") == "0" {
 			a.setSetting("engine", engine)
@@ -291,11 +293,14 @@ func (a *App) housekeeping() error {
 		{"DELETE FROM scans WHERE status NOT IN('queued','running') AND queued_at<?", t - 180*day},
 		{"DELETE FROM targets WHERE present=0 AND kind<>'registry' AND last_seen<?", t - 30*day},
 		{"DELETE FROM targets WHERE present=0 AND kind='container' AND last_seen<?", t - 7*day},
-		{"DELETE FROM ignores WHERE expires_at>0 AND expires_at<?", t},
+		{"DELETE FROM audit WHERE at<?", t - auditDays*day},
 	} {
 		if _, err := a.db.Exec(q.sql, q.arg); err != nil {
 			return err
 		}
+	}
+	if _, err := a.automatic("Exception ended", "DELETE FROM ignores WHERE expires_at>0 AND expires_at<? RETURNING "+ignoreText+" detail", t); err != nil {
+		return err
 	}
 	sboms, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "sbom", "*.json"))
 	for _, f := range sboms {

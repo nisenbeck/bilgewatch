@@ -155,6 +155,9 @@ func (a *App) prepareRestore(name string) error {
 	}
 	// The copy can contain the error of the backup before it. This error is not current.
 	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+	if err == nil {
+		err = a.keepAudit(db, name)
+	}
 	if err := errors.Join(err, db.Close()); err != nil {
 		return err
 	}
@@ -238,45 +241,14 @@ func (a *App) getBackups(http.ResponseWriter, *http.Request) (any, error) {
 	return map[string]any{"on": true, "items": items, "keep": keepDays, "ready": err == nil}, nil
 }
 
-func (a *App) postBackup(http.ResponseWriter, *http.Request) (any, error) {
+func (a *App) postBackup(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if !a.backupsOn() {
 		return nil, bad("Backups are off.")
 	}
 	if err := a.backup(); err != nil {
 		return nil, httpError{500, "The backup failed: " + err.Error()}
 	}
-	return okay, nil
-}
-
-func (a *App) backupPath(r *http.Request) (string, error) {
-	name := r.PathValue("name")
-	if !a.backupsOn() || !backupName.MatchString(name) {
-		return "", bad("This is not a valid backup name.")
-	}
-	return name, nil
-}
-
-func (a *App) getBackup(w http.ResponseWriter, r *http.Request) (any, error) {
-	name, err := a.backupPath(r)
-	if err != nil {
-		return nil, err
-	}
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	http.ServeFile(w, r, filepath.Join(a.cfg.BackupDir, name))
-	return nil, nil
-}
-
-func (a *App) postRestore(_ http.ResponseWriter, r *http.Request) (any, error) {
-	name, err := a.backupPath(r)
-	if err != nil {
-		return nil, err
-	}
-	if err := a.prepareRestore(name); err != nil {
-		return nil, err
-	}
-	log.Printf("restore of %s requested by %q", name, a.user(r))
-	time.AfterFunc(500*time.Millisecond, a.stop) // Docker starts the container again.
+	note(r, "Backup by hand")
 	return okay, nil
 }
 

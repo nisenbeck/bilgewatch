@@ -196,6 +196,10 @@ func (a *App) postUpgrades(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
+	name, err := a.targetName(in.Target)
+	if err != nil {
+		return nil, err
+	}
 	ns, err := rows(a.db, "SELECT name FROM upgrades WHERE target_id=? ORDER BY pos", in.Target)
 	if err != nil {
 		return nil, err
@@ -204,6 +208,9 @@ func (a *App) postUpgrades(_ http.ResponseWriter, r *http.Request) (any, error) 
 		if err := a.queueCandidate(n["name"].(string), "manual", a.user(r)); err != nil {
 			return nil, err
 		}
+	}
+	if len(ns) > 0 {
+		note(r, "%s (%d)", name, len(ns))
 	}
 	return map[string]int{"queued": len(ns)}, nil
 }

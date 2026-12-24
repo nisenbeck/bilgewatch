@@ -17,7 +17,10 @@ func TestUIServer(t *testing.T) {
 		t.Skip("UI_ADDR is not set")
 	}
 	a, _ := testApp(t)
-	a.cfg.BackupDir = "off"
+	a.cfg.Roles, a.cfg.Admins, a.cfg.BackupDir = true, []string{"nico"}, t.TempDir()
+	if err := os.WriteFile(a.cfg.BackupDir+time.Now().Format("/bilgewatch-20060102-150405.db.gz"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := uiData(a); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +61,7 @@ func uiData(a *App) error {
 		{id: 8, kind: "container", name: "shop-web-1", image: "node:20", project: "shop", service: "web", workdir: "/srv/shop", wanted: "node:20", running: 1, inUse: 1, exposed: 1, present: 1},
 		{id: 9, kind: "container", name: "shop-cache-1", image: "redis:7-alpine", project: "shop", service: "cache", workdir: "/srv/shop", running: 1, inUse: 1, present: 1},
 		{id: 10, kind: "container", name: "tool", image: "example/tool:1", inUse: 1, present: 1},
+		{id: 12, kind: "container", name: "lab", image: "example/tool:1", inUse: 1, present: 1},
 		{id: 11, kind: "candidate", name: "node:24", os: "debian 13", diffs: "c1", conList: "[]"},
 	} {
 		if t.conList == "" {
@@ -150,6 +154,8 @@ func uiData(a *App) error {
 		add(exec("INSERT INTO snapshots VALUES(?,'all',?,30,20,10,40),(?,'in_use',?,20,10,5,30)", date(i), 25-i, date(i), 20-i))
 	}
 	add(exec("INSERT INTO ignores(rule,reason,created_by,created_at) VALUES('CVE-2026-0019','The code does not use this function.','nico',?)", n-day))
+	add(exec("UPDATE targets SET enabled=0,excluded_reason='A test system.',excluded_by='nico',excluded_at=?,excluded_until=? WHERE id=12", n-day, n+30*day))
+	add(exec("INSERT INTO audit(at,user,action,detail) VALUES(?,'nico','Exception added','CVE-2026-0019 for all targets, without an end date. Reason: The code does not use this function.'),(?,'','Scan started','All targets (9)')", n-day, n-2*day))
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

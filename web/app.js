@@ -21,6 +21,8 @@ async function api(path, method = 'GET', body) {
   if (!r.ok) throw new Error(j.error);
   return j;
 }
+// The server refuses each change from a user who is not an admin. The interface only hides the controls.
+let me = { admin: false, roles: true };
 let toastTimer;
 function toast(msg) {
   const t = $('toast');
@@ -166,7 +168,7 @@ function trend(data) {
     h('details', {}, h('summary', {}, 'Show as table'), table([{ h: 'Day', desc: 1, s: (d) => d.day, f: (d) => day(d.day) }, ...['critical', 'high', 'medium', 'low', 'fixable'].map((k) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, s: (d) => d[k], f: (d) => num(d[k]) }))], [...data].reverse(), { id: 'trend' })));
 }
 
-const scanAll = () => h('button', { class: 'p', onclick: act(async () => { const r = await api('scans', 'POST', { all: true }); toast(`${r.queued} scans are in the queue.`); poll(); }) }, 'Scan all now');
+const scanAll = () => me.admin && h('button', { class: 'p', onclick: act(async () => { const r = await api('scans', 'POST', { all: true }); toast(`${r.queued} scans are in the queue.`); poll(); }) }, 'Scan all now');
 
 function splitCard(s) {
   const c = s.counts, find = (split) => s.split.find((x) => x.nofix === split) || {};
@@ -295,7 +297,7 @@ function upgradeCell(x) {
   return [x.candidates.map((c) => h('div', { class: 'cand' }, c.scan ? h('a', { href: link('compare', { a: x.id, b: c.id }) }, c.name) : h('span', {}, c.name), ' ',
     c.scan ? h('span', { class: 'm' }, `${num(c.critical)} critical, ${num(c.high)} high, ${num(c.total)} in total`) : c.status ? tag(c.status === 'running' ? 'Scan runs' : 'In queue', 'acc') : c.error ? tag('Scan failed', 'bad', c.error) : null,
     c.scan && score(c) === best ? [' ', tag('Fewest problems', 'good')] : null)),
-  wait || done.length === x.candidates.length ? null : h('button', { onclick: act(async () => { const r = await api('upgrades', 'POST', { target: x.id }); toast(`${count(r.queued, 'scan')} in the queue.`); poll(); render(); }) }, 'Scan the newer versions')];
+  wait || !me.admin || done.length === x.candidates.length ? null : h('button', { onclick: act(async () => { const r = await api('upgrades', 'POST', { target: x.id }); toast(`${count(r.queued, 'scan')} in the queue.`); poll(); render(); }) }, 'Scan the newer versions')];
 }
 const tabBar = (tabs, active, page, first) => h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: link(page, k === first ? {} : { tab: k }), 'aria-current': k === active ? 'page' : null }, l)));
 
@@ -560,7 +562,7 @@ async function inventory({ q }) {
       search(q), select('Type', 'kind', q, Object.entries(KIND).filter(([k]) => k !== 'candidate')),
       select('Status', 'show', q, [['update', 'Newer image available'], ['exposed', 'Open to network'], ['eol', 'End of life'], ['failed', 'Scan problem'], ['no_access', 'No registry access'], ['excluded', 'Excluded']]),
       h('span', { class: 'sp', style: 'flex:1' }),
-      h('form', { class: 'chk', onsubmit: (e) => { e.preventDefault(); act(async () => { const r = await api('targets', 'POST', { ref: ref.value }); location.hash = '#/target/' + r.id; poll(); })(); } }, ref, tags, h('button', {}, 'Add registry image'))),
+      me.admin && h('form', { class: 'chk', onsubmit: (e) => { e.preventDefault(); act(async () => { const r = await api('targets', 'POST', { ref: ref.value }); location.hash = '#/target/' + r.id; poll(); })(); } }, ref, tags, h('button', {}, 'Add registry image'))),
     hidden ? h('p', { class: 'm' }, `${count(hidden, 'image')} without a container are not in this list. `, h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')) : null,
     h('div', { class: 'card' }, table([
       { h: 'Target', s: (t) => t.name, f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null, t.last_error ? tag('Scan failed', 'bad', t.last_error) : t.warning ? tag('Scan incomplete', 'bad', t.warning) : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, t.wanted_image ? tag('Uses an old image', 'bad') : null, t.new ? tag(`${num(t.new)} new`, 'acc') : null)] },
@@ -595,13 +597,26 @@ async function targetPage({ id, q }) {
       onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Map') : null,
       isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null, t.enabled ? null : tag('Excluded'),
       ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
-      t.kind === 'registry' ? h('button', { onclick: act(async () => { if (confirm(`Delete ${t.name} and its results?`)) { await api('targets/' + id, 'DELETE'); location.hash = '#/inventory'; } }) }, 'Delete') : null,
-      t.kind === 'candidate' ? null : h('button', { onclick: act(async () => { await api('targets/' + id, 'PATCH', { enabled: !t.enabled }); reload(); }) }, t.enabled ? 'Exclude' : 'Include'),
-      h('button', { class: 'p', onclick: act(async () => { await api('scans', 'POST', { target: +id }); toast('The scan is in the queue.'); poll(); }) }, 'Scan now')),
+      me.admin && t.kind === 'registry' ? h('button', { onclick: act(async () => { if (confirm(`Delete ${t.name} and its results?`)) { await api('targets/' + id, 'DELETE'); location.hash = '#/inventory'; } }) }, 'Delete') : null,
+      !me.admin || t.kind === 'candidate' ? null : h('button', { onclick: t.enabled ? () => excludeForm(t) : act(async () => { await api('targets/' + id, 'PATCH', { enabled: true }); reload(); }) }, t.enabled ? 'Exclude' : 'Include'),
+      me.admin && h('button', { class: 'p', onclick: act(async () => { await api('scans', 'POST', { target: +id }); toast('The scan is in the queue.'); poll(); }) }, 'Scan now')),
+    t.enabled ? null : h('div', { class: 'note' }, h('b', {}, `This target is excluded ${t.excluded_until ? 'until ' + day(t.excluded_until) : 'without an end date'}.`),
+      h('div', { class: 'desc' }, t.excluded_reason || 'There is no reason.'), t.excluded_at ? h('div', { class: 'm' }, [day(t.excluded_at), t.excluded_by].filter(Boolean).join(', ')) : null),
     t.last_error ? h('div', { class: 'note bad' }, h('b', {}, 'The last scan failed.'), h('div', { class: 'mono desc' }, t.last_error)) : null,
     t.warning ? h('div', { class: 'note bad' }, h('b', {}, 'The last scan is incomplete.'), h('div', { class: 'mono desc' }, cut(t.warning, 600))) : null,
     tabBar(tabs, tab, 'target/' + id, 'overview'), content,
   ];
+}
+
+function excludeForm(t) {
+  const dlg = $('drawer'), reason = reasonField(), days = daysField();
+  const submit = act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: false, reason: reason.value, days: +days.value }); dlg.close(); toast('The target is excluded.'); render(); });
+  dlg.replaceChildren(h('div', {}, h('div', { class: 'head' }, h('h1', {}, 'Exclude a target'), h('span', { class: 'sp' }), h('button', { onclick: () => dlg.close() }, 'Close')),
+    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(); } },
+      h('p', { style: 'margin:0' }, h('b', {}, t.name)), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch does not scan this target until the end date, and its findings go out of all counts.'),
+      h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Exclude the target')))));
+  dlg.setAttribute('aria-label', 'Exclude a target');
+  dlg.showModal();
 }
 
 function overview(d) {
@@ -706,13 +721,15 @@ async function findingsList(q, fixed = {}, onMap = true) {
   ];
 }
 
+const reasonField = () => h('textarea', { required: true, maxlength: 2000 });
+const daysField = () => h('select', {}, [['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['0', 'No end date']].map(([v, l]) => h('option', { value: v, selected: v === '90' }, l)));
 async function openRule(id, ctx = {}) {
   let r;
   try { r = await api('rules/' + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
   const dlg = $('drawer'), openF = r.findings.filter((f) => !f.ignore_id);
-  const reason = h('textarea', { required: true, maxlength: 2000 });
+  const reason = reasonField();
   const where = h('select', {}, ctx.target_id ? h('option', { value: ctx.target_id }, 'Only ' + (ctx.target || 'this target')) : null, h('option', { value: '0' }, 'All targets'));
-  const days = h('select', {}, [['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['0', 'No end date']].map(([v, l]) => h('option', { value: v, selected: v === '90' }, l)));
+  const days = daysField();
   const submit = act(async () => {
     await api('ignores', 'POST', { rule: r.id, pkg: ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
     dlg.close(); toast('The exception is active.'); render();
@@ -731,9 +748,10 @@ async function openRule(id, ctx = {}) {
       { h: 'Version', s: (f) => f.installed, f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), h('div', { class: f.fixed ? 'mono' : 'm' }, f.fixed ? '→ ' + f.fixed : (f.status || 'no fix').replaceAll('_', ' '))] : '–' },
     ], r.findings, { empty: 'No target has this finding now.' }),
     r.refs.length || r.url ? h('details', {}, h('summary', {}, 'References'), [r.url, ...r.refs.filter((u) => u !== r.url)].filter(Boolean).slice(0, 25).map((u) => h('div', { class: 'm' }, ext(u)))) : '',
-    openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
+    me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
       h('p', { class: 'm', style: 'margin:0' }, 'The finding goes out of the counts until the end date.'),
       h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception')))) : ''));
+  dlg.setAttribute('aria-label', 'Finding details');
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
 }
@@ -767,25 +785,44 @@ function scanTable(items, withTarget) {
     { h: 'Finished', c: 'nw', desc: 1, s: (s) => s.finished_at || null, f: (s) => time(s.finished_at) },
     { h: 'Duration', n: 1, s: (s) => s.finished_at && s.started_at ? s.finished_at - s.started_at : null, f: (s) => s.finished_at && s.started_at ? s.finished_at - s.started_at + ' s' : '–' },
     ...['critical', 'high', 'new', 'resolved'].map((k) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, s: (s) => s.status === 'done' ? s[k] : null, f: (s) => s.status === 'done' ? num(s[k]) : '–' })),
-    { h: '', f: (s) => s.status === 'queued' || s.status === 'running' ? h('button', { onclick: act(async () => { await api('scans/' + s.id, 'DELETE'); setTimeout(render, 500); }) }, 'Cancel') : null },
-  ], items, { id: 'scans', empty: 'No scans yet.' });
+    me.admin && { h: '', f: (s) => s.status === 'queued' || s.status === 'running' ? h('button', { onclick: act(async () => { await api('scans/' + s.id, 'DELETE'); setTimeout(render, 500); }) }, 'Cancel') : null },
+  ].filter(Boolean), items, { id: 'scans', empty: 'No scans yet.' });
 }
 async function scans() {
   const s = await api('scans');
-  return [head('Scans', s.some((x) => x.status === 'queued') ? h('button', { onclick: act(async () => { await api('scans', 'DELETE'); render(); }) }, 'Clear the queue') : null, scanAll()), h('div', { class: 'card' }, scanTable(s, true))];
+  return [head('Scans', scanAll()), h('div', { class: 'card' }, scanTable(s, true))];
 }
 
 // ---- Exceptions ----
 async function exceptions() {
-  const items = await api('ignores');
+  const [items, out] = await Promise.all([api('ignores'), api('exclusions')]);
   return [head('Exceptions'), h('p', { class: 'sub' }, 'An exception accepts the risk of a finding. When it ends, the finding is open again. To add one, open a finding.'),
     h('div', { class: 'card' }, table([
       { h: 'Finding', s: (i) => i.rule, f: (i) => [ruleLink(i.rule), h('div', { class: 'm' }, cut(i.title, 110))] },
       { h: 'Applies to', s: (i) => i.target || 'All targets', f: (i) => [i.target || 'All targets', i.pkg ? h('div', { class: 'm' }, i.pkg) : null] },
       { h: 'Reason', s: (i) => i.reason, f: (i) => i.reason }, { h: 'Added', desc: 1, s: (i) => i.created_at, f: (i) => [day(i.created_at), h('div', { class: 'm' }, i.created_by)] },
       { h: 'End date', c: 'nw', s: (i) => i.expires_at || null, f: (i) => i.expires_at ? day(i.expires_at) : 'None' }, { h: 'Findings', n: 1, s: (i) => i.findings, f: (i) => num(i.findings) },
-      { h: '', f: (i) => h('button', { onclick: act(async () => { await api('ignores/' + i.id, 'DELETE'); render(); }) }, 'Remove') },
-    ], items, { id: 'ex', empty: 'No exceptions.' }))];
+      me.admin && { h: '', f: (i) => h('button', { onclick: act(async () => { await api('ignores/' + i.id, 'DELETE'); render(); }) }, 'Remove') },
+    ].filter(Boolean), items, { id: 'ex', empty: 'No exceptions.' })),
+    h('h2', { style: 'margin-top:24px' }, 'Excluded targets'), h('p', { class: 'sub' }, 'Bilgewatch does not scan these targets. To exclude one, open it in the inventory.'),
+    h('div', { class: 'card' }, table([
+      { h: 'Target', s: (t) => t.name, f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', { class: 'm' }, KIND[t.kind])] },
+      { h: 'Reason', s: (t) => t.excluded_reason, f: (t) => t.excluded_reason || h('span', { class: 'm' }, 'No reason') },
+      { h: 'Added', desc: 1, s: (t) => t.excluded_at || null, f: (t) => [day(t.excluded_at), h('div', { class: 'm' }, t.excluded_by)] },
+      { h: 'End date', c: 'nw', s: (t) => t.excluded_until || null, f: (t) => t.excluded_until ? day(t.excluded_until) : 'None' },
+      me.admin && { h: '', f: (t) => h('button', { onclick: act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: true }); render(); }) }, 'Include') },
+    ].filter(Boolean), out, { id: 'out', empty: 'No excluded targets.' }))];
+}
+
+// ---- Audit log ----
+async function audit() {
+  const items = await api('audit');
+  return [head('Audit log'), h('p', { class: 'sub' }, 'This list shows who changed what in the last 365 days, with a maximum of 1,000 entries. Nobody can change or delete it here.'),
+    h('div', { class: 'card' }, table([
+      { h: 'Time', c: 'nw', desc: 1, s: (x) => x.at, f: (x) => new Date(x.at * 1000).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) },
+      { h: 'User', s: (x) => x.user, f: (x) => x.user || h('span', { class: 'm nw' }, 'Unknown') },
+      { h: 'Action', s: (x) => x.action, f: (x) => x.action }, { h: 'Details', f: (x) => h('div', { class: 'desc' }, x.detail) },
+    ], items, { id: 'audit', empty: 'No entries.' }))];
 }
 
 // ---- Settings ----
@@ -808,20 +845,22 @@ async function settings() {
     chk('scan_runtimes', 'Programs without a package, such as PHP, Node.js or Redis (Syft and Grype, needs approximately 4 GB)'), chk('scan_secrets', 'Secrets'), chk('scan_misconfig', 'Settings of images and files'),
     h('h2', { style: 'margin-top:12px' }, 'Newer images'), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch asks the registry of each image one time each day. It does not send the names of images that were built here to Docker Hub.'),
     chk('check_updates', 'Look for newer images and versions'), chk('scan_upgrades', 'Scan the newer versions of images that are in use and end of life'),
-    h('div', {}, h('button', { class: 'p' }, 'Save')));
-  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), h('div', { class: 'grid', style: 'margin:0;align-content:start' }, await registryCard(), await backupCard()))];
+    me.admin && h('div', {}, h('button', { class: 'p' }, 'Save')));
+  if (!me.admin) for (const e of form.elements) e.disabled = true;
+  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), h('div', { class: 'grid', style: 'margin:0;align-content:start' }, accessCard(), await registryCard(), await backupCard()))];
+}
+function accessCard() {
+  return h('div', { class: 'card' }, h('h2', {}, 'Access'), h('p', {}, !me.roles ? 'Roles are off: each user can change everything. To change this, set ADMINS in the .env file.'
+    : me.admin ? 'You are an admin and can change everything. All other users can only read.' : 'You can read everything, but only an admin can make changes.'),
+  me.roles && !me.proxy_secret ? h('div', { class: 'note bad' }, 'PROXY_SECRET is not set. A program on this server can send the name of an admin.') : null,
+  h('a', { href: '#/audit' }, 'Show the audit log'));
 }
 async function backupCard() {
   const b = await api('backups');
-  const restore = (x) => act(async () => {
-    if (!confirm(`Replace all present data with the backup of ${time(x.time)}? Bilgewatch first makes a backup of the present state, then it starts again and scans all targets.`)) return;
-    await api(`backups/${x.name}/restore`, 'POST'); toast('Bilgewatch starts again. The page loads in some seconds.');
-    for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 1500)); if (i && await fetch('api/status').then((r) => r.ok, () => false)) { location.reload(); return; } }
-    toast('Bilgewatch did not start again. Look at the container log.');
-  });
-  return h('div', { class: 'card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, 'Backup'), h('span', { class: 'sp' }), b.on && b.ready ? h('button', { onclick: act(async () => { await api('backups', 'POST'); toast('The backup is ready.'); render(); }) }, 'Back up now') : null),
+  return h('div', { class: 'card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, 'Backup'), h('span', { class: 'sp' }), me.admin && b.on && b.ready ? h('button', { onclick: act(async () => { await api('backups', 'POST'); toast('The backup is ready.'); render(); }) }, 'Back up now') : null),
     h('p', { class: 'm' }, !b.on ? 'Backups are off (BACKUP_DIR=off).' : !b.ready ? 'The backup folder is not available. Examine the volumes in docker-compose.yml.' : `Bilgewatch makes one backup each day and keeps the last ${b.keep} days. A backup contains exceptions, settings, findings and history, but no registry logins.`),
-    b.on && b.ready ? table([{ h: 'Date', f: (x) => time(x.time) }, { h: 'Size', n: 1, f: (x) => size(x.size) }, { h: '', f: (x) => h('a', { class: 'btn', href: 'api/backups/' + x.name, download: true, 'aria-label': 'Download the backup of ' + time(x.time) }, 'Download') }, { h: '', label: 'Restore', f: (x) => h('button', { onclick: restore(x), 'aria-label': 'Restore the backup of ' + time(x.time) }, 'Restore') }], b.items, { id: 'backup', empty: 'No backup yet.' }) : null);
+    b.on && b.ready ? table([{ h: 'Date', f: (x) => time(x.time) }, { h: 'Size', n: 1, f: (x) => size(x.size) }], b.items, { id: 'backup', empty: 'No backup yet.' }) : null,
+    b.on && b.ready && b.items.length ? [h('p', { class: 'm', style: 'margin:12px 0 4px' }, 'You can restore a backup only on the server, in the folder of docker-compose.yml:'), h('pre', { class: 'cmdbox mono' }, `docker compose exec bilgewatch bilgewatch restore ${b.items[0].name}`)] : null);
 }
 async function registryCard() {
   const items = await api('registries');
@@ -840,15 +879,15 @@ async function registryCard() {
   };
   return h('div', { class: 'card' }, h('h2', {}, 'Private registries'), h('p', { class: 'm' }, 'Bilgewatch uses these logins to scan private images and to look for newer images.'),
     table([{ h: 'Registry', s: (x) => x.host, f: (x) => h('b', {}, x.host) }, { h: 'User', s: (x) => x.user, f: (x) => x.user },
-      { h: '', f: (x) => x.mounted ? h('span', { class: 'm' }, 'From the Docker config') : h('button', { onclick: act(async () => { await api('registries/' + encodeURIComponent(x.host), 'DELETE'); render(); }) }, 'Delete') }], items, { id: 'reg', empty: 'No logins. Bilgewatch can read public images only.' }),
-    h('form', { class: 'form', style: 'margin-top:16px', onsubmit: (e) => { e.preventDefault(); save(); } }, h('h2', { style: 'margin:0' }, 'Add a login'),
+      { h: '', f: (x) => x.mounted ? h('span', { class: 'm' }, 'From the Docker config') : me.admin && h('button', { onclick: act(async () => { await api('registries/' + encodeURIComponent(x.host), 'DELETE'); render(); }) }, 'Delete') }], items, { id: 'reg', empty: 'No logins. Bilgewatch can read public images only.' }),
+    me.admin && h('form', { class: 'form', style: 'margin-top:16px', onsubmit: (e) => { e.preventDefault(); save(); } }, h('h2', { style: 'margin:0' }, 'Add a login'),
       h('datalist', { id: 'hosts' }, Object.keys(HINT).map((x) => h('option', { value: x }))),
       h('label', { class: 'f' }, 'Registry', host), h('label', { class: 'f' }, 'User name', user), h('label', { class: 'f' }, 'Password or token', pass), hint, h('div', {}, button)));
 }
 
 // ---- Shell ----
-const NAV = [['dashboard', 'Dashboard'], ['map', 'Map'], ['actions', 'Actions'], ['inventory', 'Inventory'], ['findings', 'Findings'], ['packages', 'Packages'], ['compare', 'Compare'], ['scans', 'Scans'], ['exceptions', 'Exceptions'], ['settings', 'Settings']];
-const PAGES = { dashboard, map: mapPage, project: projectPage, actions, compare, inventory, target: targetPage, findings, packages, scans, exceptions, settings };
+const NAV = [['dashboard', 'Dashboard'], ['map', 'Map'], ['actions', 'Actions'], ['inventory', 'Inventory'], ['findings', 'Findings'], ['packages', 'Packages'], ['compare', 'Compare'], ['scans', 'Scans'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['settings', 'Settings']];
+const PAGES = { dashboard, map: mapPage, project: projectPage, actions, compare, inventory, target: targetPage, findings, packages, scans, exceptions, audit, settings };
 let seq = 0, lastPath = '';
 async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
@@ -872,6 +911,7 @@ async function poll() {
   let wait = 60000;
   try {
     const s = await api('status'), cur = s.running[0];
+    me = s;
     if (cur || s.queued) wait = 10000;
     $('status').replaceChildren(...[
       cur ? h('p', {}, h('b', {}, 'Scan runs: '), h('a', { href: '#/target/' + cur.target_id }, cur.name), s.queued ? ` (${num(s.queued)} in queue)` : '') : h('p', {}, 'No scan runs.'),
@@ -879,7 +919,7 @@ async function poll() {
       s.db_updated ? h('p', {}, 'Vulnerability data: ' + ago(s.db_updated)) : null,
       s.problems.length ? h('p', {}, h('a', { href: '#/', style: 'color:var(--bad)' }, `${count(s.problems.length, 'problem')} with Bilgewatch`)) : null,
       s.feeds_error ? h('p', { style: 'color:var(--bad)', title: s.feeds_error }, 'The threat data update failed.') : null,
-      s.user ? h('p', {}, s.user) : null].filter(Boolean));
+      s.user ? h('p', {}, s.user, s.roles && !s.admin ? ' (read only)' : '') : null].filter(Boolean));
     const changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== cur?.id);
     lastFinished = s.last_finished; wasBusy = cur?.id;
     const r = route(), live = ['dashboard', 'inventory', 'scans'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
@@ -892,4 +932,4 @@ addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(t
 $('drawer').addEventListener('click', (e) => { if (e.target === $('drawer') && e.clientX < $('drawer').getBoundingClientRect().left) $('drawer').close(); });
 $('drawer').addEventListener('close', () => document.body.append($('toast')));
 addEventListener('hashchange', render);
-render(); poll();
+poll().then(render); // The first page needs the role of the user.

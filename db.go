@@ -140,6 +140,12 @@ var migrations = []string{
 	// The image of the last attempt, also if that scan failed.
 	`ALTER TABLE targets ADD COLUMN tried_image_id TEXT NOT NULL DEFAULT '';
 	UPDATE targets SET tried_image_id=scanned_image_id;`,
+	`CREATE TABLE audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
+	CREATE INDEX audit_at ON audit(at);
+	ALTER TABLE targets ADD COLUMN excluded_reason TEXT NOT NULL DEFAULT '';
+	ALTER TABLE targets ADD COLUMN excluded_by TEXT NOT NULL DEFAULT '';
+	ALTER TABLE targets ADD COLUMN excluded_at INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE targets ADD COLUMN excluded_until INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {

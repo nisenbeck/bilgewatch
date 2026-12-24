@@ -756,8 +756,12 @@ func TestBackupAndRestore(t *testing.T) {
 	a.cfg.BackupDir = d + "/backup"
 	os.MkdirAll(d+"/tmp", 0o700)
 	os.MkdirAll(d+"/reports", 0o700)
-	stopped := make(chan bool, 1)
-	a.stop = func() { stopped <- true }
+	restarts := 0
+	restore := func(args ...string) (string, error) {
+		var out strings.Builder
+		err := restoreCommand(a.cfg, args, &out, func() bool { restarts++; return true })
+		return out.String(), err
+	}
 	a.db.Exec("INSERT INTO ignores(rule,reason,created_at) VALUES('CVE-1','accepted',1)")
 	a.setSetting("backup_error", "an old error") // The first backup contains it.
 	a.cfg.BackupSocket = d + "/keeper.sock"
@@ -795,14 +799,18 @@ func TestBackupAndRestore(t *testing.T) {
 		t.Error(st.Mode())
 	}
 	a.db.Exec("DELETE FROM ignores")
-	for _, n := range []string{"..%2f..%2ft.db", "x", "bilgewatch-20200101-000000.db.gz"} {
-		if w := call(h, "POST", "/api/backups/"+n+"/restore", ""); w.Code != 400 && w.Code != 404 {
-			t.Errorf("%s: %d", n, w.Code)
+	os.Symlink("t.db", d+"/bilgewatch.db") // The name in the program.
+	for _, n := range []string{"../../t.db", "x", "", "bilgewatch-20200101-000000.db.gz"} {
+		if _, err := restore(n); err == nil {
+			t.Errorf("%q must fail", n)
 		}
 	}
 	os.WriteFile(a.cfg.BackupDir+"/bilgewatch-20200102-000000.db.gz", []byte("no gzip"), 0o600)
-	if w := call(h, "POST", "/api/backups/bilgewatch-20200102-000000.db.gz/restore", ""); w.Code != 400 {
-		t.Error("damaged file:", w.Code)
+	if _, err := restore("bilgewatch-20200102-000000.db.gz"); err == nil || !strings.Contains(err.Error(), "damaged") {
+		t.Error("damaged file:", err)
+	}
+	if out, err := restore(); err != nil || !strings.Contains(out, all[0].Name) || restarts != 0 {
+		t.Error("list:", out, err, restarts)
 	}
 	// The restore file must not exist before the present state is safe. A crash would apply it.
 	early, keeper := false, a.cfg.BackupSocket
@@ -818,18 +826,18 @@ func TestBackupAndRestore(t *testing.T) {
 	})}
 	go full.Serve(l)
 	defer full.Close()
-	if w := call(h, "POST", "/api/backups/"+all[0].Name+"/restore", ""); w.Code != 500 || !strings.Contains(w.Body.String(), "disk is full") {
-		t.Error("restore without a backup of the present state:", w.Code, w.Body)
+	if _, err := restore(all[0].Name); err == nil || !strings.Contains(err.Error(), "disk is full") || restarts != 0 {
+		t.Error("restore without a backup of the present state:", err, restarts)
 	}
 	if _, err := os.Stat(restoreFile(d)); early || err == nil {
 		t.Error("the restore file came too early, or it stayed after the error:", early, err)
 	}
 	a.cfg.BackupSocket = keeper
 	time.Sleep(1100 * time.Millisecond) // The name of a backup has seconds.
-	if w := call(h, "POST", "/api/backups/"+all[0].Name+"/restore", ""); w.Code != 200 {
-		t.Fatal(w.Code, w.Body)
+	a.audit("nico", "After the backup", "x")
+	if _, err := restore("backup/" + all[0].Name); err != nil || restarts != 1 {
+		t.Fatal(err, restarts)
 	}
-	<-stopped
 	a.db.Close()
 	os.WriteFile(d+"/reports/1.json.gz", nil, 0o600)
 	if err := applyRestore(d, d+"/t.db"); err != nil {
@@ -843,6 +851,10 @@ func TestBackupAndRestore(t *testing.T) {
 	var reason, eng string
 	if err := db.QueryRow("SELECT reason,(SELECT value FROM settings WHERE key='engine') FROM ignores").Scan(&reason, &eng); err != nil || reason != "accepted" || eng != "restore" {
 		t.Error(err, reason, eng)
+	}
+	var kept, restored int
+	if err := db.QueryRow("SELECT COUNT(CASE WHEN action='After the backup' THEN 1 END),COUNT(CASE WHEN action='Backup restored' AND detail=? THEN 1 END) FROM audit", all[0].Name).Scan(&kept, &restored); err != nil || kept != 1 || restored != 1 {
+		t.Error("a restore must keep the audit log:", err, kept, restored)
 	}
 	var old string
 	if db.QueryRow("SELECT value FROM settings WHERE key='backup_error'").Scan(&old); old != "" {

@@ -25,7 +25,8 @@ var webFS embed.FS
 type Config struct {
 	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket string
 	AllowedHosts                                                                                                              []string
-	Feeds                                                                                                                     bool
+	Admins                                                                                                                    []string
+	Feeds, Roles                                                                                                              bool
 }
 
 func env(k, def string) string {
@@ -55,6 +56,13 @@ func loadConfig() Config {
 			c.AllowedHosts = append(c.AllowedHosts, h)
 		}
 	}
+	// ADMINS="," has no name in it. Then nobody is an admin, because the roles are on.
+	for _, u := range strings.Split(env("ADMINS", ""), ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			c.Admins = append(c.Admins, u)
+		}
+	}
+	c.Roles = env("ADMINS", "") != ""
 	return c
 }
 
@@ -74,6 +82,8 @@ func main() {
 		err = runSocketProxy(ctx, env("PROXY_UPSTREAM", "/var/run/docker.sock"), env("PROXY_LISTEN", "/run/docker-ro/docker.sock"))
 	case "backup-keeper":
 		err = runBackupKeeper(ctx, env("BACKUP_DIR", "/backup"), env("KEEPER_LISTEN", "/run/backup/backup.sock"))
+	case "restore":
+		err = restoreCommand(loadConfig(), os.Args[2:], os.Stdout, stopMain)
 	case "healthcheck":
 		err = healthcheck(loadConfig())
 	default:
@@ -132,7 +142,7 @@ func serve(ctx context.Context, cfg Config) error {
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	app := &App{stop: stop, cfg: cfg, db: db, docker: NewDocker(cfg.DockerHost), wake: make(chan struct{}, 1)}
+	app := &App{cfg: cfg, db: db, docker: NewDocker(cfg.DockerHost), wake: make(chan struct{}, 1)}
 	if err := app.recoverScans(); err != nil {
 		return err
 	}
@@ -166,6 +176,12 @@ func serve(ctx context.Context, cfg Config) error {
 		defer cancel()
 		srv.Shutdown(sctx)
 	}()
+	switch {
+	case !cfg.Roles:
+		log.Print("ADMINS is not set: each user can change everything")
+	case cfg.ProxySecret == "":
+		log.Print("PROXY_SECRET is not set: local programs can send the name of an admin")
+	}
 	log.Printf("bilgewatch listens on %s", cfg.Listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err

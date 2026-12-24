@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,7 +32,7 @@ func (e httpError) Error() string { return e.msg }
 
 func bad(f string, a ...any) error { return httpError{400, fmt.Sprintf(f, a...)} }
 
-func handle(f func(w http.ResponseWriter, r *http.Request) (any, error)) http.HandlerFunc {
+func handle(f handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := f(w, r)
 		var he httpError
@@ -57,40 +58,41 @@ func handle(f func(w http.ResponseWriter, r *http.Request) (any, error)) http.Ha
 
 func (a *App) routes(static fs.FS) http.Handler {
 	api := http.NewServeMux()
+	// Each route that writes must use a.change: it examines the role and fills the audit log.
 	api.HandleFunc("GET /api/status", handle(a.getStatus))
 	api.HandleFunc("GET /api/summary", handle(a.getSummary))
 	api.HandleFunc("GET /api/actions", handle(a.getActions))
 	api.HandleFunc("GET /api/compare", handle(a.getCompare))
 	api.HandleFunc("GET /api/graph", handle(a.getGraph))
 	api.HandleFunc("GET /api/graph/{id}", handle(a.getGraphTarget))
-	api.HandleFunc("POST /api/upgrades", handle(a.postUpgrades))
+	api.HandleFunc("POST /api/upgrades", a.change("Newer versions scanned", a.postUpgrades))
 	api.HandleFunc("GET /api/backups", handle(a.getBackups))
-	api.HandleFunc("POST /api/backups", handle(a.postBackup))
-	api.HandleFunc("GET /api/backups/{name}", handle(a.getBackup))
-	api.HandleFunc("POST /api/backups/{name}/restore", handle(a.postRestore))
-	api.HandleFunc("GET /api/tags", handle(a.getTags))
+	api.HandleFunc("POST /api/backups", a.change("Backup made", a.postBackup))
+	// This asks a registry that the user names, with a saved login.
+	api.HandleFunc("GET /api/tags", a.adminOnly(a.getTags))
 	api.HandleFunc("GET /api/registries", handle(a.getRegistries))
-	api.HandleFunc("POST /api/registries", handle(a.addRegistry))
-	api.HandleFunc("DELETE /api/registries/{host}", handle(a.deleteRegistry))
+	api.HandleFunc("POST /api/registries", a.change("Registry login saved", a.addRegistry))
+	api.HandleFunc("DELETE /api/registries/{host}", a.change("Registry login deleted", a.deleteRegistry))
 	api.HandleFunc("GET /api/targets", handle(a.getTargets))
-	api.HandleFunc("POST /api/targets", handle(a.addTarget))
+	api.HandleFunc("POST /api/targets", a.change("Registry image added", a.addTarget))
 	api.HandleFunc("GET /api/targets/{id}", handle(a.getTarget))
-	api.HandleFunc("PATCH /api/targets/{id}", handle(a.patchTarget))
-	api.HandleFunc("DELETE /api/targets/{id}", handle(a.deleteTarget))
+	api.HandleFunc("PATCH /api/targets/{id}", a.change("Target changed", a.patchTarget))
+	api.HandleFunc("DELETE /api/targets/{id}", a.change("Target deleted", a.deleteTarget))
 	api.HandleFunc("GET /api/targets/{id}/sbom", handle(a.getSBOM))
 	api.HandleFunc("GET /api/findings", handle(a.getFindings))
 	api.HandleFunc("GET /api/findings.csv", handle(a.getCSV))
 	api.HandleFunc("GET /api/rules/{id}", handle(a.getRule))
 	api.HandleFunc("GET /api/packages", handle(a.getPackages))
 	api.HandleFunc("GET /api/scans", handle(a.getScans))
-	api.HandleFunc("POST /api/scans", handle(a.postScan))
-	api.HandleFunc("DELETE /api/scans/{id}", handle(a.cancelScan))
-	api.HandleFunc("DELETE /api/scans", handle(a.clearQueue))
+	api.HandleFunc("POST /api/scans", a.change("Scan started", a.postScan))
+	api.HandleFunc("DELETE /api/scans/{id}", a.change("Scan canceled", a.cancelScan))
 	api.HandleFunc("GET /api/ignores", handle(a.getIgnores))
-	api.HandleFunc("POST /api/ignores", handle(a.addIgnore))
-	api.HandleFunc("DELETE /api/ignores/{id}", handle(a.deleteIgnore))
+	api.HandleFunc("POST /api/ignores", a.change("Exception added", a.addIgnore))
+	api.HandleFunc("DELETE /api/ignores/{id}", a.change("Exception removed", a.deleteIgnore))
+	api.HandleFunc("GET /api/exclusions", handle(a.getExclusions))
+	api.HandleFunc("GET /api/audit", handle(a.getAudit))
 	api.HandleFunc("GET /api/settings", handle(a.getSettings))
-	api.HandleFunc("PUT /api/settings", handle(a.putSettings))
+	api.HandleFunc("PUT /api/settings", a.change("Settings changed", a.putSettings))
 	api.Handle("GET /", http.FileServerFS(static))
 
 	csrf := http.NewCrossOriginProtection()
@@ -183,6 +185,9 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	a.mu.Unlock()
 	queue["running"] = cur
 	queue["user"] = a.user(r)
+	queue["admin"] = a.isAdmin(r)
+	queue["roles"] = a.cfg.Roles
+	queue["proxy_secret"] = a.cfg.ProxySecret != ""
 	queue["feeds"] = a.cfg.Feeds
 	queue["feeds_error"] = a.setting("feeds_error")
 	if n := a.nextFullRun(); !n.IsZero() {
@@ -336,6 +341,7 @@ func (a *App) addTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := a.db.QueryRow(`INSERT INTO targets(kind,name,in_use,first_seen,last_seen) VALUES('registry',?,1,?,?) ON CONFLICT(kind,name) DO UPDATE SET last_seen=excluded.last_seen RETURNING id`, ref, t, t).Scan(&id); err != nil {
 		return nil, err
 	}
+	note(r, "%s", ref)
 	return map[string]any{"id": id}, a.queueOne(id, "manual", a.user(r))
 }
 
@@ -345,15 +351,31 @@ func (a *App) patchTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	var in struct {
-		Enabled bool `json:"enabled"`
+		Enabled bool   `json:"enabled"`
+		Reason  string `json:"reason"`
+		Days    int64  `json:"days"`
 	}
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	if _, err := a.db.Exec("UPDATE targets SET enabled=? WHERE id=?", in.Enabled, id); err != nil {
+	name, err := a.targetName(id)
+	if err != nil {
 		return nil, err
 	}
-	if !in.Enabled {
+	if in.Enabled {
+		if _, err := a.db.Exec("UPDATE targets SET enabled=1,"+noExclusion+" WHERE id=?", id); err != nil {
+			return nil, err
+		}
+		note(r, "%s: included again", name)
+	} else {
+		until, err := endDate(&in.Reason, in.Days)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := a.db.Exec("UPDATE targets SET enabled=0,excluded_reason=?,excluded_by=?,excluded_at=?,excluded_until=? WHERE id=?", in.Reason, a.user(r), now(), until, id); err != nil {
+			return nil, err
+		}
+		note(r, "%s: excluded %s. Reason: %s", name, untilText(until), in.Reason)
 		if _, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=?,error='The target is excluded.' WHERE target_id=? AND status='queued'", now(), id); err != nil {
 			return nil, err
 		}
@@ -366,6 +388,10 @@ func (a *App) deleteTarget(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
+	name, err := a.targetName(id)
+	if err != nil {
+		return nil, err
+	}
 	res, err := a.db.Exec("DELETE FROM targets WHERE id=? AND kind='registry'", id)
 	if err != nil {
 		return nil, err
@@ -373,6 +399,7 @@ func (a *App) deleteTarget(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, bad("Only registry targets can be deleted. Exclude the target instead.")
 	}
+	note(r, "%s", name)
 	os.Remove(a.reportPath(id))
 	return okay, a.snapshot()
 }
@@ -634,9 +661,20 @@ func (a *App) postScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	if in.All {
 		n, err := a.queueAll("manual (all)", a.user(r))
+		if err == nil {
+			note(r, "All targets (%d)", n)
+		}
 		return map[string]any{"queued": n}, err
 	}
-	return okay, a.queueOne(in.Target, "manual", a.user(r))
+	name, err := a.targetName(in.Target)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.queueOne(in.Target, "manual", a.user(r)); err != nil {
+		return nil, err
+	}
+	note(r, "%s", name)
+	return okay, nil
 }
 
 func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -644,23 +682,62 @@ func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=? WHERE id=? AND status='queued'", now(), id); err != nil {
+	var name string
+	if err := a.db.QueryRow("SELECT t.name FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.id=?", id).Scan(&name); err != nil {
 		return nil, err
 	}
+	res, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=? WHERE id=? AND status='queued'", now(), id)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
 	a.mu.Lock()
 	if a.currentID == id && a.cancelCurrent != nil {
 		a.cancelCurrent()
+		n = 1
 	}
 	a.mu.Unlock()
+	if n > 0 {
+		note(r, "%s", name)
+	}
 	return okay, nil
 }
 
-func (a *App) clearQueue(http.ResponseWriter, *http.Request) (any, error) {
-	_, err := a.db.Exec("UPDATE scans SET status='canceled',finished_at=? WHERE status='queued'", now())
-	return okay, err
+// ---- Exceptions ----
+
+// ignoreText describes a row of the table ignores.
+const ignoreText = "trim(rule||' '||pkg)||' for '||COALESCE((SELECT name FROM targets WHERE id=target_id),'all targets')||'. Reason: '||reason"
+
+// endDate examines the reason and the duration of an exception or an exclusion. 0 is no end date.
+func endDate(reason *string, days int64) (int64, error) {
+	*reason = strings.TrimSpace(*reason)
+	if *reason == "" || len(*reason) > 2000 {
+		return 0, bad("Enter a reason with a maximum of 2000 characters.")
+	}
+	if days < 0 || days > 3650 {
+		return 0, bad("The duration is not valid.")
+	}
+	if days == 0 {
+		return 0, nil
+	}
+	return now() + days*86400, nil
 }
 
-// ---- Exceptions ----
+func untilText(t int64) string {
+	if t == 0 {
+		return "without an end date"
+	}
+	return "until " + time.Unix(t, 0).Format("2006-01-02")
+}
+
+func (a *App) targetName(id int64) (name string, err error) {
+	err = a.db.QueryRow("SELECT name FROM targets WHERE id=?", id).Scan(&name)
+	return name, err
+}
+
+func (a *App) getExclusions(http.ResponseWriter, *http.Request) (any, error) {
+	return rows(a.db, "SELECT id,kind,name,excluded_reason,excluded_by,excluded_at,excluded_until FROM targets WHERE enabled=0 AND present=1 ORDER BY name")
+}
 
 func (a *App) getIgnores(http.ResponseWriter, *http.Request) (any, error) {
 	return rows(a.db, `SELECT i.*,t.name target,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
@@ -678,21 +755,25 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	in.Reason = strings.TrimSpace(in.Reason)
-	if in.Rule == "" || in.Reason == "" || len(in.Reason) > 2000 || in.Days < 0 || in.Days > 3650 {
-		return nil, bad("An exception needs a finding and a reason.")
+	if in.Rule == "" {
+		return nil, bad("An exception needs a finding.")
+	}
+	exp, err := endDate(&in.Reason, in.Days)
+	if err != nil {
+		return nil, err
 	}
 	var tid any
+	where := "all targets"
 	if in.Target > 0 {
 		tid = in.Target
-	}
-	exp := int64(0)
-	if in.Days > 0 {
-		exp = now() + in.Days*86400
+		if where, err = a.targetName(in.Target); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := a.db.Exec("INSERT INTO ignores(rule,pkg,target_id,reason,created_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?)", in.Rule, in.Pkg, tid, in.Reason, a.user(r), now(), exp); err != nil {
 		return nil, err
 	}
+	note(r, "%s for %s, %s. Reason: %s", strings.TrimSpace(in.Rule+" "+in.Pkg), where, untilText(exp), in.Reason)
 	if err := applyIgnores(a.db); err != nil {
 		return nil, err
 	}
@@ -704,9 +785,11 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := a.db.Exec("DELETE FROM ignores WHERE id=?", id); err != nil {
+	i, err := row(a.db, "DELETE FROM ignores WHERE id=? RETURNING "+ignoreText+" detail", id)
+	if err != nil {
 		return nil, err
 	}
+	note(r, "%s", i["detail"])
 	if err := applyIgnores(a.db); err != nil {
 		return nil, err
 	}
@@ -746,10 +829,17 @@ func (a *App) putSettings(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, bad("invalid value for %s", k)
 		}
 	}
-	for k, v := range in {
-		if err := a.setSetting(k, v); err != nil {
+	var changes []string
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		old := a.setting(k)
+		if old == in[k] {
+			continue
+		}
+		if err := a.setSetting(k, in[k]); err != nil {
 			return nil, err
 		}
+		changes = append(changes, fmt.Sprintf("%s: %s → %s", k, old, in[k]))
+		note(r, "%s", strings.Join(changes, ", "))
 	}
 	if in["check_updates"] == "0" {
 		// Without the check, the earlier result becomes wrong.
@@ -799,13 +889,26 @@ func (a *App) addRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := a.saveCredential(c); err != nil {
 		return nil, err
 	}
+	note(r, "%s, user %s", c.Host, c.User) // Never the password.
 	// Images that had no access before get a new check.
 	_, err := a.db.Exec("UPDATE targets SET update_checked=0,upgrade_checked=0 WHERE update_state='no_access' OR kind='registry'")
 	return okay, err
 }
 
 func (a *App) deleteRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
-	return okay, a.saveCredential(credential{Host: r.PathValue("host")})
+	host := r.PathValue("host")
+	cs, err := a.storedCredentials()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(cs, func(c credential) bool { return c.Host == host }) {
+		return nil, httpError{404, "There is no saved login for this registry."}
+	}
+	if err := a.saveCredential(credential{Host: host}); err != nil {
+		return nil, err
+	}
+	note(r, "%s", host)
+	return okay, nil
 }
 
 func (a *App) getTags(_ http.ResponseWriter, r *http.Request) (any, error) {

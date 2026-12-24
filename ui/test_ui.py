@@ -42,6 +42,8 @@ PAGES = {
     "packages": "#/packages?q=ssl",
     "scans": "#/scans",
     "exceptions": "#/exceptions",
+    "audit": "#/audit",
+    "excluded": "#/target/12",
     "settings": "#/settings",
 }
 
@@ -52,13 +54,16 @@ def base():
         s.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % s.getsockname()[1]
     server = subprocess.Popen([HERE / "server.test", "-test.run=^TestUIServer$", "-test.timeout=0"], env={**os.environ, "UI_ADDR": addr})
-    for _ in range(100):
+    for _ in range(400):  # A busy computer needs some seconds.
         try:
             socket.create_connection(addr.split(":"), 1).close()
             break
         except OSError:
             assert server.poll() is None, "the server stopped"
             time.sleep(0.1)
+    else:
+        server.kill()
+        pytest.fail("the server did not start")
     yield f"http://{addr}/"
     server.kill()
 
@@ -76,8 +81,8 @@ def open_page(browser, base, request):
     """Returns a function that opens a page. An error in the browser makes the test fail."""
     errors, contexts = [], []
 
-    def start(path="#/", scope="all", **options):
-        c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, **options})
+    def start(path="#/", scope="all", user="nico", **options):
+        c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, "extra_http_headers": {"X-Forwarded-User": user}, **options})
         contexts.append(c)
         c.add_init_script(f"if (!localStorage.getItem('scope')) localStorage.setItem('scope', '{scope}')")
         page = c.new_page()
@@ -270,6 +275,55 @@ def test_settings(open_page):
     expect(page.locator("#toast.on")).to_be_visible()
     page.reload()
     expect(field).to_have_value("all")
+
+
+CHANGES = re.compile("scan|cancel|clear|exclude|include|delete|remove|save|add|back up|restore", re.I)
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_reader_sees_no_controls(open_page, name):
+    """A user who is not an admin gets no buttons or forms that change data."""
+    page = open_page(PAGES[name], user="guest")
+    page.wait_for_timeout(150)
+    assert "did not load" not in page.inner_text("main")
+    texts = page.locator("main button:not([data-sort])").all_inner_texts()
+    assert [t for t in texts if CHANGES.search(t)] == []
+    assert page.locator("main form :enabled").count() == 0
+    expect(page.locator("#status")).to_contain_text("guest (read only)")
+
+
+def test_reader_cannot_change(open_page):
+    page = open_page("#/findings", user="guest")
+    page.click("main tbody a")
+    expect(page.locator("dialog[open]")).to_contain_text("Where it is")
+    assert page.locator("dialog form").count() == 0
+    status = page.evaluate("fetch('api/scans', {method: 'POST', body: '{\"all\":true}'}).then(r => r.status)")
+    assert status == 403
+    assert "403" in open_page.errors.pop()
+
+
+def test_exclude_and_include(open_page):
+    page = open_page("#/target/9")
+    page.click('main button:has-text("Exclude")')
+    page.click('dialog button:has-text("Exclude the target")')
+    assert page.locator("dialog[open]").count() == 1, "an exclusion needs a reason"
+    page.fill("dialog textarea", "Only for a test")
+    page.click('dialog button:has-text("Exclude the target")')
+    expect(page.locator("main .note")).to_contain_text("Only for a test")
+    page.click('nav a:has-text("Exceptions")')
+    page.click('main tr:has-text("Only for a test") button')
+    expect(page.locator('main tr:has-text("Only for a test")')).to_have_count(0)
+    page.click('nav a:has-text("Audit log")')
+    row = page.locator('main tbody tr:has-text("shop-cache-1")')
+    expect(row).to_have_count(2)
+    expect(row.first).to_contain_text("included again")
+    expect(row.last).to_contain_text("nico")
+
+
+def test_restore_command(open_page):
+    page = open_page("#/settings")
+    expect(page.locator('main .card:has(h2:text-is("Backup"))')).to_contain_text("docker compose exec bilgewatch bilgewatch restore bilgewatch-20")
+    assert page.locator('main button:has-text("Restore")').count() == 0
 
 
 def test_invalid_image_name(open_page):

@@ -56,6 +56,7 @@ services:
       DOCKER_HOST: unix:///run/docker-ro/docker.sock
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       USER_HEADER: ${USER_HEADER:-X-Forwarded-User}
+      ADMINS: ${ADMINS:-}
       HOST_LABEL: ${HOST_LABEL:-docker-host}
       THREAT_FEEDS: ${THREAT_FEEDS:-on}
       PROXY_SECRET: ${PROXY_SECRET:-}
@@ -67,7 +68,7 @@ services:
       - data:/data
       # Verbindungen gehen auch mit "ro". Der Scanner kann die Sockets aber nicht ersetzen.
       - docker-ro:/run/docker-ro:ro
-      # Sicherungen zum Anzeigen und Wiederherstellen. Schreiben darf nur der Dienst "backup".
+      # Sicherungen für die Liste und den Befehl "restore". Schreiben darf nur der Dienst "backup".
       - ./backup:/backup:ro
       - backup-io:/run/backup:ro
 

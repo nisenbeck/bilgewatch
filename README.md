@@ -27,7 +27,8 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start scannt Bil
 | Findings | Suche und Filter über alle Ziele, CSV-Export |
 | Packages | In welchen Images steckt Paket X in welcher Version? |
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
-| Exceptions | Akzeptierte Risiken mit Begründung und Ablaufdatum |
+| Exceptions | Akzeptierte Risiken und ausgeschlossene Ziele mit Begründung und Ablaufdatum |
+| Audit log | Wer hat wann was geändert? |
 
 Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM zum Herunterladen, wahlweise als CycloneDX oder SPDX. Sie enthält die Pakete von Trivy und die Programme, die nur Syft findet. Schwachstellen stehen nicht darin, dafür gibt es die Findings und ihren CSV-Export.
 
@@ -80,10 +81,11 @@ Vorhandene Docker-Logins lassen sich übernehmen, indem man die beiden Stellen z
 
 ## nginx mit SSO
 
-Bilgewatch hat keinen eigenen Login. Wer die Oberfläche erreicht, darf alles. Den Hostnamen in `.env` eintragen:
+Bilgewatch hat keinen eigenen Login. Den Hostnamen und die Admins in `.env` eintragen:
 
 ```sh
 ALLOWED_HOSTS=bilgewatch.example.org
+ADMINS=anna
 ```
 
 ```nginx
@@ -94,17 +96,27 @@ location / {
 }
 ```
 
-Der Benutzername erscheint bei manuellen Scans und Ausnahmen. nginx muss den Header immer selbst setzen, sonst kann ihn der Browser mitschicken. Der Betrieb unter einem Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`.
+Der Benutzername entscheidet über die Rolle. nginx muss den Header immer selbst setzen, sonst kann ihn der Browser mitschicken und sich damit zum Admin machen. Der Betrieb unter einem Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`.
 
 Mit `auth_request` fragt nginx bei jedem Aufruf das SSO. Hat das SSO ein Limit pro Stunde, sollte die Prüfung der Sitzung davon ausgenommen sein. Eine offene Seite fragt einmal pro Minute den Status ab, während eines Scans alle 10 Sekunden.
 
-Der Port ist nur auf 127.0.0.1 gebunden. Andere Benutzer und Dienste auf dem Host erreichen ihn trotzdem am SSO vorbei. Dagegen hilft ein gemeinsames Geheimnis: `PROXY_SECRET` in `.env` setzen und in nginx mitschicken.
+Der Port ist nur auf 127.0.0.1 gebunden. Andere Benutzer und Dienste auf dem Host erreichen ihn trotzdem am SSO vorbei und können dabei jeden Benutzernamen angeben. Dagegen hilft ein gemeinsames Geheimnis: `PROXY_SECRET` in `.env` setzen und in nginx mitschicken.
 
 ```nginx
 proxy_set_header X-Proxy-Secret "<Wert aus .env>";
 ```
 
 Beide Dateien dürfen dann nur für root lesbar sein. Der direkte Aufruf über Port 8088 funktioniert danach nicht mehr.
+
+## Rollen und Protokoll
+
+Wer in `ADMINS` steht, darf alles. Mehrere Namen trennt ein Komma, und sie müssen genau so geschrieben sein wie im SSO. Alle anderen Benutzer sehen sämtliche Seiten, können aber nichts ändern und auch keinen Scan starten. Ist `ADMINS` leer, gibt es keine Rollen und jeder darf alles.
+
+Das Protokoll unter "Audit log" hält jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche:
+
+```sh
+docker compose logs bilgewatch | grep audit:
+```
 
 ## Sicherheit
 
@@ -131,8 +143,16 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 ## Betrieb
 
 - **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Während eines Scans kommt etwa die Größe des Images dazu.
-- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lassen sich Sicherungen anlegen, herunterladen und wiederherstellen. Registry-Zugänge sind nicht enthalten. Die Dateien sind nur für root lesbar und liegen auf demselben Rechner. Für den Ernstfall sollte sie das normale Server-Backup mitnehmen.
-- **Umzug auf einen anderen Host:** Sicherungsdatei dort mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und unter Settings wiederherstellen.
+- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lässt sich zusätzlich von Hand eine anlegen. Registry-Zugänge sind nicht enthalten. Die Dateien sind nur für root lesbar und liegen auf demselben Rechner. Für den Ernstfall sollte sie das normale Server-Backup mitnehmen.
+- **Wiederherstellen** geht nur auf dem Server, im Ordner der `docker-compose.yml`. Der erste Befehl zeigt die vorhandenen Sicherungen:
+
+  ```sh
+  docker compose exec bilgewatch bilgewatch restore
+  docker compose exec bilgewatch bilgewatch restore bilgewatch-20260102-030405.db.gz
+  ```
+
+  Bilgewatch sichert vorher den aktuellen Stand, startet neu und scannt alle Ziele. Das Protokoll bleibt dabei erhalten.
+- **Umzug auf einen anderen Host:** Bilgewatch dort starten, die Sicherungsdatei mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und wie oben wiederherstellen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
 - **Scanner aktualisieren:** Dependabot öffnet jeden Montag Pull Requests für neue Versionen von Trivy, Syft, Grype, Go, Alpine, den Go-Modulen und den GitHub-Actions. Nach dem Merge entsteht ein neues Image, das der Server mit `docker compose pull && docker compose up -d` holt. Von Hand geht es über die `FROM`-Zeilen im `Dockerfile`. Die Schwachstellendaten holen sich die Scanner selbst.
