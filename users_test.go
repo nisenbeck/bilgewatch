@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -295,6 +297,20 @@ func TestUserChangesAtTheSameTime(t *testing.T) {
 			}
 		}
 	}
+	// The same for a reset: one of the two must keep the password.
+	for i := range 20 {
+		a.users.Exec("UPDATE users SET role='admin',password=?;INSERT OR REPLACE INTO sessions VALUES(?,1,?,?),(?,2,?,?)", old, hashOf("nico"), now(), now(), hashOf("guest"), now(), now())
+		var wg sync.WaitGroup
+		for id, user := range map[string]string{"1": "guest", "2": "nico"} {
+			wg.Go(func() { call(h, "POST", "/api/users/"+id+"/code", "", "User", user) })
+		}
+		wg.Wait()
+		var n int
+		if a.users.QueryRow("SELECT COUNT(*) FROM users WHERE password<>''").Scan(&n); n != 1 {
+			t.Fatalf("run %d: %d users with a password after two resets", i, n)
+		}
+	}
+	a.users.Exec("INSERT OR REPLACE INTO sessions VALUES(?,1,?,?)", hashOf("nico"), now(), now())
 	for i := range 20 {
 		a.users.Exec("UPDATE users SET role='admin';INSERT OR REPLACE INTO sessions VALUES(?,2,?,?)", hashOf("guest"), now(), now())
 		var wg sync.WaitGroup
@@ -347,6 +363,30 @@ func TestOneRequestWins(t *testing.T) {
 		if good.Load() != 1 {
 			t.Errorf("%s: %d requests succeeded", c[0], good.Load())
 		}
+	}
+}
+
+// The body of a slow request comes after the end of the session.
+type slowBody struct {
+	io.Reader
+	first func()
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.first != nil {
+		b.first()
+		b.first = nil
+	}
+	return b.Reader.Read(p)
+}
+
+func TestSlowRequest(t *testing.T) {
+	a, h := testApp(t)
+	r := httptest.NewRequest("POST", "http://localhost/api/users", &slowBody{strings.NewReader(`{"name":"evil","role":"admin"}`), func() { a.users.Exec("DELETE FROM sessions") }})
+	r.AddCookie(&http.Cookie{Name: "bilgewatch-session", Value: "nico"})
+	w := httptest.NewRecorder()
+	if h.ServeHTTP(w, r); w.Code != 401 {
+		t.Error(w.Code, w.Body)
 	}
 }
 

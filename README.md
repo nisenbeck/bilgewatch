@@ -266,7 +266,7 @@ docker compose exec bilgewatch bilgewatch admin anna
 - Passwörter brauchen mindestens 15 Zeichen, bekannte Folgen wie `password` oder `123456789` zählen dabei kaum. Gespeichert wird nur ein Hash mit Argon2id.
 - Eine Sitzung endet nach zwölf Stunden ohne Klick, spätestens nach sieben Tagen.
 - Nach 20 Fehlversuchen von einer Adresse oder 50 für einen Benutzernamen ist die Anmeldung für höchstens 15 Minuten gesperrt. Bestehende Sitzungen laufen weiter. Programme auf dem Bilgewatch-Host können `X-Forwarded-For` fälschen und damit das Limit je Adresse umgehen, nicht aber das je Benutzername. Ein Fremder kann einen Benutzer auf diese Weise aussperren, dagegen hilft die Beschränkung auf eigene Netze in nginx.
-- Nach fünf falschen Codes des zweiten Faktors in 15 Minuten nimmt Bilgewatch keine weiteren an und vermerkt das im Protokoll. Das Passwort ist in diesem Fall bekannt geworden und sollte geändert werden. Jeder Code gilt nur einmal.
+- Nach fünf falschen Codes des zweiten Faktors in 15 Minuten oder 20 an einem Tag nimmt Bilgewatch keine weiteren an und meldet das auf dem Dashboard. Wer so weit kommt, kennt das Passwort. War es nicht der Benutzer selbst, sollte ein Admin das Konto zurücksetzen, das hebt auch die Sperre auf. Jeder Code gilt nur einmal.
 
 Das Protokoll unter "Audit log" hält jede Anmeldung und jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche. Nur die Einträge der Befehle `admin` und `restore` stehen dort nicht, sondern allein im Audit log:
 
@@ -321,7 +321,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
   docker compose exec bilgewatch bilgewatch restore bilgewatch-20260102-030405.db.gz
   ```
 
-  Bilgewatch sichert vorher den aktuellen Stand, startet neu und scannt alle Ziele. Protokoll und Benutzer bleiben dabei erhalten. Andere Server müssen danach unter Hosts neu freigegeben werden.
+  Bilgewatch sichert vorher den aktuellen Stand, startet neu und scannt alle Ziele. Protokoll und Benutzer bleiben dabei erhalten, die Pflicht zum zweiten Faktor ist danach eingeschaltet. Andere Server müssen danach unter Hosts neu freigegeben werden.
 - **Umzug auf einen anderen Host:** Bilgewatch dort starten, die Sicherungsdatei mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und wie oben wiederherstellen. Benutzer und Registry-Zugänge dort neu anlegen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, eine Prüfung nicht möglich war, ein Server zwölf Stunden lang nichts schickt, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
@@ -330,8 +330,9 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 
   | Tag | Inhalt |
   |---|---|
-  | `latest` | Neuestes Release, voreingestellt in der `docker-compose.yml` |
-  | `1.2.3`, `1.2` | Ein bestimmtes Release oder das neueste einer Reihe |
+  | `1` | Neuestes Release der ersten Reihe, voreingestellt in der `docker-compose.yml` |
+  | `1.2`, `1.2.3` | Neuestes Release von 1.2 oder genau diese Version |
+  | `latest` | Das zuletzt erstellte Release |
   | `edge` | Stand von `main`, neu gebaut bei jedem Push und jeden Montag |
 
   Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Registries eintragen.
@@ -342,7 +343,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
   git push origin v1.2.3
   ```
 
-  Die erste Zahl steigt, wenn vor dem Update etwas von Hand zu tun ist, die zweite bei neuen Funktionen, die dritte bei Korrekturen.
+  Die erste Zahl steigt, wenn beim Update etwas von Hand zu tun ist. Server mit dem Image `1` bekommen so ein Release nicht von selbst, dort muss man die Zahl in der `docker-compose.yml` ändern. Die zweite Zahl steigt bei neuen Funktionen, die dritte bei Korrekturen.
 - **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.
 - **Tests** laufen bei jedem Push und jedem Pull Request auf GitHub. Nur wenn alle bestehen, entsteht ein neues Image. Lokal genügt Docker:
 

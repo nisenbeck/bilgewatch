@@ -1,6 +1,6 @@
 # Runs the tests. If all pass, it builds the image and pushes it to ghcr.io/<owner>/<repo>.
 # A pull request only runs the tests and builds the image, but does not push it.
-# The branch main makes the image "edge". A tag such as v1.2.3 makes the images "1.2.3", "1.2" and "latest", and a release.
+# The branch main makes the image "edge". A tag such as v1.2.3 makes the images "1.2.3", "1.2", "1" and "latest", and a release.
 name: image
 
 on:
@@ -82,6 +82,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
             type=raw,value=edge,enable={{is_default_branch}}
             type=sha
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

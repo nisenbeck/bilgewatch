@@ -154,7 +154,7 @@ func (a *App) prepareRestore(name string) error {
 		return bad("This backup cannot be used: %v", err)
 	}
 	// The copy can contain the error of the backup before it. This error is not current.
-	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value;" +
+	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('require_totp','1'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value;" +
 		// An old backup can have hosts that an admin deleted later. For this reason, an admin must accept each host again.
 		"UPDATE hosts SET state='pending'; DELETE FROM host_codes")
 	if err == nil {
@@ -281,6 +281,13 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 	}
 	a.mu.Unlock()
 
+	stolen, err := rows(a.db, "SELECT DISTINCT detail FROM audit WHERE action=? AND at>?", factorBlocked, t-24*hour)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range stolen {
+		add("#/audit", "Show the audit log", "Somebody knows the password of %s, but sent wrong codes for the second factor. If this was not %s, reset the account.", x["detail"], x["detail"])
+	}
 	var stuck, failed, largest int64
 	if err := a.db.QueryRow(`SELECT (SELECT COUNT(*) FROM scans WHERE status IN('queued','running') AND queued_at<?),
 		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' AND t.host_id=0 THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, t-24*hour).Scan(&stuck, &failed, &largest); err != nil {

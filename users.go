@@ -47,6 +47,7 @@ const (
 	maxPassword = 200
 
 	tryMinutes  = 15
+	tryTime     = tryMinutes * time.Minute
 	triesByIP   = 20 // Wrong attempts in tryMinutes
 	triesByName = 50 // Higher, because a stranger can use these attempts to lock out a user.
 )
@@ -178,7 +179,7 @@ type limiter struct {
 
 // take counts one attempt before the slow examination, so that parallel attempts cannot go around the limit.
 // first is true for the attempt that reaches the limit.
-func (l *limiter) take(key string, limit int) (ok, first bool) {
+func (l *limiter) take(key string, limit int, window time.Duration) (ok, first bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t := time.Now()
@@ -195,7 +196,7 @@ func (l *limiter) take(key string, limit int) (ok, first bool) {
 	}
 	x := l.m[key]
 	if t.After(x.until) {
-		x = attempts{until: t.Add(tryMinutes * time.Minute)}
+		x = attempts{until: t.Add(window)}
 	}
 	if x.n >= limit {
 		return false, false
@@ -203,6 +204,14 @@ func (l *limiter) take(key string, limit int) (ok, first bool) {
 	x.n++
 	l.m[key] = x
 	return true, x.n == limit
+}
+
+func (l *limiter) clear(keys ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range keys {
+		delete(l.m, k)
+	}
 }
 
 // giveBack removes an attempt that was correct.
@@ -366,12 +375,12 @@ func (a *App) postLogin(w http.ResponseWriter, r *http.Request) (any, error) {
 	if id > 0 {
 		known = name
 	}
-	if ok, _ := a.tries.take("ip "+ip, triesByIP); !ok {
+	if ok, _ := a.tries.take("ip "+ip, triesByIP, tryTime); !ok {
 		return nil, errTooMany
 	}
 	// Also for unknown names: a different answer would show which users exist.
 	nameKey := "name " + hashOf(name)
-	ok, last := a.tries.take(nameKey, triesByName)
+	ok, last := a.tries.take(nameKey, triesByName, tryTime)
 	if !ok {
 		return nil, errTooMany
 	}
@@ -393,9 +402,10 @@ func (a *App) postLogin(w http.ResponseWriter, r *http.Request) (any, error) {
 	a.tries.giveBack(nameKey)
 	if totp != "" {
 		if in.Code == "" {
+			log.Printf("audit: correct password of %s from %s, the code is missing", name, ip)
 			return map[string]bool{"code": true}, nil // The login page now asks for the code.
 		}
-		if err := a.useCode(id, name, "totp", in.Code); err != nil {
+		if _, err := a.useCode(id, name, "totp", in.Code); err != nil {
 			log.Printf("audit: refused second factor of %s from %s", name, ip)
 			return nil, err
 		}
@@ -418,7 +428,7 @@ func (a *App) postCode(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	ip := clientOf(r)
-	if ok, _ := a.tries.take("ip "+ip, triesByIP); !ok {
+	if ok, _ := a.tries.take("ip "+ip, triesByIP, tryTime); !ok {
 		return nil, errTooMany
 	}
 	code := hashOf(strings.ToUpper(strings.TrimSpace(in.Code)))
@@ -512,14 +522,15 @@ func (a *App) getUsers(http.ResponseWriter, *http.Request) (any, error) {
 }
 
 // newCode makes a one-time code. The old password, the second factor and all sessions end immediately.
-func newCode(db *sql.DB, id int64) (string, int64, error) {
+// condition is an additional part of the query.
+func newCode(db *sql.DB, id int64, condition string, args ...any) (string, int64, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return "", 0, err
 	}
 	defer tx.Rollback()
 	code, until := rand.Text(), now()+codeHours*3600
-	n, err := affected(tx.Exec("UPDATE users SET password='',totp='',totp_new='',code=?,code_until=? WHERE id=?", hashOf(code), until, id))
+	n, err := affected(tx.Exec("UPDATE users SET password='',totp='',totp_new='',code=?,code_until=? WHERE id=?"+condition, append([]any{hashOf(code), until, id}, args...)...))
 	if err != nil {
 		return "", 0, err
 	}
@@ -552,12 +563,13 @@ func (a *App) postUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	note(r, "%s, role %s", name, in.Role)
-	code, until, err := newCode(a.users, id)
+	code, until, err := newCode(a.users, id, "")
 	return map[string]any{"name": name, "code": code, "until": until}, err
 }
 
-// Two admins can change each other at the same time. This condition makes sure that one admin always stays.
-const byAdmin = " AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin')"
+// Two admins can change each other at the same time. This condition makes sure that one admin always stays: the session
+// must still exist in the moment of the change.
+const byAdmin = " AND EXISTS(SELECT 1 FROM sessions s JOIN users a ON a.id=s.user_id WHERE s.hash=? AND a.role='admin')"
 
 var errNoAdmin = httpError{403, "You are not an admin now."}
 
@@ -587,7 +599,7 @@ func (a *App) patchUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if in.Role == old {
 		return okay, nil
 	}
-	if n, err := affected(a.users.Exec("UPDATE users SET role=? WHERE id=?"+byAdmin, in.Role, id, current(r).ID)); err != nil {
+	if n, err := affected(a.users.Exec("UPDATE users SET role=? WHERE id=?"+byAdmin, in.Role, id, current(r).session)); err != nil {
 		return nil, err
 	} else if n == 0 {
 		return nil, errNoAdmin
@@ -601,10 +613,14 @@ func (a *App) postUserCode(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	code, until, err := newCode(a.users, id)
-	if err != nil {
+	code, until, err := newCode(a.users, id, byAdmin, current(r).session)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errNoAdmin
+	} else if err != nil {
 		return nil, err
 	}
+	a.tries.clear(codeKeys("totp", id)...)
+	a.tries.clear(codeKeys("totp_new", id)...)
 	note(r, "%s", name)
 	return map[string]any{"name": name, "code": code, "until": until}, nil
 }
@@ -614,7 +630,7 @@ func (a *App) deleteUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if n, err := affected(a.users.Exec("DELETE FROM users WHERE id=?"+byAdmin, id, current(r).ID)); err != nil {
+	if n, err := affected(a.users.Exec("DELETE FROM users WHERE id=?"+byAdmin, id, current(r).session)); err != nil {
 		return nil, err
 	} else if n == 0 {
 		return nil, errNoAdmin
@@ -647,7 +663,7 @@ func adminCommand(cfg Config, args []string, out io.Writer) error {
 	if err := users.QueryRow("INSERT INTO users(name,role,created_at,created_by) VALUES(?,'admin',?,?) ON CONFLICT(name) DO UPDATE SET role='admin' RETURNING id", name, now(), byCommand).Scan(&id); err != nil {
 		return err
 	}
-	code, until, err := newCode(users, id)
+	code, until, err := newCode(users, id, "")
 	if err != nil {
 		return err
 	}

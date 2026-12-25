@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,9 +121,36 @@ func TestSecondFactor(t *testing.T) {
 	}
 	login["code"] = totpCode(secret, now()/totpStep)
 	do("", "/api/login", login, 429)
-	if es := entries(t, a); es[len(es)-1]["action"] != "Second factor blocked" {
+	if es := entries(t, a); es[len(es)-1]["action"] != factorBlocked || es[len(es)-1]["detail"] != "nico" {
 		t.Error(es)
 	}
+	if ps, err := a.problems(0); err != nil || !strings.Contains(ps[0].Text, "Somebody knows the password of nico") {
+		t.Error(ps, err)
+	}
+	// There is also a limit for a day.
+	for a.tries = (limiter{}); ; a.tries.clear(codeKeys("totp", 1)[0]) {
+		login["code"] = "000000x"
+		if w := call(h, "POST", "/api/login", string(must(json.Marshal(login))), "User", ""); w.Code == 429 {
+			break
+		}
+		if n++; n > codesByDay {
+			t.Fatal("no limit for a day")
+		}
+	}
+
+	// Wrong codes in the setup do not stop the sign-in, and a reset removes the limits.
+	a.tries = limiter{}
+	for range triesByCode + 1 {
+		call(h, "POST", "/api/totp/confirm", `{"code":"1"}`)
+		a.useCode(2, "guest", "totp", "1")
+	}
+	login["code"] = totpCode(secret, now()/totpStep)
+	do("", "/api/login", login, 200)
+	do("nico", "/api/users/2/code", nil, 200)
+	if _, err := a.useCode(2, "guest", "totp", "1"); errors.Is(err, errTooMany) {
+		t.Error("the limit stays after a reset")
+	}
+	set("UPDATE users SET totp_step=0")
 
 	// To turn it off, the user needs the password and a code.
 	a.tries = limiter{}

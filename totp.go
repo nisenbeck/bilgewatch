@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"rsc.io/qr"
 )
@@ -19,10 +20,12 @@ import (
 // The second factor is a code from an app, as in RFC 6238: SHA-1, 6 digits and 30 seconds. All usual apps support these values.
 
 const (
-	totpStep     = 30
-	triesByCode  = 5 // Wrong codes in tryMinutes. Only a person with the correct password gets to this point.
-	requireTOTP  = "require_totp"
-	setupMessage = "Set up the second factor first."
+	totpStep      = 30
+	triesByCode   = 5  // Wrong codes in tryMinutes. Only a person with the correct password gets to this point.
+	codesByDay    = 20 // Without this limit, a person with the password finds a correct code in some months.
+	requireTOTP   = "require_totp"
+	factorBlocked = "Second factor blocked, the password was correct"
+	setupMessage  = "Set up the second factor first."
 )
 
 var secret32 = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -50,39 +53,49 @@ func totpMatch(secret, code string) (step int64) {
 	return step
 }
 
-// useCode examines a code of the user. Each code is valid one time. column is "totp", or "totp_new" during the setup.
-func (a *App) useCode(id int64, name, column, code string) error {
-	key := fmt.Sprintf("code %d", id)
-	ok, last := a.tries.take(key, triesByCode)
+// codeKeys are the keys of the two limits. The setup counts alone: a stolen session must not stop the sign-in.
+func codeKeys(column string, id int64) []string {
+	return []string{fmt.Sprintf("%s %d", column, id), fmt.Sprintf("%s day %d", column, id)}
+}
+
+// useCode examines a code of the user and returns the secret. Each code is valid one time. column is "totp", or "totp_new" during the setup.
+func (a *App) useCode(id int64, name, column, code string) (string, error) {
+	keys := codeKeys(column, id)
+	ok, last := a.tries.take(keys[0], triesByCode, tryTime)
 	if !ok {
-		return errTooMany
+		return "", errTooMany
+	}
+	ok, lastDay := a.tries.take(keys[1], codesByDay, 24*time.Hour)
+	if !ok {
+		return "", httpError{429, "There were too many wrong codes today. An admin can reset your account."}
 	}
 	var secret string
 	if err := a.users.QueryRow("SELECT "+column+" FROM users WHERE id=?", id).Scan(&secret); err != nil {
-		return err
+		return "", err
 	}
 	if step := totpMatch(secret, code); step > 0 {
 		n, err := affected(a.users.Exec("UPDATE users SET totp_step=? WHERE id=? AND totp_step<? AND "+column+"=?", step, id, step, secret))
 		if err != nil {
-			return err
+			return "", err
 		}
 		if n == 1 {
-			a.tries.giveBack(key)
-			return nil
+			a.tries.giveBack(keys[0])
+			a.tries.giveBack(keys[1])
+			return secret, nil
 		}
 	}
-	if last {
-		if err := a.audit(byItself, "Second factor blocked", fmt.Sprintf("%d wrong codes for %s in %d minutes, but the password was correct", triesByCode, name, tryMinutes)); err != nil {
-			return err
+	if (last || lastDay) && column == "totp" {
+		if err := a.audit(byItself, factorBlocked, name); err != nil {
+			return "", err
 		}
 	}
-	return bad("The code is not correct. Each code is valid one time. If the code is new, compare the clock of your phone.")
+	return "", bad("The code is not correct. Each code is valid one time. If the code is new, compare the clock of your phone.")
 }
 
 // checkOwn examines the present password of the user who asks. A person at an open computer must not find it with many attempts.
 func (a *App) checkOwn(r *http.Request, password string) (stored string, err error) {
 	u := current(r)
-	if ok, _ := a.tries.take("own "+u.Name, triesByIP); !ok {
+	if ok, _ := a.tries.take("own "+u.Name, triesByIP, tryTime); !ok {
 		return "", errTooMany
 	}
 	if err := a.users.QueryRow("SELECT password FROM users WHERE id=?", u.ID).Scan(&stored); err != nil {
@@ -133,10 +146,11 @@ func (a *App) postTOTPConfirm(_ http.ResponseWriter, r *http.Request) (any, erro
 		return nil, err
 	}
 	u := current(r)
-	if err := a.useCode(u.ID, u.Name, "totp_new", in.Code); err != nil {
+	secret, err := a.useCode(u.ID, u.Name, "totp_new", in.Code)
+	if err != nil {
 		return nil, err
 	}
-	n, err := affected(a.users.Exec("UPDATE users SET totp=totp_new,totp_new='' WHERE id=? AND totp='' AND totp_new<>''", u.ID))
+	n, err := affected(a.users.Exec("UPDATE users SET totp=totp_new,totp_new='' WHERE id=? AND totp='' AND totp_new=?", u.ID, secret))
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +178,7 @@ func (a *App) postTOTPOff(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	u := current(r)
-	if err := a.useCode(u.ID, u.Name, "totp", in.Code); err != nil {
+	if _, err := a.useCode(u.ID, u.Name, "totp", in.Code); err != nil {
 		return nil, err
 	}
 	if _, err := a.users.Exec("UPDATE users SET totp='' WHERE id=?", u.ID); err != nil {

@@ -6,7 +6,7 @@ services:
   # Reicht nur lesende Abfragen an Docker weiter und entfernt Umgebungsvariablen.
   # Nur dieser Container sieht den echten Docker-Socket, und er hat kein Netzwerk.
   docker-proxy:
-    image: ghcr.io/nisenbeck/bilgewatch:latest
+    image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
     command: socket-proxy
     environment:
@@ -27,7 +27,7 @@ services:
   # Schreibt die Sicherungen. Der Scanner verarbeitet fremde Dateien und darf den
   # Ordner deshalb nur lesen. So kann er alte Sicherungen nicht löschen oder ändern.
   backup:
-    image: ghcr.io/nisenbeck/bilgewatch:latest
+    image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
     command: backup-keeper
     environment:
@@ -50,7 +50,7 @@ services:
   # einen gemeinsamen Ordner. Bilgewatch selbst hat keinen Zugriff auf Docker und auf
   # Dateien des Servers. Internet braucht der Agent nur für Trivys Java-Datenbank und Regeln.
   local-agent:
-    image: ghcr.io/nisenbeck/bilgewatch:latest
+    image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
     command: local-agent
     depends_on:
@@ -96,7 +96,7 @@ services:
   # Der eigene Port trennt die Agenten von der Oberfläche. Der Dienst hat keine Datenbank, keinen Zugriff
   # auf Docker und kein gemeinsames Netz mit Bilgewatch. Er legt nur Dateien ab.
   agents:
-    image: ghcr.io/nisenbeck/bilgewatch:latest
+    image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
     command: agent-ingest
     profiles: [agents]
@@ -118,7 +118,7 @@ services:
   # Die Oberfläche. Ohne Anmeldung gibt es hier nur die Login-Seite.
   # TLS übernimmt ein Reverse Proxy, Vorlagen für nginx liegen in docs/nginx.
   bilgewatch:
-    image: ghcr.io/nisenbeck/bilgewatch:latest
+    image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
     depends_on:
       backup:

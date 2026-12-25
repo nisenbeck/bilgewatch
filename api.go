@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"database/sql"
 	"encoding/csv"
@@ -140,7 +141,13 @@ func (a *App) routes(static fs.FS) http.Handler {
 		if h.Get("Cache-Control") == "" {
 			h.Set("Cache-Control", "no-cache")
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		// Read all of the request first. If not, a slow request could wait here with a session that ends in the meantime.
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			http.Error(w, "The request is too large or not complete.", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
 		root.ServeHTTP(w, r)
 	})
 }
