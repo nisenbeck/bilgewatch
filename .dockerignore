@@ -1,6 +1,6 @@
 *
-!*.go
+!main.go
+!internal
 !go.mod
 !go.sum
 !web
-!official_images.txt

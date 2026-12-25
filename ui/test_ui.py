@@ -1,4 +1,4 @@
-"""Tests of the interface with a browser. The data comes from uiData in ui_test.go."""
+"""Tests of the interface with a browser. The data comes from uiData in internal/server/ui_test.go."""
 import base64
 import hmac
 import os

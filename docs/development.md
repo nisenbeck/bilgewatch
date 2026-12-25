@@ -6,18 +6,27 @@ Bilgewatch is one Go program without cgo. It contains the server, the agent and 
 
 | Path | Contents |
 |---|---|
-| `main.go` | Start of all commands and the configuration |
-| `api.go`, `users.go`, `totp.go`, `audit.go` | Web server, API, login and audit log |
-| `scanner.go`, `report.go`, `sbom.go`, `runtimes.go` | Scans and their results |
-| `agent.go`, `local.go`, `ingest.go`, `hosts.go` | Agents and the reports of the servers |
-| `docker.go` | Docker client and the read-only socket proxy |
-| `backup.go`, `keeper.go`, `restore.go` | Backups |
-| `issues.go`, `urgent.go`, `reach.go`, `ratings.go` | Priorities and issues |
-| `containers.go`, `cis.go`, `compromise.go`, `integrity.go`, `backdoors.go` | Checks of containers and signs of an attack |
-| `updates.go`, `programs.go`, `registry.go`, `upgrades.go`, `notices.go`, `lifecycle.go` | Updates, versions and end of support |
+| `main.go` | Start of all commands |
+| `internal/agent/` | Agent: examines a server, sends the report, installs itself. Read-only proxy for the Docker socket |
+| `internal/ingest/` | Accepts the reports of the agents |
+| `internal/docker/` | Reads images, containers and volumes from Docker |
+| `internal/scan/` | Starts Trivy, Syft and Grype and reads their results |
+| `internal/server/` | API, login, database, scans, issues, updates and backups |
+| `internal/common/` | Small functions for all packages |
 | `web/` | Web interface. The program contains these files |
 | `ui/` | Browser tests with Playwright |
 | `docs/` | Documentation and nginx templates |
+
+The agent and `internal/ingest` do not use `internal/server`. Thus, the code that runs on other servers and the code that strangers can reach stay small and separate. Keep these limits:
+
+```mermaid
+flowchart LR
+    main[main.go] --> server
+    server[server] --> ingest
+    ingest[ingest] --> agent
+    agent[agent] --> scan[scan]
+    agent --> docker[docker]
+```
 
 All containers start the same program with a different command: `serve`, `local-agent`, `socket-proxy`, `agent-ingest` or `backup-keeper`.
 
@@ -59,6 +68,8 @@ Dependabot opens pull requests for new versions of Trivy, Syft, Grype, Go, Alpin
 The image `edge` is also built each Monday to get the current Alpine packages. The other images get them only with a new release.
 
 ## Releases
+
+Before each release, do a code review and a security review of all changes since the last tag. Correct the findings first. Compare the documentation with the changes.
 
 A tag with a message is sufficient. The workflow tests the code, builds the image and makes the release on GitHub. The message becomes the text of the release:
 

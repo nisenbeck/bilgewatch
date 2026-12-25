@@ -1,0 +1,78 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestFindPrograms(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const elf = "\x7fELF..."
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, dirs := findPrograms(root); dirs != nil {
+		t.Error("an empty system:", dirs)
+	}
+	write("var/lib/dpkg/info/chrome.list", "/.\n/opt\n/opt/chrome\n/opt/chrome/chrome\n", 0o600)
+	write("opt/chrome/chrome", elf, 0o700)
+	write("usr/local/bin/tool", elf, 0o700)
+	write("usr/local/bin/gotool", string(b), 0o700)
+	write("usr/local/bin/script", "#!/bin/sh", 0o700)
+	write("usr/local/lib/libx.so.1", elf, 0o700)
+	write("usr/local/share/data", elf, 0o600)
+	write("usr/local/bin/bad\nname", elf, 0o700)
+	write(agentBinary, elf, 0o700)
+	os.Symlink("tool", filepath.Join(root, "usr/local/bin/link"))
+	list, dirs := findPrograms(root)
+	if len(list) != 2 || list[0].Path != "/usr/local/bin/gotool" || list[0].Module == "" || list[1].Path != "/usr/local/bin/tool" || list[1].Time == 0 {
+		t.Errorf("%+v", list)
+	}
+	if !slices.Equal(dirs, []string{"/usr/local"}) || checkPrograms(list) != nil {
+		t.Error(dirs)
+	}
+	write("opt/app/node_modules/x/package.json", "{}", 0o600)
+	if _, dirs = findPrograms(root); !slices.Equal(dirs, programDirs) {
+		t.Error("an application without a program:", dirs)
+	}
+	for _, x := range []Program{{Path: "relative"}, {}, {Path: "/a\u202eb"}, {Path: "/a", Module: "x\n"}, {Path: "/a", Version: strings.Repeat("1", 101)}} {
+		if checkPrograms([]Program{x}) == nil {
+			t.Errorf("not refused: %+v", x)
+		}
+	}
+	if checkPrograms(make([]Program, maxPrograms+1)) == nil {
+		t.Error("too many programs are not refused")
+	}
+}
+
+func TestProgramPlaces(t *testing.T) {
+	g := &Agent{dirs: []string{"app", "/opt"}, places: programDirs}
+	if d := g.allDirs(); !slices.Equal(d, []string{"app", "/opt", "/usr/local"}) || len(g.dirs) != 2 {
+		t.Error(d)
+	}
+	none := []byte(`{"components":[],"artifacts":[]}`)
+	if !(ImageReport{List: none, Programs: none}).empty() || (ImageReport{List: none, Programs: []byte(`{"artifacts":[{"name":"nginx"}]}`)}).empty() {
+		t.Error("a folder without known contents")
+	}
+	one, _ := contentHash("/opt", ImageReport{List: none, Programs: []byte(`{"artifacts":[{"name":"nginx","version":"1"}]}`)})
+	two, _ := contentHash("/opt", ImageReport{List: none, Programs: []byte(`{"artifacts":[{"name":"nginx","version":"2"}]}`)})
+	if one == two {
+		t.Error("a new version of a program has the same hash")
+	}
+}

@@ -51,7 +51,7 @@ jobs:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: ui/requirements.txt
-      - run: go test -c -o ui/server.test .
+      - run: go test -c -o ui/server.test ./internal/server
       - run: pip install -r ui/requirements.txt
       - run: playwright install --with-deps --only-shell chromium
       - run: python -m pytest -v ui
