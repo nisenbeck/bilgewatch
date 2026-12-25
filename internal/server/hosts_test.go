@@ -614,7 +614,34 @@ func TestHostWithoutPackages(t *testing.T) {
 	if s := x.admin("GET", "/api/hosts", "", 200); !strings.Contains(s, `"target_id":null`) {
 		t.Error("the page still has a link to the old target:", s)
 	}
+	if _, _, err := x.a.hostRoot(1, t.TempDir()); err == nil {
+		t.Error("a scan without packages would close all findings")
+	}
+	// The time and a flood of images must not delete the warning and the findings.
+	x.a.db.Exec("INSERT INTO rules(id,class) VALUES('IOC-1','compromise')")
+	x.a.db.Exec("INSERT INTO findings(target_id,fp,rule,class,sev,first_seen,last_seen) SELECT id,'x','IOC-1','compromise',4,1,1 FROM targets WHERE host_id=1 AND kind='host'")
+	x.a.db.Exec("UPDATE targets SET last_seen=1 WHERE host_id=1 AND kind='host'")
+	x.a.db.Exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<600) INSERT INTO targets(host_id,kind,name,first_seen,last_seen,present) SELECT 1,'image','old'||i,2,2,0 FROM n")
+	report(rep)
+	if err := x.a.housekeeping(); err != nil {
+		t.Fatal(err)
+	}
+	if n := x.count("SELECT COUNT(*) FROM findings WHERE rule='IOC-1'"); n != 1 || !lost() {
+		t.Error("the traces of a host that hides its packages are gone:", n)
+	}
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE name LIKE 'old%'"); n != 0 {
+		t.Error("old images stay:", n)
+	}
 	rep.Files = nil
 	x.ingest.Last = map[string]time.Time{}
 	x.send("/v1/report", packed(rep), 400, auth...)
+	// The same warning for the server with Bilgewatch. After a new HOST_LABEL, the old name is not a loss.
+	x.a.db.Exec("DELETE FROM hosts")
+	x.a.db.Exec("INSERT INTO targets(host_id,kind,name,first_seen,last_seen,present) VALUES(0,'host','old',1,1,0),(0,'host','new',1,1,1)")
+	if lost() {
+		t.Error("a new name is not a loss")
+	}
+	if x.a.db.Exec("UPDATE targets SET present=0 WHERE host_id=0"); !lost() {
+		t.Error("the local server lost its packages, but there is no message")
+	}
 }

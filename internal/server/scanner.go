@@ -266,6 +266,10 @@ func (a *App) scheduler(ctx context.Context) {
 	}
 }
 
+// lostHost is true for a server that does not send its packages anymore. Its target must stay with the findings, or an
+// attacker could delete the traces and the warning.
+const lostHost = "(kind='host' AND NOT EXISTS(SELECT 1 FROM targets p WHERE p.kind='host' AND p.host_id=targets.host_id AND p.present=1))"
+
 func (a *App) housekeeping() error {
 	t := common.Now()
 	const day = 86400
@@ -275,8 +279,8 @@ func (a *App) housekeeping() error {
 	}{
 		{"DELETE FROM findings WHERE resolved_at>0 AND resolved_at<?", t - 90*day},
 		{"DELETE FROM scans WHERE status NOT IN('queued','running') AND queued_at<?", t - 180*day},
-		{"DELETE FROM targets WHERE present=0 AND kind<>'registry' AND last_seen<?", t - 30*day},
-		{"DELETE FROM targets WHERE present=0 AND (kind='container' OR host_id>0) AND last_seen<?", t - 7*day},
+		{"DELETE FROM targets WHERE present=0 AND kind<>'registry' AND NOT " + lostHost + " AND last_seen<?", t - 30*day},
+		{"DELETE FROM targets WHERE present=0 AND (kind='container' OR host_id>0) AND NOT " + lostHost + " AND last_seen<?", t - 7*day},
 		{"DELETE FROM host_codes WHERE until<?", t},
 		{"DELETE FROM rules WHERE id NOT IN(SELECT rule FROM findings) AND id NOT IN(SELECT rule FROM ignores) AND ?>0", t},
 		{"DELETE FROM audit WHERE at<?", t - auditDays*day},

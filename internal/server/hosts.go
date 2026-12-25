@@ -415,7 +415,7 @@ func (a *App) applyHost(id int64, rep agent.Report) error {
 	// A host can report other names each time. Its old targets and their scans must not fill the database.
 	for _, q := range []string{
 		"DELETE FROM scans WHERE status='queued' AND target_id IN(SELECT id FROM targets WHERE host_id=? AND present=0)",
-		"DELETE FROM targets WHERE id IN(SELECT id FROM targets WHERE host_id=? AND present=0 ORDER BY last_seen DESC,id LIMIT -1 OFFSET 500)",
+		"DELETE FROM targets WHERE id IN(SELECT id FROM targets WHERE host_id=? AND present=0 AND kind<>'host' ORDER BY last_seen DESC,id LIMIT -1 OFFSET 500)",
 	} {
 		if id == 0 {
 			break
@@ -552,9 +552,10 @@ func (a *App) hostRoot(id int64, tmp string) (root string, rep agent.Report, err
 	if err != nil {
 		return "", rep, err
 	}
-	if s := rep.Files[agent.DpkgStatus]; s != nil {
-		rep.Files[agent.DpkgStatus] = kernelSourceName(s, rep.Kernel)
+	if !rep.HasPackages() { // A new report came during the scan. An empty result would close all findings.
+		return "", rep, errors.New("the server does not send its packages anymore")
 	}
+	rep.Files[agent.DpkgStatus] = kernelSourceName(rep.Files[agent.DpkgStatus], rep.Kernel)
 	root = filepath.Join(tmp, "root")
 	for name := range agent.Files { // The names are from this program, not from the report.
 		if rep.Files[name] == nil {
@@ -592,6 +593,13 @@ func isSilent(version string, last int64) bool {
 }
 
 func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
+	const lost = "The host %s does not send its packages anymore, so Bilgewatch does not examine them."
+	var here bool
+	if err := a.db.QueryRow("SELECT EXISTS(SELECT 1 FROM targets WHERE host_id=0 AND " + lostHost + ")").Scan(&here); err != nil {
+		return err
+	} else if here {
+		add("#/hosts", "Hosts", lost, a.cfg.HostLabel)
+	}
 	if a.cfg.AgentURL == "" {
 		var n int
 		if err := a.db.QueryRow("SELECT COUNT(*) FROM hosts").Scan(&n); err != nil {
@@ -616,7 +624,7 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 		case isSilent(h["version"].(string), last):
 			add("#/hosts", "Hosts", "The host %s sent no report since %s.", name, time.Unix(last, 0).Format("2006-01-02 at 15:04"))
 		case h["lost"] == int64(1): // For example if an attacker deletes the package list to hide.
-			add("#/hosts", "Hosts", "The host %s does not send its packages anymore, so Bilgewatch does not examine them.", name)
+			add("#/hosts", "Hosts", lost, name)
 		case h["docker_error"] != "":
 			add("#/hosts", "Hosts", "Docker on the host %s does not answer to the agent: %s", name, h["docker_error"])
 		}

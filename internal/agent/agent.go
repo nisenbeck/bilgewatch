@@ -872,7 +872,9 @@ func showAgent(ctx context.Context, out io.Writer) error {
 	if rep.System != nil {
 		fmt.Fprintf(out, "  The names of system files that are different from their package: %d\n", len(rep.System.Changed))
 	}
-	fmt.Fprintf(out, "  The names and paths of possible backdoors: %d\n", len(rep.Signs))
+	if rep.HasPackages() {
+		fmt.Fprintf(out, "  The names and paths of possible backdoors: %d\n", len(rep.Signs))
+	}
 	for _, p := range rep.Programs {
 		fmt.Fprintf(out, "  Program without a package: %s\n", p.Path)
 	}

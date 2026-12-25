@@ -175,7 +175,7 @@ func removeAgent() error {
 		}
 	}
 	err := command("systemctl", "daemon-reload")
-	for _, d := range []string{agentEtc, agentBinary, agentState} {
+	for _, d := range []string{agentEtc, agentBinary, agentBinary + ".part", agentState} {
 		err = errors.Join(err, os.RemoveAll(d))
 	}
 	err = errors.Join(err, os.RemoveAll(agentUnit+".service.d")) // For example the list of directories
@@ -202,7 +202,11 @@ func writeAgentFiles(url string) error {
 	}
 	_, err = io.Copy(w, src)
 	// The umask must not make the files unreadable for the user of the agent.
-	if err := errors.Join(err, w.Chmod(0o755), w.Close(), os.Rename(agentBinary+".part", agentBinary)); err != nil {
+	if err := errors.Join(err, w.Chmod(0o755), w.Close()); err != nil {
+		os.Remove(agentBinary + ".part")
+		return err
+	}
+	if err := os.Rename(agentBinary+".part", agentBinary); err != nil {
 		return err
 	}
 	for name, text := range agentUnits(url) {

@@ -23,7 +23,7 @@ Without dpkg, the agent examines only Docker and the [directories](#directories)
 
 The distribution of the images is not important. Bilgewatch also examines images with Alpine, Red Hat, Rocky Linux or SUSE on a Debian server.
 
-If a server sent its packages before and then stops to send them, the dashboard shows this for some days.
+If a server sent its packages before and then stops to send them, the dashboard shows a warning. The warning and the earlier findings stay until the packages arrive again or you delete the server.
 
 ### Podman and other container programs
 
