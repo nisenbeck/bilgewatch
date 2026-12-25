@@ -410,7 +410,7 @@ func TestAgentSends(t *testing.T) {
 	os.WriteFile(d+"/programs/syft", []byte("changed"), 0o600)
 	trivyHash, syftHash = hashOf("trivy"), hashOf("syft")
 	defer func() { trivyHash, syftHash = "", "" }()
-	g := &agent{app: &App{cfg: Config{DataDir: d + "/state", DockerHost: "unix://" + d + "/docker.sock"}}, url: srv.URL, token: tokenA, root: d + "/root", docker: d + "/docker.sock", cl: srv.Client(), pause: time.Millisecond}
+	g := &agent{run: Runner{DataDir: d + "/state", DockerHost: "unix://" + d + "/docker.sock"}, url: srv.URL, token: tokenA, root: d + "/root", docker: d + "/docker.sock", cl: srv.Client(), pause: time.Millisecond}
 	send := func(want string) {
 		t.Helper()
 		x.ingest.last, g.bin, g.binErr = map[string]time.Time{}, "", nil
@@ -648,7 +648,7 @@ func TestCollectWithoutPackages(t *testing.T) {
 	os.WriteFile(root+"/etc/os-release", []byte("ID=rocky"), 0o644)
 	os.WriteFile(root+"/opt/tool/tool", []byte("\x7fELF of an rpm package"), 0o755)
 	for _, spool := range []string{"", "x"} {
-		g := &agent{app: &App{cfg: Config{DockerHost: "tcp://127.0.0.1:1"}}, root: root, spool: spool, docker: "/none", pause: time.Millisecond}
+		g := &agent{run: Runner{DockerHost: "tcp://127.0.0.1:1"}, root: root, spool: spool, docker: "/none", pause: time.Millisecond}
 		g.lookForPrograms()
 		rep, err := g.collect(t.Context())
 		if err != nil || rep.hasPackages() || string(rep.Files["etc/os-release"]) != "ID=rocky" {

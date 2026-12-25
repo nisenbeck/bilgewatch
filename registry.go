@@ -63,7 +63,6 @@ type credential struct {
 	Mounted  bool   `json:"mounted"`
 }
 
-func (a *App) dockerConfigDir() string { return filepath.Join(a.cfg.DataDir, "docker") }
 func (a *App) credentialsFile() string { return filepath.Join(a.cfg.DataDir, "registries.json") }
 
 func configKey(host string) string {
@@ -176,10 +175,10 @@ func (a *App) writeDockerConfig() error {
 	for _, c := range cs {
 		auths[configKey(c.Host)] = map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte(c.User + ":" + c.Password))}
 	}
-	if err := os.MkdirAll(a.dockerConfigDir(), 0o700); err != nil {
+	if err := os.MkdirAll(a.runner().dockerConfigDir(), 0o700); err != nil {
 		return err
 	}
-	return writePrivate(filepath.Join(a.dockerConfigDir(), "config.json"), map[string]any{"auths": auths})
+	return writePrivate(filepath.Join(a.runner().dockerConfigDir(), "config.json"), map[string]any{"auths": auths})
 }
 
 func (a *App) saveCredential(c credential) error {

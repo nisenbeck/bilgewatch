@@ -232,7 +232,7 @@ func (g *agent) hostSigns(ctx context.Context) []sign {
 	out, err := findSigns(ctx, g.root)
 	if _, missing := os.Stat(filepath.Join(g.root, "etc/passwd")); err == nil && missing != nil {
 		var more []sign
-		if err = NewDocker(g.app.cfg.DockerHost).slow().get(ctx, "/signs", nil, &more); errors.Is(err, errNotFound) {
+		if err = NewDocker(g.run.DockerHost).slow().get(ctx, "/signs", nil, &more); errors.Is(err, errNotFound) {
 			more, err = []sign{{unread, "/etc", ""}}, nil // An old Compose file. The result for /usr is still good.
 		}
 		out = append(more, out...)

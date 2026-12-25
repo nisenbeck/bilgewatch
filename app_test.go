@@ -199,7 +199,7 @@ func localReport(t *testing.T, a *App, docker string) error {
 		}
 	}
 	defer os.RemoveAll(c.LocalIn) // Without the folder, a scan does not wait for the agent.
-	g := &agent{app: &App{cfg: c}, spool: c.LocalIn, scanDir: c.ScanDir, root: c.HostRoot, pause: time.Millisecond, again: true}
+	g := &agent{run: Runner{DataDir: c.DataDir, DockerHost: c.DockerHost}, spool: c.LocalIn, scanDir: c.ScanDir, root: c.HostRoot, pause: time.Millisecond, again: true}
 	err := g.send(t.Context())
 	a.readSpool(c.LocalIn, true)
 	return err
@@ -552,11 +552,11 @@ func TestCredentials(t *testing.T) {
 	if s := w.Body.String(); w.Code != 200 || strings.Contains(s, "secret") || !strings.Contains(s, `"docker.io"`) || !strings.Contains(s, `"ghcr.io"`) || strings.Contains(s, "helper") {
 		t.Errorf("%d %s", w.Code, s)
 	}
-	b, _ := os.ReadFile(a.dockerConfigDir() + "/config.json")
+	b, _ := os.ReadFile(a.runner().dockerConfigDir() + "/config.json")
 	if s := string(b); !strings.Contains(s, "https://index.docker.io/v1/") || !strings.Contains(s, "ghcr.io") || strings.Contains(s, "credsStore") {
 		t.Error(s)
 	}
-	for _, f := range []string{a.dockerConfigDir() + "/config.json", a.credentialsFile()} {
+	for _, f := range []string{a.runner().dockerConfigDir() + "/config.json", a.credentialsFile()} {
 		if st, err := os.Stat(f); err != nil || st.Mode().Perm() != 0o600 {
 			t.Errorf("%s: %v %v", f, st, err)
 		}

@@ -20,7 +20,7 @@ func TestUnusedVolumes(t *testing.T) {
 	if b := w.Body.String(); w.Code != 200 || strings.Contains(b, "secret") || !strings.Contains(b, "shop_db") {
 		t.Error(w.Code, b)
 	}
-	g := &agent{app: &App{cfg: Config{DataDir: d}}}
+	g := &agent{run: Runner{DataDir: d}}
 	v := g.unusedVolumes(t.Context(), docker)
 	if v == nil || v.Anonymous != 2 || v.AnonymousSize != 120 || len(v.Named) != 2 || v.Named[0] != (volume{"shop_db", 500, 1767323045}) || v.Named[1].Size != -1 {
 		t.Fatalf("%+v", v)

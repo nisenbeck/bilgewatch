@@ -139,13 +139,13 @@ func (g *agent) lookForPrograms() {
 }
 
 // listProgramDir reads one of the places. It looks for programs and libraries, but not for secrets.
-func (a *App) listProgramDir(ctx context.Context, tmp, dir string) (rep imageReport, err error) {
+func (g *agent) listProgramDir(ctx context.Context, tmp, dir string) (rep imageReport, err error) {
 	list, full, programs := filepath.Join(tmp, "list.json"), filepath.Join(tmp, "syft.json"), filepath.Join(tmp, "programs.json")
 	own, _ := filepath.Rel("/usr/local", agentBinary) // The agent is not a part of the result.
-	if err := a.runTrivy(ctx, tmp, []string{"rootfs", "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m", "--pkg-types", "library", "--skip-files", filepath.Join(dir, own), "--format", "cyclonedx", "--output", list, dir}); err != nil {
+	if err := g.run.runTrivy(ctx, tmp, []string{"rootfs", "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m", "--pkg-types", "library", "--skip-files", filepath.Join(dir, own), "--format", "cyclonedx", "--output", list, dir}); err != nil {
 		return rep, err
 	}
-	if err := a.runTool(ctx, tmp, "syft", "scan", "dir:"+dir, "--exclude", "./"+own, "--override-default-catalogers", syftCatalogers, "--select-catalogers", "-file", "--output", "json="+full); err != nil {
+	if err := g.run.runTool(ctx, tmp, "syft", "scan", "dir:"+dir, "--exclude", "./"+own, "--override-default-catalogers", syftCatalogers, "--select-catalogers", "-file", "--output", "json="+full); err != nil {
 		return rep, err
 	}
 	if err := keepBinaries(full, programs, ""); err != nil {

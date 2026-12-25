@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"database/sql"
@@ -12,7 +11,6 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -45,6 +43,8 @@ type App struct {
 	authMu        sync.Mutex
 	hostMu        sync.Mutex // The files of the hosts.
 }
+
+func (a *App) runner() Runner { return Runner{DataDir: a.cfg.DataDir, DockerHost: a.cfg.DockerHost} }
 
 func now() int64 { return time.Now().Unix() }
 
@@ -474,29 +474,9 @@ func freeSpace(dir string) (int64, bool) {
 	return int64(st.Bavail) * int64(st.Bsize), true
 }
 
-// watchDisk returns a context that ends when the disk becomes full.
-func (a *App) watchDisk(ctx context.Context) (context.Context, context.CancelCauseFunc) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	go func() {
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			if free, ok := freeSpace(a.cfg.DataDir); ok && free < minFree {
-				cancel(errDiskFull)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	return ctx, cancel
-}
-
 // scan stops when the disk becomes full: a small layer can unpack to a very large file.
 func (a *App) scan(ctx context.Context, scanID int64, t target) error {
-	ctx, cancel := a.watchDisk(ctx)
+	ctx, cancel := a.runner().watchDisk(ctx)
 	defer cancel(nil)
 	err := a.scanTarget(ctx, scanID, t)
 	if err != nil && errors.Is(context.Cause(ctx), errDiskFull) {
@@ -564,7 +544,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		}
 		args = append([]string{"sbom"}, append(trivyCommon(out), "--scanners", "vuln", list)...)
 	}
-	if err := a.runTrivy(ctx, tmp, args); err != nil {
+	if err := a.runner().runTrivy(ctx, tmp, args); err != nil {
 		return err
 	}
 	f, err := os.Open(out)
@@ -664,30 +644,6 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 
 func (a *App) reportPath(id int64) string {
 	return filepath.Join(a.cfg.DataDir, "reports", strconv.FormatInt(id, 10)+".json.gz")
-}
-
-func (a *App) runTrivy(ctx context.Context, tmp string, args []string) error {
-	return a.run(ctx, "trivy", args, append(os.Environ(), "TMPDIR="+tmp, "TRIVY_CACHE_DIR="+filepath.Join(a.cfg.DataDir, "cache"), "DOCKER_HOST="+a.cfg.DockerHost, "DOCKER_CONFIG="+a.dockerConfigDir()))
-}
-
-func (a *App) run(ctx context.Context, name string, args, environ []string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = environ
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 10 * time.Second
-	var stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = io.Discard, &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 2000 {
-			msg = "..." + strings.ToValidUTF8(msg[len(msg)-2000:], "")
-		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		return errors.New(msg)
-	}
-	return nil
 }
 
 func gzipFile(src *os.File, dst string) error {

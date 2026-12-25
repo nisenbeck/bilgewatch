@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 // Trivy reads package databases. Official images often contain programs without a package,
@@ -52,54 +51,25 @@ type grypeReport struct {
 	}
 }
 
-func (a *App) sbomPath(imageID string) string {
-	id := strings.TrimPrefix(imageID, "sha256:")
-	return filepath.Join(a.cfg.DataDir, "sbom", filepath.Base(id)+".json")
-}
-
-// listPrograms returns the file with the programs without a package.
 // programFile is the place of the program list. A registry can send wrong layers for a known image ID.
 // For this reason, the list of a registry image is only for its own target.
 func (a *App) programFile(id int64, kind, imageID string) string {
-	f := a.sbomPath(imageID)
+	f := a.runner().sbomPath(imageID)
 	if isRemote(kind) {
 		return filepath.Join(filepath.Dir(f), fmt.Sprintf("remote-%d-%s", id, filepath.Base(f)))
 	}
 	return f
 }
 
-// The SBOM of an image never changes. For this reason Syft reads each image only once.
 func (a *App) listPrograms(ctx context.Context, tmp string, t target, imageID string) (string, error) {
 	if imageID == "" {
 		return "", errors.New("the image has no ID")
 	}
-	sbom := a.programFile(t.ID, t.Kind, imageID)
-	if _, err := os.Stat(sbom); err != nil {
-		src := "docker:" + imageID
-		if isRemote(t.Kind) {
-			src = "registry:" + t.Name
-		}
-		full := filepath.Join(tmp, "syft.json")
-		read := func() error {
-			return a.runTool(ctx, tmp, "syft", "scan", src, "--override-default-catalogers", syftCatalogers, "--select-catalogers", "-file", "--output", "json="+full)
-		}
-		err := read()
-		if err != nil && ctx.Err() == nil {
-			time.Sleep(5 * time.Second) // For example, the socket proxy starts again after an update.
-			err = read()
-		}
-		if err != nil {
-			return "", err
-		}
-		want := ""
-		if isRemote(t.Kind) {
-			want = imageID // Syft pulls the tag again and can get a different image.
-		}
-		if err := keepBinaries(full, sbom, want); err != nil {
-			return "", err
-		}
+	file := a.programFile(t.ID, t.Kind, imageID)
+	if isRemote(t.Kind) { // Syft pulls the tag again and can get a different image.
+		return file, a.runner().listPrograms(ctx, tmp, "registry:"+t.Name, file, imageID)
 	}
-	return sbom, nil
+	return file, a.runner().listPrograms(ctx, tmp, "docker:"+imageID, file, "")
 }
 
 // matchPrograms returns the programs and their CVEs as one more result of the report.
@@ -120,7 +90,7 @@ func (a *App) matchPrograms(ctx context.Context, tmp, sbom string) (rResult, err
 		return res, nil
 	}
 	out := filepath.Join(tmp, "grype.json")
-	if err := a.runTool(ctx, tmp, "grype", "sbom:"+sbom, "--output", "json", "--file", out); err != nil {
+	if err := a.runner().runTool(ctx, tmp, "grype", "sbom:"+sbom, "--output", "json", "--file", out); err != nil {
 		a.cleanGrype()
 		return res, err
 	}
@@ -386,7 +356,7 @@ func (a *App) matchVendor(ctx context.Context, tmp string, rep *Report) error {
 	if err := os.WriteFile(in, b, 0o600); err != nil {
 		return err
 	}
-	if err := a.runTool(ctx, tmp, "grype", "sbom:"+in, "--output", "json", "--file", out); err != nil {
+	if err := a.runner().runTool(ctx, tmp, "grype", "sbom:"+in, "--output", "json", "--file", out); err != nil {
 		a.cleanGrype()
 		return err
 	}
@@ -462,12 +432,6 @@ func firstSentence(s string) string {
 		s = strings.TrimSpace(string(r[:140])) + "..."
 	}
 	return s
-}
-
-func (a *App) runTool(ctx context.Context, tmp, name string, args ...string) error {
-	return a.run(ctx, name, args, append(os.Environ(),
-		"TMPDIR="+tmp, "DOCKER_HOST="+a.cfg.DockerHost, "DOCKER_CONFIG="+a.dockerConfigDir(),
-		"SYFT_CHECK_FOR_APP_UPDATE=false", "GRYPE_CHECK_FOR_APP_UPDATE=false", "GRYPE_DB_CACHE_DIR="+filepath.Join(a.cfg.DataDir, "grype")))
 }
 
 // source tells which scanner reports a finding. A scan only resolves findings of its own scanners.

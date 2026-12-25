@@ -80,7 +80,7 @@ const (
 var errUnknownHost = errors.New("Bilgewatch refused this server")
 
 type agent struct {
-	app   *App // Only for the functions that start Trivy and Syft.
+	run   Runner
 	url   string
 	token string
 	root  string // "/", other in tests.
@@ -206,12 +206,12 @@ func newAgent(url, tokenFile, state string) (*agent, error) {
 	if state == "" {
 		return nil, errors.New("start the agent with: systemctl start bilgewatch-agent")
 	}
-	g := &agent{app: &App{cfg: Config{DataDir: state, DockerHost: "unix://" + agentSocket}}, url: url, token: strings.TrimSpace(string(b)), root: "/", docker: dockerSock, cl: agentClient(), pause: 10 * time.Second}
+	g := &agent{run: Runner{DataDir: state, DockerHost: "unix://" + agentSocket}, url: url, token: strings.TrimSpace(string(b)), root: "/", docker: dockerSock, cl: agentClient(), pause: 10 * time.Second}
 	return g, nil
 }
 
 func (g *agent) path(p ...string) string {
-	return filepath.Join(append([]string{g.app.cfg.DataDir}, p...)...)
+	return filepath.Join(append([]string{g.run.DataDir}, p...)...)
 }
 
 func (g *agent) send(ctx context.Context) error {
@@ -312,9 +312,9 @@ func (g *agent) listDirs(ctx context.Context) {
 		}
 		rep, err := g.prepare(ctx, 0, func(ctx context.Context, tmp string) (imageReport, error) {
 			if !slices.Contains(g.dirs, d) {
-				return g.app.listProgramDir(ctx, tmp, filepath.Join(g.root, d))
+				return g.listProgramDir(ctx, tmp, filepath.Join(g.root, d))
 			}
-			return g.app.listDir(ctx, tmp, filepath.Join(g.scanDir, d))
+			return g.listDir(ctx, tmp, filepath.Join(g.scanDir, d))
 		})
 		if ctx.Err() != nil {
 			return
@@ -383,7 +383,7 @@ func (g *agent) listFile(id string) string {
 
 // save does nothing for the command "show", which has no folder. Root would write into the current folder of the user.
 func (g *agent) save() error {
-	if g.app.cfg.DataDir == "" {
+	if g.run.DataDir == "" {
 		return nil
 	}
 	return writePrivate(g.path("state.json"), g.state)
@@ -422,7 +422,7 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 		return rep, nil
 	}
 	rep.Docker = true
-	d := NewDocker(g.app.cfg.DockerHost)
+	d := NewDocker(g.run.DockerHost)
 	var err error
 	for range 10 { // The service for the socket starts at the same time.
 		if err = d.Ping(ctx); err == nil || ctx.Err() != nil {
@@ -554,7 +554,7 @@ func (g *agent) imageList(ctx context.Context, id string, size int64) ([]byte, e
 			return b, nil
 		}
 	}
-	rep, err := g.prepare(ctx, size, func(ctx context.Context, tmp string) (imageReport, error) { return g.app.listImage(ctx, tmp, id) })
+	rep, err := g.prepare(ctx, size, func(ctx context.Context, tmp string) (imageReport, error) { return g.listImage(ctx, tmp, id) })
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +596,7 @@ func (g *agent) prepare(ctx context.Context, size int64, list func(context.Conte
 	defer os.RemoveAll(tmp)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	ctx, stop := g.app.watchDisk(ctx) // For example, the database for Java is large.
+	ctx, stop := g.run.watchDisk(ctx) // For example, the database for Java is large.
 	defer stop(nil)
 	if g.spool == "" {
 		os.Setenv("PATH", tools)
@@ -614,14 +614,14 @@ func (g *agent) prepare(ctx context.Context, size int64, list func(context.Conte
 // listImage reads a local image. The agent looks for secrets itself, so that no file leaves
 // the host. The format CycloneDX comes first: only then does Trivy load its database for Java if an image needs
 // it. The second call takes the layers from the cache of the first one.
-func (a *App) listImage(ctx context.Context, tmp, id string) (rep imageReport, err error) {
-	rep, err = a.listFiles(ctx, tmp, []string{"image", "--image-src", "docker"}, []string{"--scanners", "secret", "--image-config-scanners", "misconfig"}, id)
+func (g *agent) listImage(ctx context.Context, tmp, id string) (rep imageReport, err error) {
+	rep, err = g.listFiles(ctx, tmp, []string{"image", "--image-src", "docker"}, []string{"--scanners", "secret", "--image-config-scanners", "misconfig"}, id)
 	if err != nil {
 		return rep, err
 	}
 	rep.ImageID = id
-	programs, err := a.listPrograms(ctx, tmp, target{Kind: "image", ImageID: id}, id)
-	if err != nil {
+	programs := g.run.sbomPath(id)
+	if err := g.run.listPrograms(ctx, tmp, "docker:"+id, programs, ""); err != nil {
 		return rep, err
 	}
 	rep.Programs, err = os.ReadFile(programs)
@@ -629,17 +629,17 @@ func (a *App) listImage(ctx context.Context, tmp, id string) (rep imageReport, e
 }
 
 // listDir reads a directory. Its ID comes later.
-func (a *App) listDir(ctx context.Context, tmp, dir string) (imageReport, error) {
-	return a.listFiles(ctx, tmp, []string{"filesystem"}, []string{"--scanners", "secret,misconfig"}, dir)
+func (g *agent) listDir(ctx context.Context, tmp, dir string) (imageReport, error) {
+	return g.listFiles(ctx, tmp, []string{"filesystem"}, []string{"--scanners", "secret,misconfig"}, dir)
 }
 
-func (a *App) listFiles(ctx context.Context, tmp string, kind, checks []string, what string) (rep imageReport, err error) {
+func (g *agent) listFiles(ctx context.Context, tmp string, kind, checks []string, what string) (rep imageReport, err error) {
 	list, meta := filepath.Join(tmp, "list.json"), filepath.Join(tmp, "meta.json")
 	args := append(kind, "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m")
-	if err := a.runTrivy(ctx, tmp, append(slices.Clone(args), "--format", "cyclonedx", "--output", list, what)); err != nil {
+	if err := g.run.runTrivy(ctx, tmp, append(slices.Clone(args), "--format", "cyclonedx", "--output", list, what)); err != nil {
 		return rep, err
 	}
-	if err := a.runTrivy(ctx, tmp, append(append(slices.Clone(args), checks...), "--format", "json", "--output", meta, what)); err != nil {
+	if err := g.run.runTrivy(ctx, tmp, append(append(slices.Clone(args), checks...), "--format", "json", "--output", meta, what)); err != nil {
 		return rep, err
 	}
 	b, err := os.ReadFile(list)
@@ -847,7 +847,7 @@ var notPrintable = regexp.MustCompile(`[^ -~]+`)
 // ---- Installation ----
 
 func showAgent(ctx context.Context, out io.Writer) error {
-	g := &agent{app: &App{cfg: Config{DockerHost: "unix://" + dockerSock}}, root: "/", docker: dockerSock, pause: time.Second}
+	g := &agent{run: Runner{DockerHost: "unix://" + dockerSock}, root: "/", docker: dockerSock, pause: time.Second}
 	rep, err := g.collect(ctx)
 	if err != nil {
 		return err
@@ -932,7 +932,7 @@ func installAgent(ctx context.Context, url, code string) (err error) {
 	}
 	secret := make([]byte, 32)
 	rand.Read(secret)
-	g := &agent{app: &App{}, url: url, token: hex.EncodeToString(secret), root: "/", docker: "", cl: agentClient(), pause: 2 * time.Second}
+	g := &agent{url: url, token: hex.EncodeToString(secret), root: "/", docker: "", cl: agentClient(), pause: 2 * time.Second}
 	rep, err := g.collect(ctx)
 	if err != nil {
 		return err

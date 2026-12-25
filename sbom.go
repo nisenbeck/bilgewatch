@@ -75,7 +75,7 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	if err := a.runTrivy(ctx, dir, []string{"convert", "--quiet", "--format", format.trivy, "--output", out, in}); err != nil {
+	if err := a.runner().runTrivy(ctx, dir, []string{"convert", "--quiet", "--format", format.trivy, "--output", out, in}); err != nil {
 		return nil, err
 	}
 	base, err := os.ReadFile(out)
@@ -98,7 +98,7 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, httpError{409, "The list of programs without a package is not available. Scan the target again."}
 		}
 		out := filepath.Join(dir, "syft.json")
-		if err := a.runTool(ctx, dir, "syft", "convert", list, "--output", format.syft+"="+out); err != nil {
+		if err := a.runner().runTool(ctx, dir, "syft", "convert", list, "--output", format.syft+"="+out); err != nil {
 			return nil, err
 		}
 		if extra, err = os.ReadFile(out); err != nil {

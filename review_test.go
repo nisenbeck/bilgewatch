@@ -280,7 +280,7 @@ func TestOneBadImage(t *testing.T) {
 		}
 		return 200
 	})}
-	g := &agent{app: &App{cfg: Config{DataDir: d}}, url: "https://x", cl: cl, pause: time.Millisecond}
+	g := &agent{run: Runner{DataDir: d}, url: "https://x", cl: cl, pause: time.Millisecond}
 	g.state = sentState{Images: map[string]int64{}, Failed: map[string]failure{}}
 	os.MkdirAll(d+"/images", 0o700)
 	os.WriteFile(d+"/tools.txt", []byte(agentVersion()), 0o600)

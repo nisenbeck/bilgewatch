@@ -104,14 +104,14 @@ func TestHostSigns(t *testing.T) {
 		fmt.Fprint(w, `[{"rule":"IOC-004","name":"user x","where":"/etc/passwd"}]`)
 	}))
 	defer srv.Close()
-	g := &agent{app: &App{cfg: Config{DockerHost: "tcp://" + srv.Listener.Addr().String()}}, root: t.TempDir()}
+	g := &agent{run: Runner{DockerHost: "tcp://" + srv.Listener.Addr().String()}, root: t.TempDir()}
 	for _, c := range []int{404, 200, 500} {
 		code, g.again = c, true
 		if n := len(g.hostSigns(t.Context())); n != 1 {
 			t.Error(c, n)
 		}
 	}
-	g = &agent{app: g.app, root: t.TempDir()}
+	g = &agent{run: g.run, root: t.TempDir()}
 	if g.hostSigns(t.Context()) != nil {
 		t.Error("a check that failed has no result")
 	}

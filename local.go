@@ -32,7 +32,7 @@ func runLocal(ctx context.Context, cfg Config, spool string) error {
 			log.Printf("local agent: %v", err)
 		}
 	}
-	g := &agent{app: &App{cfg: cfg}, spool: spool, scanDir: cfg.ScanDir, root: cfg.HostRoot, pause: time.Second}
+	g := &agent{run: Runner{DataDir: cfg.DataDir, DockerHost: cfg.DockerHost}, spool: spool, scanDir: cfg.ScanDir, root: cfg.HostRoot, pause: time.Second}
 	alive(g)
 	last := ""
 	for {

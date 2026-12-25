@@ -80,7 +80,7 @@ func TestContainerWithoutCheck(t *testing.T) {
 }
 
 func TestOldResults(t *testing.T) {
-	g := &agent{app: &App{cfg: Config{DockerHost: "tcp://127.0.0.1:1"}}, root: t.TempDir()}
+	g := &agent{run: Runner{DockerHost: "tcp://127.0.0.1:1"}, root: t.TempDir()}
 	old := time.Now().Add(-90 * 24 * time.Hour).Unix()
 	g.state.System, g.state.SystemAt, g.state.Signs, g.state.SignsAt = &integrity{Files: 1}, old, []sign{}, old
 	if g.systemFiles(t.Context()) != nil || g.hostSigns(t.Context()) != nil {
@@ -123,7 +123,7 @@ func TestUnreadableFiles(t *testing.T) {
 	write("var/lib/dpkg/info/a.list", "/usr/bin/ok\n/usr/sbin/sshd\n/usr/bin/ls\n/usr/lib/doc\n", 0o644)
 	past := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(root, "var/lib/dpkg/info"), past, past)
-	g := &agent{app: &App{}, root: root}
+	g := &agent{root: root}
 	if x := g.systemFiles(t.Context()); fmt.Sprint(x.Changed) != "[{/usr/sbin/sshd a} {/usr/bin/ls a}]" || len(x.Unread) != 0 {
 		t.Errorf("%+v", x)
 	}
@@ -265,7 +265,7 @@ func TestHostileHost(t *testing.T) {
 
 func TestShowWritesNothing(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if err := (&agent{app: &App{}}).save(); err != nil {
+	if err := (&agent{}).save(); err != nil {
 		t.Error(err)
 	}
 	if l, _ := os.ReadDir("."); len(l) != 0 {
