@@ -52,6 +52,9 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	defer f.Close()
 	a.sbomMu.Lock() // Each export starts Trivy and Syft. One at a time keeps the load low.
 	defer a.sbomMu.Unlock()
+	if err := r.Context().Err(); err != nil {
+		return nil, err // The browser did not wait.
+	}
 	dir, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "tmp"), "sbom-")
 	if err != nil {
 		return nil, err

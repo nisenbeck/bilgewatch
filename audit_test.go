@@ -51,7 +51,10 @@ func TestEachWriteRouteNeedsAnAdmin(t *testing.T) {
 	if w := call(h, "GET", "/api/tags?ref=x", "", "User", "guest"); w.Code != 403 {
 		t.Error("tags:", w.Code)
 	}
-	for _, p := range []string{"targets", "ignores", "audit", "settings", "exclusions"} {
+	if w := call(h, "GET", "/api/audit", "", "User", "guest"); w.Code != 403 {
+		t.Error("audit:", w.Code)
+	}
+	for _, p := range []string{"targets", "ignores", "settings", "exclusions"} {
 		if w := call(h, "GET", "/api/"+p, "", "User", "guest"); w.Code != 200 {
 			t.Errorf("a reader cannot read %s: %d", p, w.Code)
 		}

@@ -90,7 +90,7 @@ func TestNothingWithoutASession(t *testing.T) {
 
 func TestSignIn(t *testing.T) {
 	a, h := testApp(t)
-	a.cfg.AllowedHosts = []string{"b.example.org"}
+	a.cfg.AllowedHosts = []string{"b.example.org", "localhost"}
 	if _, err := a.users.Exec("UPDATE users SET password=? WHERE id=1", hashPassword(goodPassword)); err != nil {
 		t.Fatal(err)
 	}
@@ -378,6 +378,25 @@ func (b *slowBody) Read(p []byte) (int, error) {
 		b.first = nil
 	}
 	return b.Reader.Read(p)
+}
+
+// A proxy that sends its own address must not work without a message.
+func TestHostNames(t *testing.T) {
+	a, h := testApp(t)
+	for _, c := range []struct {
+		allowed []string
+		host    string
+		code    int
+	}{{nil, "localhost", 200}, {nil, "b.example.org", 421}, {[]string{"b.example.org"}, "b.example.org", 200}, {[]string{"b.example.org"}, "127.0.0.1:8088", 421}, {[]string{"b.example.org", "localhost"}, "localhost", 200}} {
+		a.cfg.AllowedHosts = c.allowed
+		if w := call(h, "GET", "/api/status", "", "Host", c.host); w.Code != c.code || c.code == 200 && w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%v: %d %v", c, w.Code, w.Header())
+		}
+	}
+	a.cfg.AllowedHosts = nil
+	if w := call(h, "GET", "/api/findings.csv", ""); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Error("the list stays in the browser:", w.Code, w.Header())
+	}
 }
 
 func TestSlowRequest(t *testing.T) {

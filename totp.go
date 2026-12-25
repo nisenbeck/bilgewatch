@@ -185,6 +185,9 @@ func (a *App) postTOTPOff(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if _, err := a.users.Exec("UPDATE users SET totp='' WHERE id=?", u.ID); err != nil {
 		return nil, err
 	}
+	if _, err := a.users.Exec("DELETE FROM sessions WHERE user_id=? AND hash<>?", u.ID, u.session); err != nil {
+		return nil, err
+	}
 	return okay, a.audit(u.Name, "Second factor off", "By the user")
 }
 

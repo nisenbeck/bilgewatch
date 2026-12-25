@@ -161,7 +161,19 @@ func (a *App) askLocal(all bool) error {
 	if all {
 		text = "all"
 	}
-	return os.WriteFile(filepath.Join(a.cfg.LocalIn, requestFile), []byte(text), 0o600)
+	// The local agent can also write in this folder. A new file and a rename do not follow a link of an attacker.
+	f, err := os.CreateTemp(a.cfg.LocalIn, "request-*.part")
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), filepath.Join(a.cfg.LocalIn, requestFile))
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // refresh waits for a new report of the local agent. If the agent reads a large image, the report comes later.

@@ -1168,3 +1168,36 @@ func TestSBOMErrors(t *testing.T) {
 		t.Error(w.Code, w.Body)
 	}
 }
+
+// The target of a redirect must not ask for the login of the registry.
+func TestRegistryRedirect(t *testing.T) {
+	var asked atomic.Int32
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			asked.Add(1)
+			io.WriteString(w, `{"token":"x"}`)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="https://`+r.Host+`/token"`)
+		w.WriteHeader(401)
+	}))
+	defer other.Close()
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer registry.Close()
+	before := registryClient.Transport
+	registryClient.Transport = registry.Client().Transport // All test servers have the same certificate.
+	defer func() { registryClient.Transport = before }()
+	c := &credential{User: "u", Password: "p"}
+	host := strings.TrimPrefix(registry.URL, "https://")
+	if _, err := registryCall(t.Context(), "GET", host, "/v2/", "", c); !errors.Is(err, errNoAccess) || asked.Load() != 0 {
+		t.Error("a redirect got the login:", err, asked.Load())
+	}
+	// The registry itself can ask for it.
+	r, err := registryCall(t.Context(), "GET", strings.TrimPrefix(other.URL, "https://"), "/v2/", "", c)
+	if err != nil || asked.Load() != 1 {
+		t.Fatal(err, asked.Load())
+	}
+	r.Body.Close()
+}

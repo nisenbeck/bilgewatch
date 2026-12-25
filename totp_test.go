@@ -131,6 +131,9 @@ func TestSecondFactor(t *testing.T) {
 	if ps, err := a.problems(0); err != nil || !strings.Contains(ps[0].Text, "Somebody knows the password of nico") {
 		t.Error(ps, err)
 	}
+	if b := call(h, "GET", "/api/status", "", "User", "guest").Body.String(); strings.Contains(b, "knows the password") {
+		t.Error("a reader sees the problem of a different user")
+	}
 	// There is also a limit for a day.
 	for a.tries = (limiter{}); ; a.tries.clear(codeKeys("totp", 1)[0]) {
 		login["code"] = "000000x"

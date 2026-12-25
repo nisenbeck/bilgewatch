@@ -1360,6 +1360,7 @@ async function exceptions() {
 
 // ---- Audit log ----
 async function audit() {
+  if (!me.admin) return [settingsHead('audit'), h('p', {}, 'Only an admin can see the audit log.')];
   const items = await api('audit');
   return [settingsHead('audit'), h('p', { class: 'sub' }, 'This list shows who changed what in the last 365 days, with a maximum of 1,000 entries. Nobody can change or delete it here.'),
     h('div', { class: 'card' }, table([
@@ -1440,7 +1441,7 @@ async function settings() {
   return [settingsHead('settings'), form];
 }
 // The pages of the settings have one entry in the menu, and each one is a tab.
-const SETTINGS = [['settings', 'Scans'], ['registries', 'Registries'], ['backup', 'Backup'], ['users', 'Users', true], ['audit', 'Audit log'], ['tools', 'Third-party tools'], ['account', 'Your account']];
+const SETTINGS = [['settings', 'Scans'], ['registries', 'Registries'], ['backup', 'Backup'], ['users', 'Users', true], ['audit', 'Audit log', true], ['tools', 'Third-party tools'], ['account', 'Your account']];
 const pageTabs = (tabs, active) => h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/' + k, 'data-page': k, 'aria-current': k === active ? 'page' : null }, l)));
 const settingsHead = (active, ...right) => [head('Settings', right), pageTabs(SETTINGS.filter(([, , admin]) => !admin || me.admin), active)];
 const hostsHead = (active, ...right) => [head('Hosts', right), pageTabs([['hosts', 'Servers'], ['updates', 'Missing updates']], active)];

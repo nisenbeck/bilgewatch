@@ -239,7 +239,7 @@ ALLOWED_HOSTS=bilgewatch.example.org
 
 Bei einem anderen Reverse Proxy ist wichtig:
 
-- `Host` muss unverändert ankommen.
+- `Host` muss unverändert ankommen, sonst lehnt Bilgewatch die Anfragen ab. Wer die Oberfläche zusätzlich über einen SSH-Tunnel öffnet, trägt auch `localhost` in `ALLOWED_HOSTS` ein.
 - An `X-Forwarded-For` muss der Proxy die Adresse des Browsers selbst setzen oder hinten anhängen. Danach zählt Bilgewatch Fehlversuche. Fehlt der Header, teilen sich alle Benutzer ein Limit.
 - Die Anmeldung funktioniert nur über HTTPS, außer auf `localhost` und `127.0.0.1`.
 
@@ -251,7 +251,7 @@ Ein SSO kann zusätzlich davor stehen. Bilgewatch wertet dessen Benutzernamen ni
 
 ## Benutzer, Rollen und Protokoll
 
-Admins dürfen alles. Benutzer mit der Rolle "Read only" sehen alle Seiten außer der Benutzerverwaltung, können aber nichts ändern und auch keinen Scan starten.
+Admins dürfen alles. Benutzer mit der Rolle "Read only" sehen alle Seiten außer der Benutzerverwaltung und dem Protokoll, können aber nichts ändern und auch keinen Scan starten.
 
 Neue Benutzer legt ein Admin unter Settings im Reiter "Users" an und schickt ihnen den angezeigten Link. Damit setzen sie ihr Passwort selbst. Genauso funktioniert "Reset", dabei enden das alte Passwort, der zweite Faktor und alle Sitzungen sofort. Das eigene Passwort ändert man mit einem Klick auf den Namen unten im Menü.
 
@@ -286,8 +286,8 @@ docker compose logs bilgewatch | grep audit:
 - Ohne Anmeldung liefert die Oberfläche nur die Login-Seite aus. Alle anderen Seiten, Dateien und Abfragen brauchen eine Sitzung. Eine Seite zur Ersteinrichtung gibt es nicht, damit dort niemand schneller sein kann als der Betreiber.
 - Benutzer, Passwort-Hashes und Sitzungen liegen in einer eigenen Datei im Volume. Von Sitzungen und Einmalcodes ist nur der Hash gespeichert. Die Schlüssel des zweiten Faktors stehen dort im Klartext, weil Bilgewatch die Codes damit berechnen muss. In Sicherungen sind sie nicht enthalten.
 - Der Dienst `agents` nimmt Verbindungen fremder Server an. Er hat keine Datenbank, keinen Zugriff auf Docker und kein gemeinsames Netz mit Bilgewatch. Er prüft die Berichte und legt sie in einem Ordner ab. Bilgewatch prüft sie dort noch einmal, weil es auch diesem Dienst nicht traut. Wer den Dienst übernimmt, kann trotzdem Berichte aller anderen Server fälschen. Der eigene Server ist davon nicht betroffen, weil dessen Berichte in einem anderen Ordner liegen.
-- Jeder Server hat ein eigenes Token, von dem Bilgewatch nur den Hash speichert. Es gilt nur von der Adresse, mit der sich der Server angemeldet hat. Meldet er sich von einer anderen, steht das auf dem Dashboard. Die Adresse kommt aus dem Header `X-Real-IP`, den Programme auf dem Bilgewatch-Host fälschen können.
-- Ein übernommener Server kann seine eigenen Daten verfälschen, also zum Beispiel Schwachstellen verschweigen. Findings anderer Server, Regeltexte von Bilgewatch und Ausnahmen kann er nicht ändern. Nur bei Einstellungen in Images und Dateien stammt der Text einer Regel, die Bilgewatch noch nicht kennt, vom ersten Server, der sie meldet. Berichte mit ungewöhnlich vielen Einträgen lehnt Bilgewatch ab. Befehle, die Bilgewatch für ihn anzeigt, sollten auch nur dort ausgeführt werden.
+- Jeder Server hat ein eigenes Token, von dem Bilgewatch nur den Hash speichert. Es gilt nur von der Adresse, mit der sich der Server angemeldet hat. Meldet er sich von einer anderen, steht das auf dem Dashboard. Die Adresse kommt aus dem Header `X-Real-IP`, den Programme auf dem Bilgewatch-Host fälschen können. Ein Token läuft nicht ab. Um es zu tauschen, den Server unter Hosts löschen und mit einem neuen Code anmelden. Seine bisherigen Ergebnisse gehen dabei verloren.
+- Ein übernommener Server kann seine eigenen Daten verfälschen, also zum Beispiel Schwachstellen verschweigen. Findings anderer Server, Regeltexte von Bilgewatch und Ausnahmen kann er nicht ändern. Titel und Empfehlungen zu Einstellungen in Images und Dateien übernimmt Bilgewatch deshalb nur vom eigenen Server. Meldet nur ein anderer Server so eine Regel, stehen dort ihre Nummer, ein Link und die Meldung dieses Servers. Berichte mit ungewöhnlich vielen Einträgen lehnt Bilgewatch ab. Befehle, die Bilgewatch für ihn anzeigt, sollten auch nur dort ausgeführt werden.
 - Den Installationsbefehl zeigt Bilgewatch an, und er läuft auf dem anderen Server als root. Wer Bilgewatch übernimmt, könnte dort einen veränderten Befehl anzeigen. Bestehende Agenten holen sich nichts, was nicht zu den eingebauten Prüfsummen passt.
 - Der Agent läuft unter einem eigenen Benutzer ohne Rechte. Den Docker-Socket sieht nur ein zweiter Dienst, der als root läuft, aber weder Netzwerk noch Capabilities hat und ausschließlich lesende Abfragen durchlässt. Von Programmen ohne Paket überträgt der Agent Pfad, Datum und Version. Übertragen werden weder Umgebungsvariablen noch Dateien aus Images. Build-Befehle stehen im Bericht, aber ohne die Werte von Variablen und Build-Argumenten. Erkannte Passwörter darin sind geschwärzt. Eine Garantie ist das nicht, deshalb gehören Passwörter nicht in Build-Befehle.
 - Unbekannte Hostnamen und Anfragen, die eine andere Webseite auslöst, werden abgelehnt.

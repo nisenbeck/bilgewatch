@@ -502,7 +502,7 @@ def test_reader_sees_no_controls(open_page, name):
     assert [t for t in texts if CHANGES.search(t) and t != "Print or save as PDF"] == []
     assert page.locator("main form:not(.own) :is(input, select, textarea, button):enabled").count() == 0
     expect(page.locator("#me")).to_contain_text("guest (read only)")
-    expect(page.locator('.tabs a:has-text("Users")')).to_have_count(0)
+    expect(page.locator('.tabs a:text-is("Users"), .tabs a:text-is("Audit log")')).to_have_count(0)
 
 
 def test_reader_cannot_change(open_page):

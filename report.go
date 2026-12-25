@@ -386,3 +386,22 @@ func joinMax(s []string, n int) string {
 	}
 	return strings.Join(s, ", ")
 }
+
+// ownTexts replaces the texts of a report from another host. All hosts share the rules, and one host must not write a
+// recommendation for the others. The message of a finding stays, because only its host shows it.
+func (n *Normalized) ownTexts() {
+	for id, r := range n.Rules {
+		if r.Class == "vuln" {
+			continue // This server makes these texts itself.
+		}
+		r.Weak = true // The text of this server is better.
+		switch r.Class {
+		case "secret":
+			r.Title, r.Description = "Possible secret: "+id, "Trivy found a possible secret."
+		case "misconfig":
+			r.Title, r.Description, r.Resolution = "Unsafe setting: "+id, "Trivy found an unsafe setting in an image or a file.", ""
+			r.URL = "https://avd.aquasec.com/misconfig/" + strings.ToLower(id)
+		}
+		n.Rules[id] = r
+	}
+}

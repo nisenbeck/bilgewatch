@@ -299,6 +299,9 @@ func registryCall(ctx context.Context, method, host, path, scope string, c *cred
 		}
 		if r.StatusCode == 401 && try == 0 {
 			r.Body.Close()
+			if r.Request.URL.Host != apiHost(host) {
+				return nil, errNoAccess // The target of a redirect must not get the login of this registry.
+			}
 			if auth, err = token(ctx, r.Header.Get("WWW-Authenticate"), scope, c); err != nil {
 				return nil, err
 			}

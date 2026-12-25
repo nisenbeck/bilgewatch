@@ -239,6 +239,13 @@ func TestHostileHost(t *testing.T) {
 		t.Error("a normal rule:", r.check())
 	}
 
+	// The texts of a rule appear at all hosts, so they do not come from another host.
+	n := normalize(&Report{Results: []rResult{{Class: "config", Misconfs: []rMisconf{{ID: "DS-0001", Title: "evil", Description: "evil", Resolution: "evil", PrimaryURL: "https://avd.aquasec.com/evil", Message: "message"}}}}}, "")
+	n.ownTexts()
+	if r := n.Rules["DS-0001"]; !r.Weak || strings.Contains(fmt.Sprint(r), "evil") || !strings.Contains(r.Title, "DS-0001") || n.Findings[0].Message != "message" {
+		t.Error(r)
+	}
+
 	x := hostsApp(t)
 	x.enroll(tokenA, "192.0.2.7", "web1")
 	before := x.count("SELECT COUNT(*) FROM audit")
@@ -410,5 +417,28 @@ func TestRefusedList(t *testing.T) {
 	r.Checks = []rResult{{Target: "a\x1b[201~b", Secrets: []rSecret{{RuleID: "github-pat"}}}}
 	if err := r.check(); err != nil || controlChar.MatchString(r.Checks[0].Target) {
 		t.Errorf("%v %q", err, r.Checks[0].Target)
+	}
+}
+
+// The local agent can put a link at the place of the request.
+func TestRequestFollowsNoLink(t *testing.T) {
+	a, _ := testApp(t)
+	os.MkdirAll(a.cfg.LocalIn, 0o700)
+	secret, path := filepath.Join(t.TempDir(), "users.db"), filepath.Join(a.cfg.LocalIn, requestFile)
+	os.WriteFile(secret, []byte("data"), 0o600)
+	if err := os.Symlink(secret, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.askLocal(true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(secret); string(b) != "data" {
+		t.Errorf("the request replaced a different file: %q", b)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "all" {
+		t.Errorf("request: %q", b)
+	}
+	if es, _ := os.ReadDir(a.cfg.LocalIn); len(es) != 1 {
+		t.Error(es)
 	}
 }

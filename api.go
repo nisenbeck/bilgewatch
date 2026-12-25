@@ -47,7 +47,6 @@ func handle(f handler) http.HandlerFunc {
 			he = httpError{500, "internal error, see the container log"}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
 		if he.code != 0 {
 			w.WriteHeader(he.code)
 			v = map[string]string{"error": he.msg}
@@ -99,7 +98,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("PUT /api/hosts/{id}/rating", a.change("Host rated", a.putRating))
 	api.HandleFunc("DELETE /api/hosts/{id}", a.change("Host deleted", a.deleteHost))
 	api.HandleFunc("GET /api/tools", handle(a.getTools))
-	api.HandleFunc("GET /api/audit", handle(a.getAudit))
+	api.HandleFunc("GET /api/audit", a.adminOnly(a.getAudit)) // It has the names and addresses of all users.
 	api.HandleFunc("GET /api/settings", handle(a.getSettings))
 	api.HandleFunc("PUT /api/settings", a.change("Settings changed", a.putSettings))
 	api.HandleFunc("GET /api/users", a.adminOnly(a.getUsers))
@@ -132,11 +131,14 @@ func (a *App) routes(static fs.FS) http.Handler {
 	root.Handle("/", a.hostCheck(csrf.Handler(a.login(static, api))))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		if strings.HasPrefix(r.URL.Path, "/fonts/") { // A new font gets a new name.
 			h.Set("Cache-Control", "max-age=31536000, immutable")
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
 		}
 		if h.Get("Cache-Control") == "" {
 			h.Set("Cache-Control", "no-cache")
@@ -155,7 +157,8 @@ func (a *App) routes(static fs.FS) http.Handler {
 // hostCheck stops DNS rebinding, and it refuses requests that a different web page starts.
 func (a *App) hostCheck(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h := hostOf(r); !isLocal(h) && !slices.Contains(a.cfg.AllowedHosts, h) && !slices.Contains(a.cfg.AllowedHosts, "*") {
+		// With ALLOWED_HOSTS, a proxy that does not send the correct host name must not work without a message.
+		if h := hostOf(r); !(isLocal(h) && len(a.cfg.AllowedHosts) == 0) && !slices.Contains(a.cfg.AllowedHosts, h) && !slices.Contains(a.cfg.AllowedHosts, "*") {
 			http.Error(w, "The host name "+strconv.Quote(h)+" is not permitted. Add it to ALLOWED_HOSTS in the .env file.", http.StatusMisdirectedRequest)
 			return
 		}
@@ -227,6 +230,9 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	updated, _ := queue["db_updated"].(int64)
 	if queue["problems"], err = a.problems(updated); err != nil {
 		return nil, err
+	}
+	if !a.isAdmin(r) { // Only an admin can open the audit log.
+		queue["problems"] = slices.DeleteFunc(queue["problems"].([]problem), func(p problem) bool { return p.Link == "#/audit" })
 	}
 	queue["counts"], err = a.menuCounts(r.URL.Query())
 	return queue, err

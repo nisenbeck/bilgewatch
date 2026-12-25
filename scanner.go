@@ -608,7 +608,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		}
 		if err != nil {
 			// The Trivy result is still good. Keep the earlier runtime findings.
-			log.Printf("runtimes of %q: %v", t.Name, err)
+			log.Printf("runtimes of %q: %q", t.Name, err)
 			warning = "The scan for programs without a package failed: " + err.Error()
 			on = slices.DeleteFunc(on, func(x string) bool { return x == "runtime" })
 		} else {
@@ -647,14 +647,8 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		}
 		n.addCompromise(fs)
 	}
-	for id, r := range n.Rules {
-		if t.Host != 0 && r.Class != "vuln" {
-			r.Weak = true // Another host must not change the texts of this server.
-			if r.Class == "secret" {
-				r.Title, r.Description = "Possible secret: "+id, "Trivy found a possible secret." // Also not the ones of a third host.
-			}
-			n.Rules[id] = r
-		}
+	if t.Host != 0 {
+		n.ownTexts()
 	}
 	if t.Host != 0 && (len(n.Packages) > 50000 || len(n.Findings) > 100000) {
 		return errors.New("the list of packages from the other host is too large")
