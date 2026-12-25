@@ -96,7 +96,7 @@ def open_page(browser, base, request):
         c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, **options})
         contexts.append(c)
         if user:  # In the test data, the token of a session is the name of the user.
-            c.add_cookies([{"name": "session", "value": user, "url": base}])
+            c.add_cookies([{"name": "bilgewatch-session", "value": user, "url": base}])
         c.add_init_script(f"if (!localStorage.getItem('scope')) localStorage.setItem('scope', '{scope}')")
         page = c.new_page()
         page.set_default_timeout(8000)
@@ -475,7 +475,7 @@ def test_reader_sees_no_controls(open_page, name):
     assert [t for t in texts if CHANGES.search(t)] == []
     assert page.locator("main form:not(#account) :is(input, select, textarea, button):enabled").count() == 0
     expect(page.locator("#me")).to_contain_text("guest (read only)")
-    assert page.locator('nav a:has-text("Users")').count() == 0
+    expect(page.locator('nav a:has-text("Users")')).to_be_hidden()
 
 
 def test_reader_cannot_change(open_page):
@@ -1158,13 +1158,14 @@ def test_new_user(open_page, base):
     admin.fill("dialog input", "New.User")
     admin.click('dialog button:has-text("Add the user")')
     link = admin.locator("dialog pre").inner_text()
-    assert re.fullmatch(re.escape(base) + r"login#code=[A-Z2-7]{26}", link)
+    assert re.fullmatch(re.escape(base) + r"login#code=[A-Z2-7]{26}/new.user", link)
     admin.click('dialog button:has-text("Close")')
     row = admin.locator('main tr:has-text("new.user")')
     expect(row).to_contain_text("Waits for a password")
 
     page = open_page(link[len(base):], user=None)
     assert page.url == base + "login#code=", "the code stays in the address"
+    expect(page.locator("#code [name=name]")).to_have_value("new.user")
     page.fill("#code [name=password]", "a new password for me")
     page.fill("#code [name=again]", "a new password for you")
     page.click("#code button")
@@ -1176,13 +1177,19 @@ def test_new_user(open_page, base):
     page.goto(base + "#/settings")
     for i, text in enumerate(["a new password for me", "the second password", "the second password"]):
         page.locator("#account input[type=password]").nth(i).fill(text)
-    page.click("#account button")
+    page.dblclick("#account button")  # The second click must not start a second change.
+    expect(page.locator("#toast")).to_contain_text("The password is changed")
+    page.wait_for_timeout(300)
     expect(page.locator("#toast")).to_contain_text("The password is changed")
 
     admin.on("dialog", lambda d: d.accept())
     admin.reload()
     row.locator("select").select_option("admin")
     expect(admin.locator("#toast")).to_have_text('new.user has the role "Admin" now.')
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange', {bubbles: true}))")  # The page asks for the status.
+    expect(page.locator("#me")).not_to_contain_text("read only")
+    page.click('nav a:has-text("Hosts")')
+    expect(page.locator('nav a:has-text("Users")')).to_be_visible()  # The menu follows the new role.
     row.locator('button:has-text("Delete")').click()
     expect(row).to_have_count(0)
     page.click('nav a:has-text("Packages")')
@@ -1194,10 +1201,15 @@ def test_reset_password(open_page):
     page = open_page("#/users")
     page.on("dialog", lambda d: d.accept())
     row = page.locator('main tr:has-text("anna")')
-    before = row.inner_text()
+    code = row.inner_text()
+    assert "Waits for a password" in code
+    old = page.evaluate("fetch('api/code', {method: 'POST', body: JSON.stringify({code: 'TESTCODE', password: 'short'})}).then(r => r.status)")
+    refused(open_page, "400")
+    assert old == 400, "the first code is valid until the reset"
     row.locator('button:has-text("New code")').click()
     expect(page.locator("dialog h1")).to_have_text("Link for anna")
     page.click('dialog button:has-text("Close")')
-    expect(row).to_contain_text("Waits for a password")
-    assert "Waits" in before
+    status = page.evaluate("fetch('api/code', {method: 'POST', body: JSON.stringify({code: 'TESTCODE', password: 'a new password for me'})}).then(r => r.status)")
+    refused(open_page, "401")
+    assert status == 401, "the first code is valid after the reset"
     assert page.locator('main tr:has-text("Your account") :is(button, select)').count() == 0

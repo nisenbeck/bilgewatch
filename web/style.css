@@ -19,18 +19,19 @@ b{font-weight:650}
 .bad{color:var(--bad);font-weight:600}.vh{position:absolute;top:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* Navigation */
-#rail{background:var(--rail);color:var(--rail-t);position:sticky;top:0;height:100vh;overflow-y:auto;padding:22px 0 20px;display:flex;flex-direction:column}
+#rail{background:var(--rail);color:var(--rail-t);position:sticky;top:0;height:100vh;overflow-y:auto;padding:22px 0 0;scroll-padding-bottom:70px;display:flex;flex-direction:column}
 #rail :focus-visible{outline-color:#fff;outline-offset:-2px}
 .top{padding:0 22px 18px}.brand{display:flex;gap:10px;align-items:flex-end;font-size:17px;line-height:1;font-weight:650;font-stretch:118%;color:#fff;text-decoration:none}.brand .lad{height:17px}.brand .lad i{background:#fff}
 #menu{display:none}#side{display:flex;flex-direction:column;flex:1}
-nav a{display:flex;justify-content:space-between;padding:6px 22px;color:var(--rail-t);text-decoration:none}nav a:hover{background:var(--rail-on)}nav a[data-n]::after{content:attr(data-n)}
+nav a{display:flex;justify-content:space-between;padding:6px 22px;color:var(--rail-t);text-decoration:none}nav a[hidden]{display:none}nav a:hover{background:var(--rail-on)}nav a[data-n]::after{content:attr(data-n)}
 nav a[aria-current]{background:var(--rail-cur);color:var(--rail-cur-t);font-weight:650}
 nav div{margin:14px 22px 4px;font-size:12px;color:var(--rail-m)}
 .scope{padding:16px 22px 0;font-size:12px;color:var(--rail-m)}#scope{display:flex;margin-top:4px;border:1px solid var(--rail-m)}
 #scope button{flex:1;border:0;border-radius:0;background:none;color:var(--rail-t);min-height:28px;padding:0 6px;justify-content:center;font-weight:400}#scope button[aria-pressed=true]{background:var(--rail-t);color:#0b2a30;font-weight:650}
 #host select{width:100%;margin-top:4px;background:var(--rail);color:var(--rail-t);border-color:var(--rail-m);min-height:30px}#host.on select{background:var(--rail-t);color:#0b2a30;font-weight:650}#host:empty{display:none}
 #status{margin-top:auto;padding:22px 22px 0;font-size:12.5px;color:var(--rail-m);overflow-wrap:anywhere}#status p{margin:6px 0 0}#status a{color:#fff}
-#me{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:0 22px 14px;overflow-wrap:anywhere}#me button{min-height:28px;padding:0 9px;font-size:12.5px;color:var(--rail-t);border-color:var(--rail-m);white-space:nowrap}#me button:hover{background:var(--rail-on)}
+/* The account stays visible at the bottom, also if the menu is longer than the screen. */
+#me{position:sticky;bottom:0;margin-top:16px;border-top:1px solid var(--rail-on);background:var(--rail);display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 22px;overflow-wrap:anywhere}#me button{min-height:28px;padding:0 9px;font-size:12.5px;color:var(--rail-t);border-color:var(--rail-m);white-space:nowrap}#me button:hover{background:var(--rail-on)}
 
 /* Page */
 .head{display:flex;gap:10px 8px;align-items:center;margin-bottom:22px;flex-wrap:wrap}.head>:not(button,.btn,.sp){margin-right:8px}.head .sp,.sech .sp{flex:1}
@@ -125,7 +126,7 @@ svg text{fill:var(--ink2);font-size:12px}
 @media(max-width:1100px){.cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:800px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}main{padding:18px 18px 40px}h1{font-size:25px}
 #rail{position:static;height:auto;padding:0}.top{display:flex;justify-content:space-between;align-items:center;padding:10px 18px}#menu{display:inline-flex;min-height:44px;color:#fff;border-color:var(--rail-m)}#menu:hover{background:var(--rail-on)}
-#side{display:none;padding-bottom:18px}#rail.open #side{display:flex}nav a{padding:11px 22px}#scope button{min-height:44px}
+#side{display:none}#me{position:static}#rail.open #side{display:flex}nav a{padding:11px 22px}#scope button{min-height:44px}
 dialog{padding:18px 18px 40px}.layer,.layer.few{grid-template-columns:24px minmax(0,1fr)}.layer .hide{display:none}.layer>:nth-child(n+3){grid-column:2;text-align:left}dialog button,dialog .btn{min-height:44px}
 /* The buttons of a row stay visible if the table is wider than the screen. */
 td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left:10px}td .acts{flex-direction:column;align-items:flex-end}td .acts button{margin:0}td button,.mapbtn{min-height:36px}}

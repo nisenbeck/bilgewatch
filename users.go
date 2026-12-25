@@ -89,12 +89,28 @@ const (
 	hashPrefix                        = "argon2id$3$65536$4$"
 )
 
-// Each hash needs 64 MB. More than two at the same time would let a stranger fill the memory.
-var hashSlots = make(chan struct{}, 2)
+// Each hash needs 64 MB. More than two at the same time would let a stranger fill the memory, and a long queue would
+// let a stranger stop the sign-in of all users.
+var hashSlots, hashQueue = make(chan struct{}, 2), make(chan struct{}, 20)
+
+// hashTurn waits until this request can calculate a hash. The caller must call done.
+func hashTurn(r *http.Request) (done func(), err error) {
+	busy := httpError{503, "Too many persons sign in at this time. Try again in some seconds."}
+	select {
+	case hashQueue <- struct{}{}:
+	default:
+		return nil, busy
+	}
+	select {
+	case hashSlots <- struct{}{}:
+		return func() { <-hashSlots; <-hashQueue }, nil
+	case <-r.Context().Done():
+		<-hashQueue
+		return nil, busy
+	}
+}
 
 func argon(password string, salt []byte) []byte {
-	hashSlots <- struct{}{}
-	defer func() { <-hashSlots }()
 	return argon2.IDKey([]byte(password), salt, hashTime, hashMemory, hashThreads, 32)
 }
 
@@ -123,9 +139,13 @@ func passwordIs(stored, password string) bool {
 	return subtle.ConstantTimeCompare(argon(password, salt), want) == 1 && exists
 }
 
+// These parts do not make a password better.
+var usualPart = regexp.MustCompile(`password|passwort|bilgewatch|qwert[yz]uiop|asdfghjkl|abcdefgh|letmein|welcome|admin|0?123456789?0?|987654321`)
+
 func checkPassword(name, password string) error {
+	rest := strings.ReplaceAll(usualPart.ReplaceAllString(strings.ToLower(password), ""), name, "")
 	different := map[rune]bool{}
-	for _, c := range password {
+	for _, c := range rest {
 		different[c] = true
 	}
 	switch {
@@ -133,7 +153,7 @@ func checkPassword(name, password string) error {
 		return bad("The password needs at least %d characters.", minPassword)
 	case len(password) > maxPassword:
 		return bad("The password is too long.")
-	case len(different) < 6 || len(name) > 3 && strings.Contains(strings.ToLower(password), name):
+	case len(rest) < 8 || len(different) < 6:
 		return bad("This password is too easy to guess.")
 	}
 	return nil
@@ -148,8 +168,9 @@ type attempts struct {
 
 // limiter counts the wrong attempts of an address or for a user name. It keeps them only in memory.
 type limiter struct {
-	mu sync.Mutex
-	m  map[string]attempts
+	mu      sync.Mutex
+	m       map[string]attempts
+	cleaned time.Time
 }
 
 // take counts one attempt before the slow examination, so that parallel attempts cannot go around the limit.
@@ -161,7 +182,8 @@ func (l *limiter) take(key string, limit int) (ok, first bool) {
 	if l.m == nil {
 		l.m = map[string]attempts{}
 	}
-	if len(l.m) > 1000 {
+	if t.Sub(l.cleaned) > time.Minute {
+		l.cleaned = t
 		for k, x := range l.m {
 			if t.After(x.until) {
 				delete(l.m, k)
@@ -232,18 +254,24 @@ func isLocal(host string) bool { return host == "localhost" || host == "127.0.0.
 func sessionCookie(r *http.Request, value string, seconds int) *http.Cookie {
 	c := &http.Cookie{Name: "__Host-session", Value: value, Path: "/", MaxAge: seconds, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode}
 	if isLocal(hostOf(r)) {
-		c.Name, c.Secure = "session", false
+		c.Name, c.Secure = "bilgewatch-session", false // Other programs on localhost get and set the same cookies.
 	}
 	return c
 }
 
-func (a *App) startSession(w http.ResponseWriter, r *http.Request, id int64) error {
+// startSession needs the hash of the password that the request had. If a different request changed the password or the user
+// in the meantime, there is no session.
+func (a *App) startSession(w http.ResponseWriter, r *http.Request, id int64, stored string) error {
 	token, t := rand.Text()+rand.Text(), now()
 	if _, err := a.users.Exec("DELETE FROM sessions WHERE created_at<? OR seen_at<?", t-sessionDays*86400, t-idleHours*3600); err != nil {
 		return err
 	}
-	if _, err := a.users.Exec("INSERT INTO sessions VALUES(?,?,?,?)", hashOf(token), id, t, t); err != nil {
+	n, err := affected(a.users.Exec("INSERT INTO sessions SELECT ?,id,?,? FROM users WHERE id=? AND password=?", hashOf(token), t, t, id, stored))
+	if err != nil {
 		return err
+	}
+	if n == 0 {
+		return httpError{401, "The password changed in the meantime. Sign in again."}
 	}
 	if _, err := a.users.Exec("UPDATE users SET last_login=? WHERE id=?", t, id); err != nil {
 		return err
@@ -263,10 +291,11 @@ func (a *App) sessionOf(r *http.Request) (*user, error) {
 		u.session, t-sessionDays*86400, t-idleHours*3600).Scan(&u.ID, &u.Name, &u.Role, &seen); err != nil {
 		return nil, err
 	}
-	// An open page asks for the status all the time. This must not keep the session.
-	if t-seen > 60 && r.URL.Path != "/api/status" {
+	// An open page loads the status and new results without a click. This must not keep the session.
+	if t-seen > 60 && r.Header.Get("X-Background") == "" {
+		// With a full disk this fails, but the pages must still open: they show the problem.
 		if _, err := a.users.Exec("UPDATE sessions SET seen_at=? WHERE hash=?", t, u.session); err != nil {
-			return nil, err
+			log.Printf("session: %v", err)
 		}
 	}
 	return &u, nil
@@ -277,7 +306,8 @@ func (a *App) login(static fs.FS, next http.Handler) http.Handler {
 	files := http.FileServerFS(static)
 	open := http.NewServeMux()
 	open.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "login.html") })
-	for _, p := range []string{"/login.js", "/style.css", "/icon.svg", "/fonts/"} {
+	// Only full names: with a folder, the path "/fonts/..%2fapp.js" would open the other files too.
+	for _, p := range []string{"/login.js", "/style.css", "/icon.svg", "/fonts/archivo.woff2", "/fonts/plex-mono.woff2"} {
 		open.Handle("GET "+p, files)
 	}
 	open.HandleFunc("POST /api/login", handle(a.postLogin))
@@ -338,6 +368,11 @@ func (a *App) postLogin(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !ok {
 		return nil, errTooMany
 	}
+	done, err := hashTurn(r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if !passwordIs(stored, in.Password) {
 		log.Printf("audit: refused sign-in of %s from %s", known, ip)
 		if last && id > 0 {
@@ -349,14 +384,14 @@ func (a *App) postLogin(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	a.tries.giveBack("ip " + ip)
 	a.tries.giveBack(nameKey)
-	return okay, a.enter(w, r, id, name, "Signed in", ip)
+	return okay, a.enter(w, r, id, name, stored, "Signed in")
 }
 
-func (a *App) enter(w http.ResponseWriter, r *http.Request, id int64, name, action, ip string) error {
-	if err := a.audit(name, action, "From "+ip); err != nil {
+func (a *App) enter(w http.ResponseWriter, r *http.Request, id int64, name, stored, action string) error {
+	if err := a.startSession(w, r, id, stored); err != nil {
 		return err
 	}
-	return a.startSession(w, r, id)
+	return a.audit(name, action, "From "+clientOf(r))
 }
 
 // postCode sets a password with a one-time code. This is the first sign-in of each user, and also the way back
@@ -385,15 +420,25 @@ func (a *App) postCode(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := checkPassword(name, in.Password); err != nil {
 		return nil, err
 	}
+	done, err := hashTurn(r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	stored := hashPassword(in.Password)
 	// The same condition again: two requests with one code must not both succeed.
-	n, err := affected(a.users.Exec("UPDATE users SET password=?,code='',code_until=0 WHERE id=? AND"+valid, hashPassword(in.Password), id, code, now()))
+	n, err := affected(a.users.Exec("UPDATE users SET password=?,code='',code_until=0 WHERE id=? AND"+valid, stored, id, code, now()))
 	if err != nil {
 		return nil, err
 	}
 	if n == 0 {
 		return nil, httpError{401, "The code is not correct, or it is too old."}
 	}
-	return okay, a.enter(w, r, id, name, "Password set with a one-time code", ip)
+	if err := a.enter(w, r, id, name, stored, "Password set with a one-time code"); err != nil {
+		log.Printf("one-time code: %v", err)
+		return nil, httpError{500, "The new password is active, but the sign-in failed. Sign in with the new password."}
+	}
+	return okay, nil
 }
 
 func affected(r sql.Result, err error) (int64, error) {
@@ -429,6 +474,11 @@ func (a *App) postPassword(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err := a.users.QueryRow("SELECT password FROM users WHERE id=?", u.ID).Scan(&stored); err != nil {
 		return nil, err
 	}
+	done, err := hashTurn(r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if !passwordIs(stored, in.Old) {
 		return nil, bad("The present password is not correct.")
 	}
@@ -498,7 +548,12 @@ func (a *App) postUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return map[string]any{"name": name, "code": code, "until": until}, err
 }
 
-// otherUser returns the user of the address. An admin cannot use it for the own account. Thus one admin always stays.
+// Two admins can change each other at the same time. This condition makes sure that one admin always stays.
+const byAdmin = " AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin')"
+
+var errNoAdmin = httpError{403, "You are not an admin now."}
+
+// otherUser returns the user of the address. An admin cannot use it for the own account.
 func (a *App) otherUser(r *http.Request) (id int64, name, role string, err error) {
 	if id, err = pathID(r); err != nil {
 		return
@@ -524,8 +579,10 @@ func (a *App) patchUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if in.Role == old {
 		return okay, nil
 	}
-	if _, err := a.users.Exec("UPDATE users SET role=? WHERE id=?", in.Role, id); err != nil {
+	if n, err := affected(a.users.Exec("UPDATE users SET role=? WHERE id=?"+byAdmin, in.Role, id, current(r).ID)); err != nil {
 		return nil, err
+	} else if n == 0 {
+		return nil, errNoAdmin
 	}
 	note(r, "%s: %s → %s", name, old, in.Role)
 	return okay, nil
@@ -549,8 +606,10 @@ func (a *App) deleteUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := a.users.Exec("DELETE FROM users WHERE id=?", id); err != nil {
+	if n, err := affected(a.users.Exec("DELETE FROM users WHERE id=?"+byAdmin, id, current(r).ID)); err != nil {
 		return nil, err
+	} else if n == 0 {
+		return nil, errNoAdmin
 	}
 	note(r, "%s", name)
 	return okay, nil
@@ -587,12 +646,12 @@ func adminCommand(cfg Config, args []string, out io.Writer) error {
 	if err := (&App{db: db}).audit(byCommand, "One-time code for an admin made", name); err != nil {
 		return err
 	}
-	where := "http://127.0.0.1:8088"
+	where := "http://127.0.0.1:" + env("PORT", "8088")
 	if len(cfg.AllowedHosts) > 0 && cfg.AllowedHosts[0] != "*" {
 		where = "https://" + cfg.AllowedHosts[0]
 	}
-	fmt.Fprintf(out, "Open this page and set a password for the admin %q. The link is valid one time, until %s.\n\n%s/login#code=%s\n\nAn earlier password of this user is not valid now.\n",
-		name, time.Unix(until, 0).Format("2006-01-02 15:04"), where, code)
+	fmt.Fprintf(out, "Open this page and set a password for the admin %q. The link is valid one time, until %s.\n\n%s/login#code=%s/%s\n\nAn earlier password of this user is not valid now.\n",
+		name, time.Unix(until, 0).Format("2006-01-02 15:04"), where, code, name)
 	return nil
 }
 

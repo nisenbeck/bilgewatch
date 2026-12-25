@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const goodPassword = "correct horse battery"
@@ -49,6 +53,17 @@ func TestNothingWithoutASession(t *testing.T) {
 			t.Errorf("%s: %d %s", p, w.Code, w.Body)
 		}
 	}
+	// The real files: an encoded path must not leave the folder of the fonts.
+	web, err := fs.Sub(webFS, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, code := range map[string]int{"/fonts/archivo.woff2": 200, "/login": 200, "/style.css": 200, "/login.js": 200, "/icon.svg": 200,
+		"/fonts/plex-mono.woff2": 200, "/fonts/..%2fapp.js": 401, "/fonts/%2e%2e/app.js": 401, "/fonts/..%2f": 401, "/fonts/": 401, "/app.js": 401} {
+		if w := call(a.routes(web), "GET", p, "", "User", ""); w.Code != code {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
 	// Old sessions are not valid, also if the page asks for the status all the time.
 	for _, c := range []struct {
 		created, seen int64
@@ -56,7 +71,7 @@ func TestNothingWithoutASession(t *testing.T) {
 	}{{0, 0, 200}, {sessionDays*86400 + 1, 0, 401}, {idleHours*3600 + 60, idleHours*3600 + 1, 401}, {idleHours * 3600, idleHours*3600 - 60, 200}} {
 		a.users.Exec("UPDATE sessions SET created_at=?,seen_at=?", now()-c.created, now()-c.seen)
 		for range 2 {
-			if w := call(h, "GET", "/api/status", ""); w.Code != c.code {
+			if w := call(h, "GET", "/api/status", "", "X-Background", "1"); w.Code != c.code {
 				t.Errorf("%+v: %d", c, w.Code)
 			}
 		}
@@ -64,7 +79,7 @@ func TestNothingWithoutASession(t *testing.T) {
 	var seen int64
 	a.users.QueryRow("SELECT seen_at FROM sessions WHERE user_id=1").Scan(&seen)
 	if now()-seen < 3600 {
-		t.Error("the status request kept the session")
+		t.Error("a request without a click kept the session")
 	}
 	if call(h, "GET", "/api/settings", ""); a.users.QueryRow("SELECT seen_at FROM sessions WHERE user_id=1").Scan(&seen) != nil || now()-seen > 5 {
 		t.Error("a click did not keep the session")
@@ -86,14 +101,14 @@ func TestSignIn(t *testing.T) {
 	if w.Code != 200 || len(token) < 50 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if c := w.Header().Get("Set-Cookie"); !strings.HasPrefix(c, "session=") || !strings.Contains(c, "HttpOnly") || !strings.Contains(c, "SameSite=Lax") {
+	if c := w.Header().Get("Set-Cookie"); !strings.HasPrefix(c, "bilgewatch-session=") || !strings.Contains(c, "HttpOnly") || !strings.Contains(c, "SameSite=Lax") {
 		t.Error(c)
 	}
 	if c := try("nico", goodPassword, "Host", "b.example.org").Header().Get("Set-Cookie"); !strings.HasPrefix(c, "__Host-session=") || !strings.Contains(c, "Secure") || !strings.Contains(c, "Path=/;") {
 		t.Error(c)
 	}
 	// On a real host name, the cookie without the prefix has no effect: a different subdomain could set it.
-	if w := call(h, "GET", "/api/status", "", "User", "", "Cookie", "session="+token, "Host", "b.example.org"); w.Code != 401 {
+	if w := call(h, "GET", "/api/status", "", "User", "", "Cookie", "bilgewatch-session="+token+"; session="+token, "Host", "b.example.org"); w.Code != 401 {
 		t.Error("cookie without the prefix", w.Code)
 	}
 	if w := call(h, "GET", "/api/status", "", "User", token); w.Code != 200 || !strings.Contains(w.Body.String(), `"user":"nico"`) || !strings.Contains(w.Body.String(), `"admin":true`) {
@@ -118,6 +133,12 @@ func TestSignIn(t *testing.T) {
 	for _, c := range [][2]string{{"nobody", goodPassword}, {"guest", ""}, {"guest", "A"}, {"nico", ""}, {"nico", goodPassword + " "}, {"' OR 1=1 --", "x"}, {"nico", strings.Repeat("x", 5000)}} {
 		if w := try(c[0], c[1]); w.Code != 401 || w.Body.String() != want {
 			t.Errorf("%.40q: %d %s", c, w.Code, w.Body)
+		}
+	}
+	// Correct sign-ins do not count.
+	for range triesByIP + 2 {
+		if w := try("nico", goodPassword, "X-Forwarded-For", "192.0.2.49"); w.Code != 200 {
+			t.Fatal("a correct sign-in counts as an attempt", w.Code)
 		}
 	}
 	// One address has a limit, and the first addresses of the header do not change it.
@@ -181,7 +202,7 @@ func TestUserLife(t *testing.T) {
 		b, _ := json.Marshal(map[string]string{"code": code, "password": password})
 		return call(h, "POST", "/api/code", string(b), "User", "")
 	}
-	for _, p := range []string{"short", "aaaaaaaaaaaaaaaaaaaaaa", "this is anna and more", strings.Repeat("abcdefgh", 40)} {
+	for _, p := range []string{"short", "aaaaaaaaaaaaaaaaaaaaaa", "anna anna anna annas", "123456789012345", "passwordpassword", "Bilgewatch2026!", "qwertyuiopasdfghjkl", strings.Repeat("abcdefgh", 40)} {
 		if w := set(code, p); w.Code != 400 {
 			t.Errorf("%.30q: %d", p, w.Code)
 		}
@@ -250,6 +271,102 @@ func TestUserLife(t *testing.T) {
 	}
 }
 
+// A sign-in with the old password must not end after the reset, and two admins must not remove each other.
+func TestUserChangesAtTheSameTime(t *testing.T) {
+	a, h := testApp(t)
+	old := hashPassword(goodPassword)
+	for range 5 {
+		if _, err := a.users.Exec("UPDATE users SET password=?,role='admin';INSERT OR REPLACE INTO sessions VALUES(?,1,?,?),(?,2,?,?)", old, hashOf("nico"), now(), now(), hashOf("guest"), now(), now()); err != nil {
+			t.Fatal(err)
+		}
+		tokens := make(chan string, 6)
+		for range cap(tokens) {
+			go func() {
+				tokens <- cookieOf(call(h, "POST", "/api/login", `{"name":"guest","password":"`+goodPassword+`"}`, "User", ""))
+			}()
+		}
+		time.Sleep(60 * time.Millisecond)
+		if w := call(h, "POST", "/api/users/2/code", ""); w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		for range cap(tokens) {
+			if token := <-tokens; token != "" && call(h, "GET", "/api/status", "", "User", token).Code != 401 {
+				t.Error("a session with the old password is valid after the reset")
+			}
+		}
+	}
+	for i := range 20 {
+		a.users.Exec("UPDATE users SET role='admin';INSERT OR REPLACE INTO sessions VALUES(?,2,?,?)", hashOf("guest"), now(), now())
+		var wg sync.WaitGroup
+		for id, user := range map[string]string{"1": "guest", "2": "nico"} {
+			wg.Go(func() { call(h, "PATCH", "/api/users/"+id, `{"role":"reader"}`, "User", user) })
+		}
+		wg.Wait()
+		var n int
+		if a.users.QueryRow("SELECT COUNT(*) FROM users WHERE role='admin'").Scan(&n); n != 1 {
+			t.Fatalf("run %d: %d admins", i, n)
+		}
+	}
+}
+
+// Codes and the present password have a limit too.
+func TestOtherLimits(t *testing.T) {
+	a, h := testApp(t)
+	a.users.Exec("UPDATE users SET password=? WHERE id=1", hashPassword(goodPassword))
+	for path, c := range map[string]struct {
+		body, user string
+		code       int
+	}{"/api/code": {`{"code":"X","password":"` + goodPassword + `"}`, "", 401}, "/api/password": {`{"old":"x","new":"another good password"}`, "nico", 400}} {
+		for i := range triesByIP + 1 {
+			want := c.code
+			if i == triesByIP {
+				want = 429
+			}
+			if w := call(h, "POST", path, c.body, "User", c.user); w.Code != want {
+				t.Errorf("%s %d: %d", path, i, w.Code)
+			}
+		}
+	}
+}
+
+// Two requests with the same code or the same old password must not both succeed.
+func TestOneRequestWins(t *testing.T) {
+	a, h := testApp(t)
+	for _, c := range [][3]string{{"/api/code", `{"code":"CODE","password":"another good password"}`, ""}, {"/api/password", `{"old":"` + goodPassword + `","new":"another good password"}`, "guest"}} {
+		a.users.Exec("UPDATE users SET password=?,code=?,code_until=? WHERE id=2", hashPassword(goodPassword), hashOf("CODE"), now()+60)
+		var good atomic.Int32
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Go(func() {
+				if call(h, "POST", c[0], c[1], "User", c[2]).Code == 200 {
+					good.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if good.Load() != 1 {
+			t.Errorf("%s: %d requests succeeded", c[0], good.Load())
+		}
+	}
+}
+
+func TestHashQueue(t *testing.T) {
+	_, h := testApp(t)
+	for range cap(hashQueue) {
+		hashQueue <- struct{}{}
+	}
+	w := call(h, "POST", "/api/login", `{"name":"nico","password":"x"}`, "User", "")
+	for range cap(hashQueue) {
+		<-hashQueue
+	}
+	if w.Code != 503 {
+		t.Error("the queue has no limit:", w.Code)
+	}
+	if w := call(h, "POST", "/api/login", `{"name":"nico","password":"x"}`, "User", ""); w.Code != 401 || len(hashQueue)+len(hashSlots) != 0 {
+		t.Error("the queue stays full:", w.Code)
+	}
+}
+
 func TestAdminCommand(t *testing.T) {
 	c := Config{DataDir: t.TempDir(), AllowedHosts: []string{"b.example.org"}}
 	if adminCommand(c, []string{"nico"}, &bytes.Buffer{}) == nil {
@@ -281,7 +398,7 @@ func TestAdminCommand(t *testing.T) {
 	if err := adminCommand(c, []string{"Guest"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`https://b\.example\.org/login#code=([A-Z2-7]{26})\n`).FindStringSubmatch(out.String())
+	m := regexp.MustCompile(`https://b\.example\.org/login#code=([A-Z2-7]{26})/guest\n`).FindStringSubmatch(out.String())
 	if m == nil {
 		t.Fatal(out.String())
 	}

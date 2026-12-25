@@ -3,12 +3,14 @@ const login = document.getElementById('login'), code = document.getElementById('
 let next = '';
 
 function show() {
-  const m = location.hash.match(/^#code=(.*)$/);
+  const m = location.hash.match(/^#code=([^/]*)\/?(.*)$/);
   if (location.hash.startsWith('#/')) next = location.hash;
   login.hidden = !!m; code.hidden = !m;
   document.title = (m ? 'Set your password' : 'Sign in') + ' · Bilgewatch';
   if (m?.[1]) {
     code.elements.code.value = decodeURIComponent(m[1]);
+    code.elements.name.value = decodeURIComponent(m[2]); // A password manager saves the password with this name.
+    code.elements.name.parentElement.hidden = !m[2];
     history.replaceState(null, '', '#code='); // The code must not stay in the history of the browser.
   }
   if (m) code.elements[code.elements.code.value ? 'password' : 'code'].focus();

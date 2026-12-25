@@ -127,6 +127,7 @@ services:
       - "127.0.0.1:${PORT:-8088}:8080"
     environment:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      PORT: ${PORT:-8088} # Nur für den Link, den der Befehl "admin" ausgibt.
       HOST_LABEL: ${HOST_LABEL:-docker-host}
       THREAT_FEEDS: ${THREAT_FEEDS:-on}
       AGENT_URL: ${AGENT_URL:-}

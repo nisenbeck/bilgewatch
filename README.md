@@ -247,7 +247,7 @@ Bei einem anderen Reverse Proxy ist wichtig:
 
 Beide Ports sind nur auf 127.0.0.1 gebunden. Läuft der Reverse Proxy auf einem anderen Rechner, muss die Strecke dorthin geschützt sein, denn Passwörter gehen dort im Klartext durch.
 
-Ein Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`. Das Limit für die Anmeldung braucht dafür eine eigene `location`. Besser ist ein eigener Hostname, denn andere Anwendungen auf demselben Hostnamen bekommen das Sitzungs-Cookie mitgeschickt.
+Ein Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`. Das Limit für die Anmeldung braucht dafür eine eigene `location`. Im Link des Befehls `admin` fehlt der Unterpfad, dort von Hand ergänzen. Besser ist ein eigener Hostname, denn andere Anwendungen auf demselben Hostnamen bekommen das Sitzungs-Cookie mitgeschickt.
 
 Ein SSO kann zusätzlich davor stehen. Bilgewatch wertet dessen Benutzernamen nicht aus, man meldet sich also zweimal an.
 
@@ -263,12 +263,12 @@ Kommt kein Admin mehr hinein, hilft auf dem Server derselbe Befehl wie bei der E
 docker compose exec bilgewatch bilgewatch admin anna
 ```
 
-- Passwörter brauchen mindestens 15 Zeichen. Gespeichert wird nur ein Hash mit Argon2id.
+- Passwörter brauchen mindestens 15 Zeichen, bekannte Folgen wie `password` oder `123456789` zählen dabei kaum. Gespeichert wird nur ein Hash mit Argon2id.
 - Eine Sitzung endet nach zwölf Stunden ohne Klick, spätestens nach sieben Tagen.
-- Nach 20 Fehlversuchen von einer Adresse oder 50 für einen Benutzernamen ist die Anmeldung für höchstens 15 Minuten gesperrt. Bestehende Sitzungen laufen weiter. Ein Fremder kann einen Benutzer auf diese Weise aussperren, dagegen hilft die Beschränkung auf eigene Netze in nginx.
+- Nach 20 Fehlversuchen von einer Adresse oder 50 für einen Benutzernamen ist die Anmeldung für höchstens 15 Minuten gesperrt. Bestehende Sitzungen laufen weiter. Programme auf dem Bilgewatch-Host können `X-Forwarded-For` fälschen und damit das Limit je Adresse umgehen, nicht aber das je Benutzername. Ein Fremder kann einen Benutzer auf diese Weise aussperren, dagegen hilft die Beschränkung auf eigene Netze in nginx.
 - Einen zweiten Faktor gibt es nicht. Wer ihn braucht, stellt ein SSO davor.
 
-Das Protokoll unter "Audit log" hält jede Anmeldung und jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche:
+Das Protokoll unter "Audit log" hält jede Anmeldung und jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche. Nur die Einträge der Befehle `admin` und `restore` stehen dort nicht, sondern allein im Audit log:
 
 ```sh
 docker compose logs bilgewatch | grep audit:

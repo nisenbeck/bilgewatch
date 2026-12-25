@@ -15,9 +15,11 @@ function h(tag, props, ...kids) {
 
 // After the sign-in, the login page opens the same page again.
 const toLogin = (page) => location.replace('login' + page);
+// Requests without a click have a header, so that an open page does not keep the session.
+let background = false;
 async function api(path, method = 'GET', body) {
   const down = () => Object.assign(new Error('Bilgewatch does not answer now. Try again in some seconds.'), { down: true });
-  const r = await fetch('api/' + path, { method, body: body && JSON.stringify(body) }).catch(() => { throw down(); });
+  const r = await fetch('api/' + path, { method, body: body && JSON.stringify(body), headers: background || path.startsWith('status') ? { 'X-Background': '1' } : {} }).catch(() => { throw down(); });
   if ([502, 503, 504].includes(r.status) && !(r.headers.get('content-type') || '').includes('json')) throw down(); // The answer is from the reverse proxy.
   const type = r.headers.get('content-type') || '';
   if (r.status === 401 && type.includes('json')) { toLogin(location.hash); throw new Error('The session is too old. Sign in again.'); }
@@ -39,7 +41,7 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = ''; }, 5000);
 }
 const act = (f) => async (ev) => {
-  const b = ev?.currentTarget;
+  const b = ev?.submitter || ev?.currentTarget;
   if (b?.tagName === 'BUTTON') b.disabled = true;
   try { await f(ev); } catch (e) { toast(e.message); } finally { if (b?.tagName === 'BUTTON') b.disabled = false; }
 };
@@ -822,7 +824,7 @@ async function targetPage({ id, q }) {
 function excludeForm(t) {
   const dlg = $('drawer'), reason = reasonField(), days = daysField();
   const submit = act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: false, reason: reason.value, days: +days.value }); dlg.close(); toast('The target is excluded.'); render(); poll(); });
-  dialog('Exclude a target', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(); } },
+  dialog('Exclude a target', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
     h('p', { style: 'margin:0' }, h('b', {}, t.name), on(t)), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch does not scan this target until the end date, and its findings go out of all counts.'),
     h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Exclude the target'))));
 }
@@ -1125,7 +1127,7 @@ async function openRule(id, ctx = {}) {
     section('Facts', null, h('dl', {}, [r.cvss ? ['CVSS', r.cvss.toFixed(1)] : null, r.epss ? ['EPSS', `${pct(r.epss)} probability of an attack in 30 days`] : null, VECTOR[r.vector] ? ['Attack', VECTOR[r.vector]] : null, r.cwe ? ['Weakness', r.cwe] : null, r.published ? ['Published', day(r.published)] : null, mine.some((f) => f.urgent_at) ? ['Urgent since', day(Math.min(...mine.map((f) => f.urgent_at || Infinity)))] : null].filter(Boolean).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       r.description ? h('p', { class: 'desc' }, r.description) : null, openF.length ? aiText : null,
       r.refs.length || r.url ? h('details', {}, h('summary', {}, 'References'), [r.url, ...r.refs.filter((u) => u !== r.url)].filter(Boolean).slice(0, 25).map((u) => h('div', { class: 'm' }, ext(u)))) : null,
-      me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
+      me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(e); } },
         h('p', { class: 'm', style: 'margin:0' }, 'The finding goes out of the counts until the end date.'),
         h('label', { class: 'f' }, 'Reason', reason), files.length ? h('label', { class: 'f' }, 'File or package', what) : null, h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception')))) : null)));
   showDrawer(id + ' ' + (ctx.id || ''), 'Finding details', innerWidth >= 1600 && ['findings', 'target'].includes(route().page));
@@ -1312,7 +1314,7 @@ function acceptHost(x) {
   const name = h('input', { value: x.name, required: true, maxlength: 64, pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]*', autocomplete: 'off' }), pin = h('input', { type: 'checkbox', checked: !!x.pin_ip });
   const submit = act(async () => { await api('hosts/' + x.id, 'PATCH', { accept: true, name: name.value, ...(pin.checked === !!x.pin_ip ? {} : { pin_ip: pin.checked }) }); dlg.close(); toast('The host is accepted. The first scan is in the queue.'); await poll(); render(); });
   const dlg = dialog('Accept a host', h('dl', {}, [['Host name', x.hostname], ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)]].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])),
-    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(); } }, h('p', { class: 'm', style: 'margin:0' }, 'Accept this host only if you know its address and started the installation yourself.'),
+    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } }, h('p', { class: 'm', style: 'margin:0' }, 'Accept this host only if you know its address and started the installation yourself.'),
       h('label', { class: 'f' }, 'Name in Bilgewatch', name), h('label', { class: 'chk' }, pin, 'Permit reports only from this address'), h('div', {}, h('button', { class: 'p' }, 'Accept the host'))));
 }
 
@@ -1385,11 +1387,11 @@ async function users() {
 function addUser() {
   const name = h('input', { required: true, maxlength: 64, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }), role = h('select', {}, h('option', { value: 'reader' }, ROLE.reader), h('option', { value: 'admin' }, ROLE.admin));
   const save = act(async () => showCode(await api('users', 'POST', { name: name.value, role: role.value })));
-  dialog('Add a user', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); save(); } }, h('label', { class: 'f' }, 'User name', name), h('label', { class: 'f' }, 'Role', role),
+  dialog('Add a user', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); save(e); } }, h('label', { class: 'f' }, 'User name', name), h('label', { class: 'f' }, 'Role', role),
     h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch makes a link for the user. The user sets the password there.'), h('div', {}, h('button', { class: 'p' }, 'Add the user'))));
 }
 function showCode(c) {
-  const link = new URL('login#code=' + c.code, location.href.split('#')[0]).href;
+  const link = new URL(`login#code=${c.code}/${c.name}`, location.href.split('#')[0]).href;
   dialog('Link for ' + c.name, h('p', {}, `Send this link to ${c.name} on a safe way. Each person with the link can set the password and sign in as this user.`),
     h('div', { class: 'card cmd-card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Link'), h('span', { class: 'sp' }), copyBtn(() => link, 'The link is in the clipboard.')), h('pre', { class: 'cmdbox mono' }, link)),
     h('p', { class: 'm' }, `The link is valid one time, until ${time(c.until)}. Bilgewatch cannot show it again.`));
@@ -1420,7 +1422,7 @@ async function settings() {
     for (const e of form.querySelectorAll('[name]')) out[e.name] = e.type === 'checkbox' ? (e.checked ? '1' : '0') : e.value;
     await api('settings', 'PUT', out); toast('The settings are saved.'); poll();
   });
-  const form = h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); save(); } },
+  const form = h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); save(e); } },
     h('h2', {}, 'Rescans'),
     h('label', { class: 'f' }, 'Scan all targets again', sel('rescan_hours', [['0', 'Never'], ['6', 'Each 6 hours'], ['12', 'Each 12 hours'], ['24', 'Each day'], ['72', 'Each 3 days'], ['168', 'Each week']])),
     h('label', { class: 'f' }, `Time of day for daily and longer intervals, ${s.timezone}`, h('input', { type: 'time', name: 'rescan_time', value: s.rescan_time, required: true })),
@@ -1440,7 +1442,7 @@ function accountCard() {
     if (pass.value !== again.value) throw new Error('The two passwords are different.');
     await api('password', 'POST', { old: old.value, new: pass.value }); form.reset(); toast('The password is changed. All your other sessions are closed.');
   });
-  const form = h('form', { class: 'form', id: 'account', onsubmit: (e) => { e.preventDefault(); save(); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }),
+  const form = h('form', { class: 'form', id: 'account', onsubmit: (e) => { e.preventDefault(); save(e); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }),
     h('label', { class: 'f' }, 'Present password', old), h('label', { class: 'f' }, 'New password, at least 15 characters', pass), h('label', { class: 'f' }, 'New password again', again), h('div', {}, h('button', {}, 'Change the password')));
   return h('div', { class: 'card' }, h('h2', {}, 'Your account'), h('p', {}, h('b', {}, me.user), me.admin ? '. You are an admin and can change everything.' : '. You can read everything, but only an admin can make changes.'), form);
 }
@@ -1469,7 +1471,7 @@ async function registryCard() {
   return h('div', { class: 'card' }, h('h2', {}, 'Private registries'), h('p', { class: 'm' }, 'Bilgewatch uses these logins to scan private images and to look for newer images.'),
     table([{ h: 'Registry', s: (x) => x.host, f: (x) => h('b', {}, x.host) }, { h: 'User', s: (x) => x.user, f: (x) => x.user },
       { h: '', c: 'do keep', f: (x) => x.mounted ? h('span', { class: 'm' }, 'From the Docker config') : me.admin && deleteBtn(`Delete the login for ${x.host}? Bilgewatch cannot scan its private images after this.`, async () => { await api('registries/' + encodeURIComponent(x.host), 'DELETE'); toast('The login is deleted.'); render(); }) }], items, { id: 'reg', empty: 'No logins. Bilgewatch can read public images only.' }),
-    me.admin && h('form', { class: 'form', style: 'margin-top:16px', onsubmit: (e) => { e.preventDefault(); save(); } }, h('h2', { style: 'margin:0' }, 'Add a login'),
+    me.admin && h('form', { class: 'form', style: 'margin-top:16px', onsubmit: (e) => { e.preventDefault(); save(e); } }, h('h2', { style: 'margin:0' }, 'Add a login'),
       h('datalist', { id: 'hosts' }, Object.keys(HINT).map((x) => h('option', { value: x }))),
       h('label', { class: 'f' }, 'Registry', host), h('label', { class: 'f' }, 'User name', user), h('label', { class: 'f' }, 'Password or token', pass), hint, h('div', {}, button)));
 }
@@ -1487,10 +1489,11 @@ async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
   // New elements would lose the focus of the keyboard.
   if (!$('nav').firstChild) {
-    $('nav').append(...NAV.flatMap(([g, items]) => [g && h('div', {}, g), ...items.filter(([, , admin]) => !admin || me.admin).map(([k, l]) => h('a', { href: k === 'dashboard' ? '#/' : '#/' + k, 'data-page': k }, l))]).filter(Boolean));
+    $('nav').append(...NAV.flatMap(([g, items]) => [g && h('div', {}, g), ...items.map(([k, l, admin]) => h('a', { 'data-admin': admin, href: k === 'dashboard' ? '#/' : '#/' + k, 'data-page': k }, l))]).filter(Boolean));
     $('scope').append(...[['in_use', 'In use'], ['all', 'All']].map(([v, l]) => h('button', { value: v, onclick: () => { scope.value = v; } }, l)));
     menuNumbers();
   }
+  for (const a of $('nav').querySelectorAll('[data-admin]')) a.hidden = !me.admin;
   const menu = ['target', 'project'].includes(r.page) ? 'inventory' : r.page;
   for (const a of $('nav').querySelectorAll('a')) a.dataset.page === menu ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   for (const b of $('scope').children) b.setAttribute('aria-pressed', String(scope.value === b.value));
@@ -1547,7 +1550,7 @@ async function poll() {
     const changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== cur?.id);
     lastFinished = s.last_finished; wasBusy = cur?.id;
     const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
-    if (changed && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) await render();
+    if (changed && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) { background = true; try { await render(); } finally { background = false; } }
   } catch { $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.'))); }
   clearTimeout(timer);
   if (!document.hidden) timer = setTimeout(poll, wait);

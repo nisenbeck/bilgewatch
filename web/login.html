@@ -21,6 +21,7 @@
   </form>
   <form id="code" class="form" hidden>
     <h1>Set your password</h1>
+    <label class="f" hidden>User name<input name="name" autocomplete="username" readonly></label>
     <label class="f">One-time code<input name="code" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" required></label>
     <label class="f">New password, at least 15 characters<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="200" required></label>
     <label class="f">New password again<input name="again" type="password" autocomplete="new-password" maxlength="200" required></label>

@@ -64,6 +64,7 @@ func (a *App) adminOnly(f handler) http.HandlerFunc {
 }
 
 // audit also writes to the container log. A person who can change the database cannot change that copy.
+// The entry of a command on the server is only in the database and in the terminal of the command.
 func (a *App) audit(user, action, detail string) error {
 	log.Printf("audit: %q: %s: %q", user, action, detail)
 	_, err := a.db.Exec("INSERT INTO audit(at,user,action,detail) VALUES(?,?,?,?)", now(), user, action, detail)
