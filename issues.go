@@ -79,7 +79,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 		}
 		if n := i64(t["urgent_fix"]); n > 0 && t["kind"] == "host" {
 			add(t, "host", sevHigh, i64(t["urgent_fix_at"]), "The host has urgent vulnerabilities with a fix", "Attackers use these vulnerabilities, or an attack is probable. The packages are on the host, not in a container.",
-				"Install the package updates on the host. The page \"Host updates\" shows them.",
+				"Install the package updates on the host. The page \"Missing updates\" shows them.",
 				evidence{plural(n, "urgent CVE") + " with a fix", id, map[string]string{"urgent": "1", "class": "vuln", "fix": "yes"}})
 		}
 	}

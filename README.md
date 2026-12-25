@@ -335,6 +335,8 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
   | `latest` | Das zuletzt erstellte Release |
   | `edge` | Stand von `main`, neu gebaut bei jedem Push und jeden Montag |
 
+  Aktuelle Alpine-Pakete kommen deshalb jeden Montag nur in `edge` an, in den anderen Images erst mit dem nächsten Release.
+
   Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Registries eintragen.
 - **Release erstellen:** Ein Tag mit Nachricht genügt. Der Workflow testet, baut das Image und legt das Release auf GitHub an, die Nachricht wird zum Text des Releases:
 

@@ -1,6 +1,6 @@
 // The login page. The hash of the address has a one-time code, or the page that the user wanted to open.
 const login = document.getElementById('login'), code = document.getElementById('code');
-let next = '';
+let next = '', asked = ''; // asked: the user who must type a code
 
 function show() {
   const m = location.hash.match(/^#code=([^/]*)\/?(.*)$/);
@@ -27,18 +27,24 @@ function connect(form, path, values) {
     try {
       const r = await fetch(path, { method: 'POST', body: JSON.stringify(values(f)) });
       if (r.ok && (await r.clone().json()).code) { // The password is correct, and this user has a second factor.
-        f.code.parentElement.hidden = false; f.code.required = true; button.disabled = false; f.code.focus(); return;
+        f.code.parentElement.hidden = false; f.code.required = true; asked = f.name.value; button.disabled = false; f.code.focus(); return;
       }
       if (r.ok) { location.replace('./' + next); return; }
       if (form === login) f.code.value = '';
       say.textContent = (r.headers.get('content-type') || '').includes('json') ? (await r.json()).error : r.status === 429 ? 'There were too many attempts. Wait some minutes.' : `Bilgewatch does not answer correctly (${r.status}).`;
     } catch { say.textContent = 'Bilgewatch does not answer now. Try again in some seconds.'; }
     button.disabled = false;
+    if (asked) f.code.focus();
   });
   // Without HTTPS, the browser does not keep the session, and the password is readable on the network.
   if (!isSecureContext) { button.disabled = true; say.textContent = 'This page needs HTTPS. Open it with an address that starts with https://.'; }
 }
 connect(login, 'api/login', (f) => ({ name: f.name.value, password: f.password.value, code: f.code.value }));
+login.elements.name.addEventListener('input', () => { // A different user possibly has no second factor.
+  const f = login.elements;
+  if (!asked || f.name.value === asked) return;
+  f.code.parentElement.hidden = true; f.code.required = false; f.code.value = asked = '';
+});
 connect(code, 'api/code', (f) => ({ code: f.code.value, password: f.password.value }));
 addEventListener('hashchange', show);
 show();

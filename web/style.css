@@ -88,7 +88,7 @@ button.linkbtn{all:unset;color:var(--accent);cursor:pointer;text-decoration:unde
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}.filters input[type=search]{min-width:240px;flex:0 1 320px}
 .chk{display:inline-flex;gap:8px;align-items:center}.filters .chk{white-space:nowrap}form.chk{max-width:100%}form.chk input{min-width:0;flex:1 1 auto}
 .tabs{display:flex;flex-wrap:wrap;gap:0 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.tabs a{color:var(--ink2);text-decoration:none;padding:8px 0 9px;border-bottom:3px solid transparent;margin-bottom:-1px}.tabs a:hover{color:var(--ink)}.tabs a[aria-current]{color:var(--ink);font-weight:650;border-color:var(--accent)}
-.tabs+.card{border-top:0;padding-top:0}
+.tabs a[data-n]::after{content:" (" attr(data-n) ")"}.tabs+.card{border-top:0;padding-top:0}
 .pager{display:flex;gap:10px;align-items:center;padding-top:12px;justify-content:flex-end;color:var(--ink2)}
 .form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;max-width:560px}.form>div>button{margin-top:4px}label.f{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.form textarea{min-height:72px;resize:vertical}
 .compare{display:flex;gap:16px;margin-bottom:22px;flex-wrap:wrap}.compare .f{flex:1 1 280px}

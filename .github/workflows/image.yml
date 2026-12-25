@@ -6,7 +6,7 @@ name: image
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*.*.*"]
   pull_request:
   schedule:
     - cron: "0 4 * * 1" # Each Monday, to get the current Alpine packages.

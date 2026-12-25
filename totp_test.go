@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // These values are from RFC 6238, appendix B, with the last 6 of the 8 digits.
@@ -63,6 +64,9 @@ func TestSecondFactor(t *testing.T) {
 	do("nico", "/api/users", map[string]string{"name": "x", "role": "admin"}, 403)
 	do("nico", "/api/password", map[string]string{"old": goodPassword, "new": "another good password"}, 403)
 
+	if left := totpStep - now()%totpStep; left < 5 {
+		time.Sleep(time.Duration(left) * time.Second) // The codes below must stay valid.
+	}
 	do("nico", "/api/totp", map[string]string{"password": "wrong"}, 400)
 	do("nico", "/api/totp/confirm", map[string]string{"code": "000000"}, 400)
 	v := do("nico", "/api/totp", map[string]string{"password": goodPassword}, 200)
@@ -160,6 +164,9 @@ func TestSecondFactor(t *testing.T) {
 	if w := call(h, "GET", "/api/summary", ""); w.Code != 403 {
 		t.Error("without the second factor", w.Code)
 	}
+	// A new setup can follow immediately, with a code of the same 30 seconds.
+	v = do("nico", "/api/totp", map[string]string{"password": goodPassword}, 200)
+	do("nico", "/api/totp/confirm", map[string]string{"code": totpCode(v["secret"].(string), now()/totpStep)}, 200)
 	// A reset removes the second factor too.
 	a.setSetting(requireTOTP, "0")
 	set("UPDATE users SET totp=?,totp_new=? WHERE id=2", secret, secret)

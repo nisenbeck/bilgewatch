@@ -25,6 +25,7 @@ async function api(path, method = 'GET', body) {
   if (r.status === 401 && type.includes('json')) { toLogin(location.hash); throw new Error('The session is too old. Sign in again.'); }
   if (!type.includes('json')) throw new Error(r.redirected || r.ok ? 'The session is not valid. Load the page again.' : (await r.text()).slice(0, 300) || r.statusText);
   const j = await r.json();
+  if (r.status === 403) poll(); // The role changed, or the second factor became necessary.
   if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status });
   return j;
 }
@@ -260,7 +261,7 @@ async function dashboard() {
       problems.length ? h('section', { class: 'card', id: 'problems' }, h('h2', {}, 'Problems to check'), h('ul', { class: 'list' }, problems.map((p) => h('li', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => { localStorage.setItem('host', ''); poll(); } }, p.link_text) : null)))) : null,
       h('section', { class: 'card', id: 'also' }, h('h2', {}, 'Also open'), h('ul', { class: 'list' },
         line('Signs of an attack', c.compromise, c.compromise ? first ? 'Examine these first' : 'Medium severity, often harmless. Examine them' : t.unchecked ? `Not examined: ${count(t.unchecked, 'target')}` : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
-        line('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : unknown ? `Not known for ${count(unknown, 'host')}` : 'No security updates are missing', '#/updates'),
+        line('Missing updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : unknown ? `Not known for ${count(unknown, 'host')}` : 'No security updates are missing', '#/updates'),
         line('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
         line('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
         line('Container settings', c.container, `${count(t.exposed, 'target')} open to the network`, link('findings', { class: 'container', group: 'none' })),
@@ -410,7 +411,7 @@ async function actions({ q }) {
         { h: 'Newer versions', f: (x) => upgradeCell(x) }, mapCol(mapTarget),
       ], d.upgrades, { id: 'upg', empty: 'No image has a newer version, or the check did not run yet.' }))];
   } else if (tab === 'packages') {
-    content = [h('p', { class: 'sub2' }, 'One package update can resolve many findings. The list has the critical and high findings with a fix. For the packages of a server, see ', h('a', { href: '#/updates' }, 'Host updates'), '.'),
+    content = [h('p', { class: 'sub2' }, 'One package update can resolve many findings. The list has the critical and high findings with a fix. For the packages of a server, see ', h('a', { href: '#/updates' }, 'Missing updates'), '.'),
       h('div', { class: 'card' }, table([
         { h: 'Update this package', s: (x) => x.pkg, f: (x) => [h('a', { href: fixes(x) }, x.pkg), h('div', { class: 'm' }, x.eco === 'binary' ? 'Program without a package' : `${x.eco} package`)] },
         { h: 'Act now', n: 1, title: 'Signs of an attack, and CVEs with known attacks or a high attack probability', s: (x) => x.urgent, l: (x) => fixes(x, { urgent: '1' }), f: (x) => num(x.urgent) },
@@ -1400,7 +1401,6 @@ function showCode(c) {
   render();
 }
 
-// ---- Settings ----
 // ---- Third-party tools ----
 async function tools() {
   const d = await api('tools');
@@ -1415,6 +1415,7 @@ async function tools() {
     ], d.sources), d.feeds ? null : h('p', { class: 'm' }, 'THREAT_FEEDS is off, so Bilgewatch loads only the databases of Trivy and Grype.'))];
 }
 
+// ---- Settings ----
 async function settings() {
   const s = await api('settings');
   const sel = (k, opts) => h('select', { name: k }, opts.map(([v, l]) => h('option', { value: v, selected: s[k] === v }, l)));
@@ -1440,9 +1441,9 @@ async function settings() {
 }
 // The pages of the settings have one entry in the menu, and each one is a tab.
 const SETTINGS = [['settings', 'Scans'], ['registries', 'Registries'], ['backup', 'Backup'], ['users', 'Users', true], ['audit', 'Audit log'], ['tools', 'Third-party tools'], ['account', 'Your account']];
-const pageTabs = (tabs, active) => h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/' + k, 'aria-current': k === active ? 'page' : null }, l)));
+const pageTabs = (tabs, active) => h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/' + k, 'data-page': k, 'aria-current': k === active ? 'page' : null }, l)));
 const settingsHead = (active, ...right) => [head('Settings', right), pageTabs(SETTINGS.filter(([, , admin]) => !admin || me.admin), active)];
-const hostsHead = (active, ...right) => [head('Hosts', right), pageTabs([['hosts', 'Servers'], ['updates', `Missing updates (${num(me.counts?.updates)})`]], active)];
+const hostsHead = (active, ...right) => [head('Hosts', right), pageTabs([['hosts', 'Servers'], ['updates', 'Missing updates']], active)];
 
 const account = () => [settingsHead('account'), h('p', { class: 'sub2' }, 'You are signed in as ', h('b', {}, me.user), me.admin ? '. You are an admin and can change everything.' : '. You can read everything, but only an admin can make changes.'), h('div', { class: 'grid two' }, passwordCard(), factorCard())];
 // The server opens nothing else before the second factor is active.
@@ -1452,7 +1453,7 @@ function factorCard() {
   const field = (label, props) => { const i = h('input', { required: true, ...props }); return [h('label', { class: 'f' }, label, i), i]; };
   const [passL, pass] = field('Present password', { type: 'password', autocomplete: 'current-password', maxlength: 200 }), [codeL, code] = field('Code from the app', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 10 });
   const form = (f, button, ...content) => h('form', { class: 'form own', onsubmit: (e) => { e.preventDefault(); act(f)(e); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }), content, h('div', {}, h('button', { class: me.totp ? '' : 'p' }, button)));
-  const done = async (text) => { await poll(); await render(); toast(text); };
+  const done = async (text) => { await poll(); await render(); $('main').focus({ preventScroll: true }); toast(text); };
   const box = h('div', { class: 'card' }, h('h2', {}, 'Second factor'), me.totp
     ? [h('p', {}, tag('On', 'good'), 'Each sign-in needs a code from your app. For a new phone, turn the second factor off and set it up again. If you lost the phone, an admin can reset your account.'),
       form(async () => { await api('totp/off', 'POST', { password: pass.value, code: code.value }); await done('The second factor is off.'); }, 'Turn off', passL, codeL)]
@@ -1515,7 +1516,7 @@ const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPa
 const PARENT = { target: 'inventory', project: 'inventory', compare: 'inventory', report: 'dashboard', updates: 'hosts', ...Object.fromEntries(SETTINGS.map(([k]) => [k, 'settings'])) };
 // The pages that use the host filter
 const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
-const menuNumbers = () => { for (const a of $('nav').querySelectorAll('a')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; if (a.dataset.page === 'dashboard') { const p = n ? `${count(n, 'problem')} to check` : ''; a.title = p; p ? a.setAttribute('aria-label', 'Dashboard, ' + p) : a.removeAttribute('aria-label'); } } };
+const menuNumbers = () => { for (const a of document.querySelectorAll('nav a,.tabs a[data-page=updates]')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; if (a.dataset.page === 'dashboard') { const p = n ? `${count(n, 'problem')} to check` : ''; a.title = p; p ? a.setAttribute('aria-label', 'Dashboard, ' + p) : a.removeAttribute('aria-label'); } } };
 let seq = 0, lastPath = '';
 async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
@@ -1547,7 +1548,8 @@ async function render() {
   $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, hostName(+host.value)), '.'), h('button', { onclick: () => { host.value = ''; $('main').focus(); } }, 'Show all hosts')) : null, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
   mark();
-  document.title = ($('main').querySelector('h1')?.textContent || '') + ' · Bilgewatch';
+  menuNumbers();
+  document.title = [...$('main').querySelectorAll('h1,.tabs a[data-page][aria-current]')].map((x) => x.textContent + ' · ').join('') + 'Bilgewatch';
   if (path !== lastPath) {
     if (!modal()) closeDrawer(); // The details beside the list belong to the page before.
     $('rail').classList.remove('open'); $('menu').setAttribute('aria-expanded', 'false');
@@ -1558,8 +1560,6 @@ async function render() {
 }
 
 let lastFinished, wasBusy, timer;
-// A reverse proxy can have a limit for each
-// hour. For this reason a page asks rarely when no scan runs, and a hidden page does not ask.
 function showAccount() {
   document.body.classList.toggle('setup', !!me.setup);
   const key = JSON.stringify([me.user, me.admin, me.setup]);
@@ -1567,6 +1567,8 @@ function showAccount() {
   $('me').dataset.key = key;
   $('me').replaceChildren(me.setup ? h('span', {}, me.user) : h('a', { href: '#/account', title: 'Your account' }, me.user, me.admin ? '' : ' (read only)'), h('button', { onclick: act(async () => { await api('logout', 'POST'); toLogin(''); }) }, 'Sign out'));
 }
+// A reverse proxy can have a limit for each hour. For this reason a page asks rarely when no scan runs, and a hidden
+// page does not ask.
 async function poll() {
   clearTimeout(timer);
   let wait = 60000;
@@ -1575,7 +1577,7 @@ async function poll() {
     const was = me.setup;
     me = s;
     showAccount();
-    if (s.setup) { if (!was && lastPath) render(); timer = setTimeout(poll, wait); return; }
+    if (s.setup) { if (!was && lastPath) { closeDrawer(); render(); } return; }
     if (was) render();
     me.counts.dashboard = s.problems.length;
     if (localStorage.getItem('host') && !host.value) { localStorage.removeItem('host'); return poll(); } // The host of the filter does not exist now.
@@ -1592,9 +1594,10 @@ async function poll() {
     lastFinished = s.last_finished; wasBusy = cur?.id;
     const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
     if (changed && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) { background = true; try { await render(); } finally { background = false; } }
-  } catch { $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.'))); }
-  clearTimeout(timer);
-  if (!document.hidden) timer = setTimeout(poll, wait);
+  } catch { $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.'))); } finally {
+    clearTimeout(timer);
+    if (!document.hidden) timer = setTimeout(poll, wait);
+  }
 }
 addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else poll(); });
 $('drawer').addEventListener('click', (e) => { if (e.target === $('drawer') && e.clientX < $('drawer').getBoundingClientRect().left) $('drawer').close(); });

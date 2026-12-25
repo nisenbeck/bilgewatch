@@ -125,7 +125,8 @@ func (a *App) postTOTP(_ http.ResponseWriter, r *http.Request) (any, error) {
 	key := make([]byte, 20)
 	rand.Read(key)
 	secret, u := secret32.EncodeToString(key), current(r)
-	n, err := affected(a.users.Exec("UPDATE users SET totp_new=? WHERE id=? AND totp=''", secret, u.ID))
+	// The time step belongs to the old secret. A new secret starts without one.
+	n, err := affected(a.users.Exec("UPDATE users SET totp_new=?,totp_step=0 WHERE id=? AND totp=''", secret, u.ID))
 	if err != nil {
 		return nil, err
 	}

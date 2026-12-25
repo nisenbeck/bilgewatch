@@ -216,6 +216,16 @@ def test_menu_numbers(open_page):
     expect(page.locator('nav a:text-is("Inventory")')).to_have_attribute("data-n", "5")
 
 
+def test_updates_tab(open_page):
+    page = open_page("#/updates")
+    tab = page.locator('.tabs a:text-is("Missing updates")')
+    expect(tab).to_have_attribute("data-n", re.compile(r"\d+"))
+    expect(page).to_have_title("Hosts · Missing updates · Bilgewatch")
+    before = tab.get_attribute("data-n")
+    page.select_option("#host select", label="web1")
+    expect(tab).not_to_have_attribute("data-n", before)
+
+
 def test_phone_menu(open_page):
     page = open_page(viewport={"width": 390, "height": 844})
     expect(page.locator("nav")).to_be_hidden()
@@ -1255,8 +1265,10 @@ def second_factor(open_page, at):
     need.check()
     expect(admin.locator("main h1")).to_have_text("Set up the second factor")  # This also applies to the admin.
     expect(admin.locator("nav")).to_be_hidden()
-    page.reload()
+    page.click('nav a:text-is("Exceptions")')  # An open page finds the way to the setup.
     expect(page.locator("main h1")).to_have_text("Set up the second factor")
+    assert all("403" in e for e in open_page.errors)
+    open_page.errors.clear()
     page.fill("main input[type=password]", PASSWORD)
     page.click("main form button")
     expect(page.locator("main img.qr")).to_be_visible()
@@ -1269,7 +1281,7 @@ def second_factor(open_page, at):
     refused(open_page, "400")
     page.fill("main input[inputmode=numeric]", totp(secret))
     page.click("main form button")
-    expect(page.locator("main h1")).to_have_text("Scans")
+    expect(page.locator("main h1")).to_have_text("Exceptions")
     expect(page.locator("nav")).to_be_visible()
     page.click('#me button:has-text("Sign out")')
     sign_in(page, "guest")
@@ -1278,7 +1290,13 @@ def second_factor(open_page, at):
     code.fill("000000")
     page.click("#login button")
     expect(page.locator("#login [role=alert]")).to_contain_text("The code is not correct")
+    expect(code).to_be_focused()
     refused(open_page, "400")
+    page.fill("#login [name=name]", "nico")  # A different user possibly has no second factor.
+    expect(code).to_be_hidden()
+    page.fill("#login [name=name]", "guest")
+    page.click("#login button")
+    expect(code).to_be_focused()
     time.sleep(30 - time.time() % 30)  # Each code is valid one time.
     code.fill(totp(secret))
     page.click("#login button")
