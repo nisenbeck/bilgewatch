@@ -4,6 +4,8 @@ Bilgewatch is a self-hosted web portal that finds security problems on Docker ho
 
 [Trivy](https://trivy.dev) does the vulnerability scans. [Syft](https://github.com/anchore/syft) and [Grype](https://github.com/anchore/grype) find programs that are in an image without a package, for example PHP, Node.js and Redis in the official images.
 
+**About the name:** The bilge is the lowest part of a ship, where water collects and nobody sees it. A bilge watch looks there regularly and finds a leak before it becomes dangerous. Bilgewatch does the same for your servers.
+
 ![The dashboard shows a sign of an attack, the open issues and the most urgent findings](docs/images/dashboard.png)
 
 ## What you get
