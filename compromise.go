@@ -464,7 +464,7 @@ func (n *Normalized) addHostChecks(system *integrity, signs []sign) (on []string
 		n.addCompromise(system.findings())
 		if system.More {
 			n.Missing = append(n.Missing, "system")
-			n.Note = strings.TrimSpace(fmt.Sprintf("%s More than %d system files are different from their package.", n.Note, maxChanged))
+			n.addNote(fmt.Sprintf("More than %d system files are different from their package.", maxChanged))
 		}
 	}
 	if signs == nil {
@@ -497,7 +497,7 @@ func (n *Normalized) addHostChecks(system *integrity, signs []sign) (on []string
 		n.Warning = strings.TrimSpace(n.Warning + " " + strings.Join(wrong, " ") + " See the log of the agent.")
 	}
 	if len(files) > 0 {
-		n.Note = strings.TrimSpace(n.Note + " The agent must not read these files, so it did not examine them: " + joinMax(files, 8) + ".")
+		n.addNote("The agent must not read these files, so it did not examine them." + itemList(files, 20))
 	}
 	return on
 }

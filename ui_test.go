@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -193,6 +194,13 @@ func uiData(a *App) error {
 	}
 	add(exec("INSERT INTO reach VALUES(8,2,''),(9,1,''),(34,1,'')"))
 	add(exec("INSERT INTO image_notices VALUES(3,?,'This registry is no longer maintained.')", n))
+	// Long texts, as real images have them. They must not take the space of the other columns.
+	long := strings.Repeat("/usr/share/dotnet/sdk/packages/a-very-long-folder", 4)
+	add(exec("UPDATE findings SET message=? WHERE rule='DS-0002'", "Add a USER instruction to the file. "+strings.Repeat("The program does not need the rights of root. ", 6)))
+	add(exec("UPDATE findings SET location=? WHERE location LIKE '%redis-server'", long))
+	add(exec("UPDATE packages SET location=? WHERE location LIKE '%redis-server'", long))
+	add(exec("UPDATE targets SET note=? WHERE id=1", "3 CVEs of kernel packages that do not run are not in the findings. This command removes old kernels:\n$ apt-get autoremove --purge\n\nBilgewatch has no vulnerability data for these packages.\n- check-mk-agent 2.4.0p44-1\n- caddy 2.9.1"))
+	add(exec("INSERT INTO targets(id,kind,name,present,first_seen,last_seen,last_scan_at,sources) VALUES(13,'container','gone-1',0,?1,?2,?2,'runtime')", n-9*day, n-2*day))
 	add(applyIgnores(a.db))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))

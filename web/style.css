@@ -32,7 +32,7 @@ nav div{margin:14px 22px 4px;font-size:12px;color:var(--rail-m)}
 #status{margin-top:auto;padding:22px 22px 0;font-size:12.5px;color:var(--rail-m);overflow-wrap:anywhere}#status p{margin:6px 0 0}#status a{color:#fff}
 
 /* Page */
-.head{display:flex;gap:10px 16px;align-items:center;margin-bottom:22px;flex-wrap:wrap}.head .sp,.sech .sp{flex:1}
+.head{display:flex;gap:10px 8px;align-items:center;margin-bottom:22px;flex-wrap:wrap}.head>:not(button,.btn,.sp){margin-right:8px}.head .sp,.sech .sp{flex:1}
 .title{flex:1 1 400px;min-width:0}
 .sub{color:var(--ink2);margin:-10px 0 20px;max-width:75ch}.sub2{color:var(--ink2);margin:0 0 16px;max-width:80ch}
 .card{border-top:2px solid var(--strong);padding:10px 0 0;min-width:0}
@@ -42,12 +42,12 @@ nav div{margin:14px 22px 4px;font-size:12px;color:var(--rail-m)}
 .list{list-style:none;margin:0;padding:0}.list>li{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.list>li:last-child{border:0}
 .led{display:flex;gap:12px;justify-content:space-between;align-items:baseline}.led>b{font-size:19px;font-weight:600;font-stretch:112%}
 .steps{list-style:none;counter-reset:n;margin:0;padding:0}.steps>li{counter-increment:n;position:relative;padding:9px 0 10px 40px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.steps>li:last-child{border:0}
-.steps>li::before{content:counter(n);position:absolute;left:0;top:4px;font-size:20px;font-weight:650;font-stretch:112%;color:var(--ink2)}.steps>li.now::before{color:var(--bad)}
+.items{list-style:none;display:flex;flex-wrap:wrap;gap:6px 8px;margin:8px 0 2px;padding:0}.items li{background:var(--ground);padding:3px 9px;border-radius:3px;overflow-wrap:anywhere}.steps>li::before{content:counter(n);position:absolute;left:0;top:4px;font-size:20px;font-weight:650;font-stretch:112%;color:var(--ink2)}.steps>li.now::before{color:var(--bad)}
 .alarm{background:var(--alarm);color:#fff;display:flex;flex-wrap:wrap;align-items:center;margin-bottom:30px;position:relative;padding:15px 20px 15px 46px;gap:12px 20px}.alarm::before{content:"";position:absolute;inset:0 auto 0 0;width:26px;background:repeating-linear-gradient(135deg,var(--alarm-s) 0 7px,var(--alarm) 7px 14px)}
 .alarm>div{flex:1 1 320px;min-width:0;overflow-wrap:anywhere}.alarm h2{font-size:19px;font-weight:600;margin:0}.alarm button,.alarm .btn{background:#fff;border-color:#fff;color:#6e0b1c}.alarm .ai{background:none;color:#fff}.alarm :focus-visible{outline-color:#fff}
 
 /* Tables */
-table{border-collapse:collapse;width:100%}.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}table.fixed{table-layout:fixed;min-width:1040px}.scroll{overflow-x:auto}
 th{position:relative;font-weight:500;font-stretch:88%;word-spacing:.12em;color:var(--ink2);text-align:left;font-size:12.5px;padding:2px 14px 6px 0;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:8px 14px 8px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}tr:last-child td{border-bottom:0}th:last-child,td:last-child{padding-right:4px}
 tbody tr:hover{background:var(--ground)}tr.click{cursor:pointer}tbody tr.sel{background:var(--wash)}td:first-child{min-width:150px}td:has(input[type=checkbox]){min-width:0;width:40px}
@@ -60,7 +60,7 @@ button.sort{all:unset;cursor:pointer;color:inherit;font:inherit;white-space:nowr
 .k4 i{background:var(--s4)}.k3 i:nth-child(-n+3){background:var(--s3)}.k2 i:nth-child(-n+2){background:var(--s2)}.k1 i:nth-child(1){background:var(--s1)}
 .legend{display:flex;gap:4px 18px;flex-wrap:wrap}
 .strip{display:flex;align-items:flex-end;gap:6px;min-height:22px}.strip i{flex:none;display:block}.strip span{white-space:nowrap}.strip+.legend{margin:6px 0 10px}
-.tag{display:inline-block;font-size:12.5px;color:var(--ink2);margin:0 12px 0 0}.tag.bad{color:var(--bad);font-weight:600}.tag.good{color:var(--good);font-weight:600}.tag.acc{color:var(--ink);font-weight:500}
+.tag{display:inline-block;overflow-wrap:normal;font-size:12.5px;color:var(--ink2);margin:0 12px 0 0}.tag.bad{color:var(--bad);font-weight:600}.tag.good{color:var(--good);font-weight:600}.tag.acc{color:var(--ink);font-weight:500}
 .tag.flag{background:var(--s4);color:var(--flag-t);font-size:12px;font-weight:650;font-stretch:90%;line-height:19px;padding:0 6px;white-space:nowrap}
 
 /* The path from the network to a finding */
@@ -76,9 +76,12 @@ button,.btn{font:600 13.5px/1.2 Archivo,Arial,sans-serif;display:inline-flex;ali
 button:hover,.btn:hover{background:var(--wash)}button.p{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}button.p:hover{filter:brightness(1.12)}button:disabled{opacity:.55;cursor:default}
 select,input,textarea{font:inherit;color:inherit;background:var(--sheet);border:1px solid var(--ink2);border-radius:3px;min-height:34px;padding:6px 10px;max-width:100%}::placeholder{color:var(--ink2);opacity:1}
 input[type=checkbox]{flex:none;width:16px;height:16px;min-height:0;margin:0;accent-color:var(--accent)}
-td button{min-height:28px;padding:0 9px;font-size:12.5px}td button.ai{border-color:transparent;color:var(--accent);padding:0 4px}td button.ai:hover{border-color:var(--accent)}
+/* All buttons in a table have one look and one height. The negative margin puts their text on the line of the other cells. */
+td button,.mapbtn{min-height:28px;margin:-4px 0;border-color:var(--line)}td button{padding:0 9px;font-size:12.5px;white-space:nowrap}td button:hover,.mapbtn:hover{border-color:var(--ink2)}
+td.do{width:1px;text-align:right}.acts{display:flex;gap:8px;flex-wrap:wrap}td .acts{flex-wrap:nowrap;justify-content:flex-end}.note .acts{margin-top:10px}
+button.del{color:var(--bad)}button.del:hover{background:var(--bad);border-color:var(--bad);color:var(--sheet)}
 button.linkbtn{all:unset;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:3px}button.linkbtn:focus-visible{outline:2px solid var(--accent)}
-.mapbtn{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:3px;color:var(--ink2)}.mapbtn:hover{background:var(--wash);color:var(--accent)}.mapbtn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}td.mapcell{width:44px;padding:4px 4px 4px 0}
+.mapbtn{display:inline-grid;place-items:center;width:30px;height:28px;border:1px solid var(--line);border-radius:3px;color:var(--ink)}.mapbtn:hover{background:var(--wash)}.mapbtn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}td.mapcell{width:1px;text-align:right}
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}.filters input[type=search]{min-width:240px;flex:0 1 320px}
 .chk{display:inline-flex;gap:8px;align-items:center}.filters .chk{white-space:nowrap}form.chk{max-width:100%}form.chk input{min-width:0;flex:1 1 auto}
 .tabs{display:flex;flex-wrap:wrap;gap:0 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.tabs a{color:var(--ink2);text-decoration:none;padding:8px 0 9px;border-bottom:3px solid transparent;margin-bottom:-1px}.tabs a:hover{color:var(--ink)}.tabs a[aria-current]{color:var(--ink);font-weight:650;border-color:var(--accent)}
@@ -120,6 +123,8 @@ svg text{fill:var(--ink2);font-size:12px}
 @media(max-width:800px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}main{padding:18px 18px 40px}h1{font-size:25px}
 #rail{position:static;height:auto;padding:0}.top{display:flex;justify-content:space-between;align-items:center;padding:10px 18px}#menu{display:inline-flex;min-height:44px;color:#fff;border-color:var(--rail-m)}#menu:hover{background:var(--rail-on)}
 #side{display:none;padding-bottom:18px}#rail.open #side{display:flex}nav a{padding:11px 22px}#scope button{min-height:44px}
-dialog{padding:18px 18px 40px}.layer,.layer.few{grid-template-columns:24px minmax(0,1fr)}.layer .hide{display:none}.layer>:nth-child(n+3){grid-column:2;text-align:left}dialog button,dialog .btn{min-height:44px}}
+dialog{padding:18px 18px 40px}.layer,.layer.few{grid-template-columns:24px minmax(0,1fr)}.layer .hide{display:none}.layer>:nth-child(n+3){grid-column:2;text-align:left}dialog button,dialog .btn{min-height:44px}
+/* The buttons of a row stay visible if the table is wider than the screen. */
+td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left:10px}td .acts{flex-direction:column;align-items:flex-end}td .acts button{margin:0}td button,.mapbtn{min-height:36px}}
 @media(prefers-reduced-motion:no-preference){.strip i{animation:draw .5s ease-out}}@keyframes draw{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
 @media(forced-colors:active){.lad i,.strip i,.tag.flag,.alarm::before{forced-color-adjust:none}}

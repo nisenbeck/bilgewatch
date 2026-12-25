@@ -350,10 +350,27 @@ func normalize(rep *Report, runningKernel string) Normalized {
 	if len(skipped) > 0 {
 		n.Note = fmt.Sprintf("%d kernel CVEs are not in the findings. They come from kernel header packages. A container uses the kernel of the host.", len(skipped))
 		if runningKernel != "" {
-			n.Note = fmt.Sprintf("%d CVEs of kernel packages that do not run are not in the findings. The kernel that runs is %s. To remove old kernels, use: apt-get autoremove --purge", len(skipped), runningKernel)
+			n.Note = fmt.Sprintf("%d CVEs of kernel packages that do not run are not in the findings. The kernel that runs is %s. This command removes old kernels:\n$ apt-get autoremove --purge", len(skipped), runningKernel)
 		}
 	}
 	return n
+}
+
+// addNote adds a text for the target page. The page shows each one separately.
+func (n *Normalized) addNote(s string) {
+	n.Note = strings.TrimSpace(n.Note + "\n\n" + s)
+}
+
+// itemList is a part of a note. The page shows it as a list, because names are hard to find in a text.
+func itemList(s []string, n int) string {
+	out := ""
+	for i, x := range s {
+		if i == n {
+			return out + fmt.Sprintf("\n- +%d more", len(s)-n)
+		}
+		out += "\n- " + strings.ReplaceAll(x, "\n", " ")
+	}
+	return out
 }
 
 func joinMax(s []string, n int) string {

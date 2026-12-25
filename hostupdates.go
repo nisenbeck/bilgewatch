@@ -111,7 +111,7 @@ func (l *updateList) orphanNote(rep *Report) string {
 	for i, name := range names {
 		names[i] = fmt.Sprintf("%s (%d)", name, len(orphans[name]))
 	}
-	return fmt.Sprintf("%d CVEs are in packages that no package source has: %s. Usually these packages are from an older release, and no update corrects them. Remove each package that nothing uses.", len(all), joinMax(names, 10))
+	return fmt.Sprintf("%d CVEs are in packages that no package source has. Usually these packages are from an older release, and no update corrects them. Remove each package that nothing uses.%s", len(all), itemList(names, 20))
 }
 
 // markForeign tells the scan which packages are from the source of a maker. Trivy only looks at the name of the

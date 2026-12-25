@@ -623,9 +623,9 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	if o := rep.Metadata.OS; o.Family == "debian" && strings.HasSuffix(o.Name, "/sid") {
 		n.Warning = strings.TrimSpace(n.Warning + " There is no vulnerability data for the packages of Debian testing and unstable.")
 	}
-	n.Note = strings.TrimSpace(n.Note + " " + updates.orphanNote(rep))
+	n.addNote(updates.orphanNote(rep))
 	if s := notChecked(rep, vendors); len(s) > 0 {
-		n.Note = strings.TrimSpace(n.Note + " These packages do not come from the distribution, and Bilgewatch has no vulnerability data for them: " + joinMax(s, 8) + ". Read the security messages of their makers.")
+		n.addNote("Bilgewatch has no vulnerability data for these packages, because they do not come from the distribution. Read the security messages of their makers." + itemList(s, 20))
 	}
 	switch {
 	case a.setting("scan_compromise") != "1":

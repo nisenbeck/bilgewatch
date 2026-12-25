@@ -125,7 +125,7 @@ func TestLimitFixes(t *testing.T) {
 	}
 	rep := &Report{Results: []rResult{{Class: "os-pkgs", Vulns: []rVuln{{VulnerabilityID: "CVE-1", PkgName: "libssl1.1"}, {VulnerabilityID: "CVE-1", PkgName: "host"}, {VulnerabilityID: "CVE-2", PkgName: "host"}, {VulnerabilityID: "CVE-3", PkgName: "curl"}}}}}
 	l.Orphans = append(l.Orphans, orphan{"host", "1"}, orphan{"mime-support", "3"})
-	if got := l.orphanNote(rep); !strings.HasPrefix(got, "2 CVEs are in packages that no package source has: host (2), libssl1.1 (1). ") {
+	if got := l.orphanNote(rep); !strings.HasPrefix(got, "2 CVEs are in packages that no package source has. ") || !strings.HasSuffix(got, "\n- host (2)\n- libssl1.1 (1)") {
 		t.Fatal(got)
 	}
 	if (&updateList{}).orphanNote(rep) != "" || (*updateList)(nil).orphanNote(rep) != "" {

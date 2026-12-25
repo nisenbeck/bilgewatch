@@ -280,6 +280,55 @@ def test_excluded_container_on_the_map(open_page):
     expect(page.locator('[data-node="t:12"]')).to_contain_text("Excluded")
 
 
+def test_width_of_the_columns(open_page):
+    """One long text must not take the space of the other columns."""
+    for path in ("#/findings?group=none", "#/findings", "#/packages", "#/target/3?tab=findings", "#/target/3?tab=packages"):
+        page = open_page(path, viewport={"width": 1440, "height": 900})
+        widths = page.eval_on_selector_all("main th", "x => x.map((e) => [e.innerText.trim(), e.offsetWidth])")
+        assert sum(w for _, w in widths) <= 1175, path
+        assert max(w for _, w in widths) < 520 and all(w >= 130 for name, w in widths if name in ("Version", "Target")), widths
+        broken = page.eval_on_selector_all("main .tag", "x => x.filter((e) => e.scrollWidth > e.parentElement.clientWidth + 1).length")
+        assert broken == 0, path
+
+
+def test_delete_asks_first(open_page):
+    page = open_page("#/exceptions")
+    asked = []
+    page.on("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    page.click('main tr:has-text("CVE-2026-0019") button:text-is("Delete")')
+    assert "CVE-2026-0019" in asked[0]
+    expect(page.locator('main tr:has-text("CVE-2026-0019")')).to_have_count(1)
+    page = open_page("#/exceptions", viewport={"width": 390, "height": 844})
+    box = page.locator("main td.keep button").first.bounding_box()
+    assert box["x"] + box["width"] <= 390, "the button is not on the screen"
+
+
+def test_server_does_not_answer(open_page):
+    page = open_page()
+    page.route("**/api/**", lambda r: r.fulfill(status=502, content_type="text/html", body="<html>502 Bad Gateway</html>"))
+    page.click('nav a:text-is("Hosts")')
+    expect(page.locator("main h1")).to_have_text("Bilgewatch does not answer")
+    assert "<html>" not in page.inner_text("main")
+    page.unroute("**/api/**")
+    expect(page.locator("main h1")).to_have_text("Hosts", timeout=15000)  # Without a click.
+    refused(open_page, "502")
+
+
+def test_target_that_is_gone(open_page):
+    page = open_page("#/target/13")
+    expect(page.locator("main .note")).to_contain_text("This container does not exist now.")
+    assert page.locator('main button:text-is("Scan now")').count() == 0
+    page = open_page("#/target/99999")
+    refused(open_page, "404")
+    expect(page.locator("main h1")).to_have_text("This target does not exist now")
+
+
+def test_names_in_the_notes(open_page):
+    page = open_page("#/target/1")
+    expect(page.locator("main .items li")).to_have_text(["check-mk-agent 2.4.0p44-1", "caddy 2.9.1"])
+    expect(page.locator("main .steps code")).to_have_text("apt-get autoremove --purge")
+
+
 def test_scope_stays_after_reload(open_page):
     page = open_page("#/inventory", scope="in_use")
     expect(page.locator('main tbody a:text-is("old/app:1")')).to_have_count(0)
@@ -349,6 +398,7 @@ def test_exception(open_page):
     page.click('dialog button:has-text("Add exception")')
     expect(page.locator("main")).to_contain_text("No finding agrees with the filter")
     page.click('nav a:has-text("Exceptions")')
+    page.once("dialog", lambda d: d.accept())
     page.click('main tr:has-text("Test of the interface") button')
     expect(page.locator('main tr:has-text("Test of the interface")')).to_have_count(0)
     page.click('nav a:has-text("Findings")')
@@ -551,6 +601,7 @@ def test_exception_for_one_file(open_page):
     expect(page.locator("main tbody")).not_to_contain_text("/usr/local/bin/tool")
     expect(page.locator("main tbody")).to_contain_text("/tmp/.x/miner")
     page.click('nav a:has-text("Exceptions")')
+    page.once("dialog", lambda d: d.accept())
     page.click('main tr:has-text("Known tool") button')
     expect(page.locator('main tr:has-text("Known tool")')).to_have_count(0)
 
@@ -808,7 +859,7 @@ def test_host_select_keeps_the_focus(open_page):
 def test_remove_the_message_about_an_address(open_page):
     page = open_page("#/hosts")
     expect(page.locator("main .note.bad")).to_contain_text("198.51.100.4")
-    expect(page.locator('main button:text-is("Remove this message")')).to_be_visible()
+    expect(page.locator('main button:text-is("Hide this message")')).to_be_visible()
 
 
 def test_missing_checks_are_visible(open_page):

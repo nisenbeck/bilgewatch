@@ -54,7 +54,7 @@ func TestStoppedHostChecks(t *testing.T) {
 	if w, _, n, _ := scan(good, []sign{{unread, "/etc", ""}}); !strings.Contains(w, "Compose file") || n != "1" {
 		t.Error(w, n)
 	}
-	if w, note, n, _ := scan(&integrity{Files: 2, Unread: []string{"/usr/bin/a"}}, []sign{{unread, "/etc/cron.d/b", ""}}); w != "" || !strings.Contains(note, "/usr/bin/a, /etc/cron.d/b") || n != "0" {
+	if w, note, n, _ := scan(&integrity{Files: 2, Unread: []string{"/usr/bin/a"}}, []sign{{unread, "/etc/cron.d/b", ""}}); w != "" || !strings.Contains(note, "\n- /usr/bin/a\n- /etc/cron.d/b") || n != "0" {
 		t.Error(w, note, n)
 	}
 }
