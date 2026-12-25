@@ -70,8 +70,8 @@ func TestFindSigns(t *testing.T) {
 	write("etc/ld.so.preload", "/usr/lib/libx.so:/lib/y.so # text\n")
 	write("etc/crontab", "* * * * * root /tmp/a --password secret\n@reboot root sh -c '/dev/shm/b'\n")
 	write("etc/cron.daily/z", "#!/bin/sh\n/var/tmp/z\n")
-	write("etc/systemd/system/x.service.d/o.conf", "[Service]\nExecStart=\nExecStart=-/tmp/x --token secret\n")
-	want := "003 /usr/lib/libx.so /etc/ld.so.preload\n003 /lib/y.so /etc/ld.so.preload\n004 user sys2 /etc/passwd\n006 /tmp/x /etc/systemd/system/x.service.d/o.conf\n006 /tmp/a /etc/crontab\n006 /dev/shm/b /etc/crontab\n006 /var/tmp/z /etc/cron.daily/z"
+	write("etc/systemd/system/x.service.d/o.conf", "[Service]\nExecStart=\nExecStart=-/tmp/x --token secret\nExecStop=/bin/sh -c '/root/ok.sh; /tmp/evil'\n")
+	want := "003 /usr/lib/libx.so /etc/ld.so.preload\n003 /lib/y.so /etc/ld.so.preload\n004 user sys2 /etc/passwd\n006 /tmp/x /etc/systemd/system/x.service.d/o.conf\n006 /root/ok.sh /etc/systemd/system/x.service.d/o.conf\n006 /tmp/evil /etc/systemd/system/x.service.d/o.conf\n006 /tmp/a /etc/crontab\n006 /dev/shm/b /etc/crontab\n006 /var/tmp/z /etc/cron.daily/z"
 	if s := find(); s != want {
 		t.Errorf("%s\nwant\n%s", s, want)
 	}
@@ -101,7 +101,7 @@ func TestFindSigns(t *testing.T) {
 	if _, err := FindSigns(ctx, root); err == nil {
 		t.Error("a part of the result is not a result")
 	}
-	for _, s := range []Sign{{"IOC-001", "/a", ""}, {"IOC-003", "", ""}, {"IOC-003", "a\x1b", ""}, {"IOC-003", "/a", "b\n"}} {
+	for _, s := range []Sign{{"IOC-001", "/a", ""}, {"IOC-002", "/a", ""}, {"CVE-1", "/a", ""}, {"IOC-003", "", ""}, {"IOC-003", "a\x1b", ""}, {"IOC-003", "/a", "b\n"}} {
 		if CheckSigns([]Sign{s}) == nil {
 			t.Errorf("%+v", s)
 		}

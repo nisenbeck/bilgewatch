@@ -237,6 +237,12 @@ func TestFindingsInUnreadPlaces(t *testing.T) {
 		return x["s"].(string)
 	}
 	good := &agent.Integrity{Files: 1}
+	// After the way back to an older version, an agent can know more than the server.
+	newer := Normalized{Rules: map[string]Rule{}}
+	newer.addHostChecks(good, []agent.Sign{{Rule: "IOC-900", Name: "/x"}, {Rule: "IOC-006", Name: "/root/x"}})
+	if len(newer.Findings) != 1 || newer.Findings[0].Sev != sevMedium || !strings.Contains(newer.Warning, "does not know") {
+		t.Errorf("%+v", newer)
+	}
 	all := []agent.Sign{{Rule: "IOC-003", Name: "/x.so", Where: "/etc/ld.so.preload"}, {Rule: "IOC-004", Name: "user x", Where: "/etc/passwd"}, {Rule: "IOC-005", Name: "/opt/su"}, {Rule: "IOC-006", Name: "/tmp/m", Where: "/etc/cron.d/x"}}
 	scan(&agent.Integrity{Files: 1, Changed: []agent.ChangedFile{{Path: "/usr/bin/a", Package: "a"}}}, all)
 	if s := scan(&agent.Integrity{Files: 1, More: true}, []agent.Sign{{Rule: agent.Unread, Name: "/etc"}, {Rule: agent.Unread, Name: "/opt"}}); s != "IOC-002 /usr/bin/a, IOC-003 /x.so, IOC-004 user x, IOC-005 /opt/su, IOC-006 /tmp/m" {

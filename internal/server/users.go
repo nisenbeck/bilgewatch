@@ -86,10 +86,16 @@ func openUsers(dataDir string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(4)
 	// Version 1.0.0 made this file without a number.
+	unlock, err := lockFolder(path)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	var version int
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err == nil && version == 0 {
 		_, err = db.Exec(fmt.Sprintf("BEGIN IMMEDIATE;%sPRAGMA user_version=%d;COMMIT", usersSchema, firstUsers))
 	}
+	unlock()
 	if err == nil {
 		err = prepareDB(db, path, firstUsers, "", userSteps)
 	}

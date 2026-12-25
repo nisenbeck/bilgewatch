@@ -123,6 +123,7 @@ const (
 
 const (
 	MaxTargets = 2000 // Images, and also containers.
+	maxDirs    = 400  // Directories of the user, and the places with programs without a package
 )
 
 var (
@@ -173,7 +174,7 @@ func (r *Report) Check(local bool) error {
 			return errors.New("an image is not valid")
 		}
 	}
-	if len(r.Dirs) > 200 {
+	if len(r.Dirs) > maxDirs {
 		return errors.New("too many directories")
 	}
 	dirs := map[string]bool{}

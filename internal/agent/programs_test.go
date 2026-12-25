@@ -105,3 +105,18 @@ func TestFindSnaps(t *testing.T) {
 		t.Error(got, dirs)
 	}
 }
+
+// During an update, dpkg has new files on the disk that are not from an attacker.
+func TestProgramsDuringUpdate(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "var/lib/dpkg/info"), 0o755)
+	os.MkdirAll(filepath.Join(root, "usr/bin"), 0o755)
+	for _, f := range []string{"curl.dpkg-new", "miner"} {
+		if err := os.WriteFile(filepath.Join(root, "usr/bin", f), []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if list, _ := findPrograms(root); len(list) != 1 || list[0].Path != "/usr/bin/miner" {
+		t.Errorf("%+v", list)
+	}
+}

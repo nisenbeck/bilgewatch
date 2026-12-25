@@ -392,8 +392,8 @@ var compromiseRules = map[string]Rule{
 
 func signFindings(l []agent.Sign) (out []Finding) {
 	for _, s := range l {
-		if s.Rule == agent.Unread {
-			continue
+		if agent.HostRules[s.Rule] == "" {
+			continue // addHostChecks shows these.
 		}
 		f := Finding{Class: "compromise", Rule: s.Rule, Pkg: s.Name, Location: s.Where, Sev: sevHigh, Message: agent.HostRules[s.Rule]}
 		if !s.Severe() {
@@ -458,6 +458,7 @@ func systemFindings(x *agent.Integrity) (out []Finding) {
 // addHostChecks adds the two checks for the files of a host. A check without a result keeps its earlier findings.
 func (n *Normalized) addHostChecks(system *agent.Integrity, signs []agent.Sign) (on []string) {
 	var files, wrong []string
+	unknown := false
 	if system == nil {
 		wrong, n.Missing = append(wrong, "The agent could not compare the system files with their packages."), append(n.Missing, "system")
 	} else {
@@ -478,6 +479,8 @@ func (n *Normalized) addHostChecks(system *agent.Integrity, signs []agent.Sign) 
 				wrong, n.Missing = append(wrong, "The service docker-proxy does not have the folder /etc, so Bilgewatch did not look for backdoors there. Use the current Compose file."), append(n.Missing, "compromise")
 			} else if s.Rule == agent.Unread {
 				files = append(files, s.Name)
+			} else if agent.HostRules[s.Rule] == "" {
+				unknown = true
 			}
 		}
 	}
@@ -493,6 +496,9 @@ func (n *Normalized) addHostChecks(system *agent.Integrity, signs []agent.Sign) 
 			below := func(p string) bool { return p == s.Name || strings.HasPrefix(p, s.Name+"/") }
 			return s.Rule == agent.Unread && (below(f.Location) || below(f.Pkg))
 		})
+	}
+	if unknown {
+		wrong, n.Missing = append(wrong, "The agent found a sign of an attack that this version of Bilgewatch does not know. Install the newest version."), append(n.Missing, "compromise")
 	}
 	if system == nil || signs == nil {
 		wrong = append(wrong, "This is normal for some minutes after apt or dpkg worked. If the warning stays, read the log of the agent.")

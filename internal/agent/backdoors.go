@@ -121,7 +121,7 @@ func FindSigns(ctx context.Context, root string) ([]Sign, error) {
 			} else if err == nil && !e.IsDir() {
 				for _, l := range commandLines(p, read) {
 					if m := unitCommand.FindStringSubmatch(l); m != nil {
-						if x := strangeProgram.FindStringSubmatch(m[1]); x != nil {
+						for _, x := range strangeProgram.FindAllStringSubmatch(m[1], -1) {
 							add("IOC-006", x[1], inRoot(root, p))
 						}
 					}
@@ -144,7 +144,7 @@ func FindSigns(ctx context.Context, root string) ([]Sign, error) {
 				if table {
 					l = cronTime.ReplaceAllString(l, "")
 				}
-				if x := strangeProgram.FindStringSubmatch(strings.TrimSpace(l)); x != nil {
+				for _, x := range strangeProgram.FindAllStringSubmatch(strings.TrimSpace(l), -1) {
 					add("IOC-006", x[1], inRoot(root, p))
 				}
 			}
@@ -278,19 +278,22 @@ func (g *Agent) hostSigns(ctx context.Context) []Sign {
 	return last()
 }
 
+// The agent can be newer than the server, so the rule of a sign can be unknown. IOC-001 and IOC-002 are no signs.
+var hostRule = regexp.MustCompile(`^IOC-(00[3-9]|0[1-9]\d|[1-9]\d\d)$`)
+
 func CheckSigns(l []Sign) error {
 	if len(l) > MaxSigns {
 		return errors.New("too many signs of an attack")
 	}
 	for _, s := range l {
-		if s.Rule != Unread && HostRules[s.Rule] == "" || !common.GoodDir(s.Name) || s.Where != "" && !common.GoodDir(s.Where) {
+		if s.Rule != Unread && !hostRule.MatchString(s.Rule) || !common.GoodDir(s.Name) || s.Where != "" && !common.GoodDir(s.Where) {
 			return errors.New("a sign of an attack is not valid")
 		}
 	}
 	return nil
 }
 
-// HostRules has the message for each sign that an agent can send.
+// HostRules has the message for each sign that this version knows.
 var HostRules = map[string]string{
 	"IOC-003": "Almost each program on this server loads this library first.",
 	"IOC-004": "This user has the ID 0 and thus all rights of root.",

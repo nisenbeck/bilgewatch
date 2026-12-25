@@ -103,16 +103,24 @@ The agents on other servers do not update themselves. See [Update an agent](agen
 
 Set the earlier version in `docker-compose.override.yml` for all services, for example `image: ghcr.io/nisenbeck/bilgewatch:1.1.0`, and start `docker compose up -d`.
 
-If the log then shows "a newer Bilgewatch used bilgewatch.db", the newer version changed the database. The message has the name of the copy from the time before the update. Put the copy back. All data since the update is lost:
+If you updated agents before, they are newer than Bilgewatch. Usually they continue to work. If a host sends no reports then, install its agent again with the command from the page Hosts.
+
+If Bilgewatch does not start, look at the log. The message "a newer Bilgewatch used bilgewatch.db" shows that the newer version changed the database. It also has the name of the copy from the time before the update. Put the copy back. All data since the update is lost:
 
 ```sh
 docker compose stop bilgewatch
-docker compose run --rm --entrypoint sh bilgewatch -c \
-  'cd /data && mv bilgewatch.db.schema-10 bilgewatch.db && rm -f bilgewatch.db-wal bilgewatch.db-shm'
+docker compose run --rm --entrypoint sh bilgewatch -c 'cd /data && mv bilgewatch.db.schema-10 restore.db'
 docker compose up -d
 ```
 
-If the message shows `users.db`, do the same with this file. Bilgewatch deletes the copies after 30 days.
+At the start, Bilgewatch replaces the database with the file `restore.db`. If the message shows `users.db`, use this command in the second line:
+
+```sh
+docker compose run --rm --entrypoint sh bilgewatch -c \
+  'cd /data && mv users.db.schema-1 users.db && rm -f users.db-wal users.db-shm'
+```
+
+Version 1.0.0 has a different message: "the database has the version 11, but this program needs 10". Bilgewatch deletes the copies after 30 days.
 
 ## Removal
 

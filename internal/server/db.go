@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"modernc.org/sqlite"
 )
@@ -160,9 +161,25 @@ func prepareDB(db *sql.DB, path string, first int, schema string, steps []string
 	ctx, newest := context.Background(), first+len(steps)
 	version, err := dbVersion(db, first)
 	if version > newest {
-		return fmt.Errorf("a newer Bilgewatch used %s (schema %d, but this version knows only %d). Nothing changed. Use the newer version again, or go back with the copy %s, as shown in docs/installation.md", filepath.Base(path), version, newest, filepath.Base(copyOf(path, newest)))
+		way := "There is no copy for this version"
+		for v := newest; v >= first; v-- {
+			if _, err := os.Stat(copyOf(path, v)); err == nil {
+				way = "To go back with the copy " + filepath.Base(copyOf(path, v)) + ", see docs/installation.md"
+				break
+			}
+		}
+		return fmt.Errorf("a newer Bilgewatch used %s (schema %d, but this version knows only %d). Nothing changed. Use the newer version again. %s", filepath.Base(path), version, newest, way)
 	}
 	if err != nil || version == newest {
+		return err
+	}
+	// A second process can be faster, for example the command "admin".
+	unlock, err := lockFolder(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if version, err = dbVersion(db, first); err != nil || version >= newest {
 		return err
 	}
 	if version > 0 {
@@ -186,10 +203,6 @@ func prepareDB(db *sql.DB, path string, first int, schema string, steps []string
 		return err
 	}
 	defer tx.Rollback()
-	// A second process can be faster, for example the command "admin".
-	if version, err = dbVersion(tx, first); err != nil || version >= newest {
-		return err
-	}
 	if version == 0 {
 		if _, err := tx.Exec(schema); err != nil {
 			return err
@@ -208,6 +221,18 @@ func prepareDB(db *sql.DB, path string, first int, schema string, steps []string
 		return err
 	}
 	return tx.Commit()
+}
+
+// lockFolder stops other processes until the caller calls unlock.
+func lockFolder(path string) (unlock func() error, err error) {
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, errors.Join(err, d.Close())
+	}
+	return d.Close, nil
 }
 
 // dbVersion returns 0 for a new database.

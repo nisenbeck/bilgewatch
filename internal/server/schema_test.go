@@ -100,6 +100,11 @@ func TestUpdateOfDatabase(t *testing.T) {
 	if _, err := open(path); err == nil || !strings.Contains(err.Error(), "the copy t.db.schema-10,") {
 		t.Error(err)
 	}
+	os.Rename(copyOf(path, firstSchema), path+".x")
+	if _, err := open(path); err == nil || !strings.Contains(err.Error(), "no copy") {
+		t.Error(err)
+	}
+	os.Rename(path+".x", copyOf(path, firstSchema))
 	if err := checkBackup(path); err == nil || !strings.Contains(err.Error(), "newer version") {
 		t.Error(err)
 	}
@@ -116,6 +121,37 @@ func TestUpdateOfDatabase(t *testing.T) {
 	db.Close()
 	if _, err := open(copyOf(path, firstSchema)); err == nil || !strings.Contains(err.Error(), "schema 5") {
 		t.Error(err)
+	}
+}
+
+// The program and the command "admin" can start at the same time. Only one of them does the update and the copy.
+func TestUpdateAtTheSameTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	defer func(old []string) { dbSteps = old }(dbSteps)
+	dbSteps = []string{"ALTER TABLE targets ADD COLUMN color TEXT NOT NULL DEFAULT 'red'"}
+	errs := make(chan error)
+	for range 8 {
+		go func() {
+			db, err := openDB(path)
+			if err == nil {
+				err = db.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	dbSteps = nil
+	if err := checkBackup(copyOf(path, firstSchema)); err != nil {
+		t.Error("the copy is not from the time before the update:", err)
 	}
 }
 

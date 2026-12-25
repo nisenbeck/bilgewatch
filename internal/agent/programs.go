@@ -48,9 +48,9 @@ func findSnaps(root string) (list []Program, dirs []string) {
 			continue
 		}
 		x.Time = st.ModTime().Unix()
-		if f, err := os.Open(filepath.Join(l, "meta/snap.yaml")); err == nil {
-			b, _ := io.ReadAll(io.LimitReader(f, 1<<20))
-			f.Close()
+		meta := filepath.Join(l, "meta/snap.yaml")
+		if st, err := os.Lstat(meta); err == nil && st.Mode().IsRegular() && st.Size() <= 1<<20 {
+			b, _ := os.ReadFile(meta)
 			if m := snapVersion.FindSubmatch(b); m != nil {
 				x.Version = string(m[1])
 			}
@@ -112,6 +112,11 @@ func findPrograms(root string) (list []Program, dirs []string) {
 		if found && !slices.Contains(aptDirs, dir) {
 			dirs = append(dirs, dir)
 		}
+	}
+	// dpkg moves new files into place while it works. Then the lists from before are too old.
+	if len(list) > 0 && dpkgBusy(dpkgTime(root)) {
+		owned = packageFiles(root)
+		list = slices.DeleteFunc(list, func(x Program) bool { return owned[x.Path] || strings.Contains(filepath.Base(x.Path), ".dpkg-") })
 	}
 	return list, dirs
 }
