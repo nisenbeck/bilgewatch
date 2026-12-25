@@ -747,6 +747,10 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 	if err != nil {
 		return err
 	}
+	vectorSt, err := tx.Prepare("INSERT INTO vectors(rule,vector) VALUES(?1,?2) ON CONFLICT DO UPDATE SET vector=?2 WHERE NOT ?3")
+	if err != nil {
+		return err
+	}
 	for _, r := range n.Rules {
 		ruleSt := ruleSt
 		if r.Weak {
@@ -755,6 +759,11 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 		refs, _ := json.Marshal(append([]string{}, r.Refs...))
 		if _, err := ruleSt.Exec(r.ID, r.Class, r.Title, r.Description, r.Resolution, r.URL, string(refs), r.CWE, r.CVSS, r.Published); err != nil {
 			return err
+		}
+		if r.Vector != "" {
+			if _, err := vectorSt.Exec(r.ID, r.Vector, r.Weak); err != nil {
+				return err
+			}
 		}
 	}
 

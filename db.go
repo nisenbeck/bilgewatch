@@ -128,7 +128,7 @@ CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 // A database from an earlier version does not have these tables. They have only data that the next check finds again.
 const notices = "CREATE TABLE IF NOT EXISTS malware(eco TEXT NOT NULL, name TEXT NOT NULL, id TEXT NOT NULL, versions TEXT NOT NULL, PRIMARY KEY(eco,name,id)) WITHOUT ROWID;" +
 	"CREATE INDEX IF NOT EXISTS malware_id ON malware(id);" +
-	"CREATE TABLE IF NOT EXISTS image_notices(target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE, checked INTEGER NOT NULL, text TEXT NOT NULL)" + reachTable
+	"CREATE TABLE IF NOT EXISTS image_notices(target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE, checked INTEGER NOT NULL, text TEXT NOT NULL)" + reachTable + ratingTables
 
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-32000)&_txlock=immediate")

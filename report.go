@@ -27,9 +27,14 @@ type rVuln struct {
 	VulnerabilityID, PkgID, PkgName, PkgPath, InstalledVersion, FixedVersion, Status string
 	Severity, Title, Description, PrimaryURL, PublishedDate                          string
 	References, CweIDs                                                               []string
-	CVSS                                                                             map[string]struct{ V2Score, V3Score, V40Score float64 }
+	CVSS                                                                             map[string]cvssScore
 	Layer                                                                            rLayer
 	vendor                                                                           bool // See matchVendor.
+}
+
+type cvssScore struct {
+	V2Score, V3Score, V40Score float64
+	V3Vector, V40Vector        string
 }
 
 type rSecret struct {
@@ -198,6 +203,7 @@ type Rule struct {
 	Weak                                                           bool // A better text can be in the database.
 	Refs                                                           []string
 	CVSS                                                           float64
+	Vector                                                         string // How an attacker gets to the problem: N, A, L or P. See vectorOf.
 }
 
 type Package struct{ Name, Version, Eco, Location, Licenses, Layer, Src string }
@@ -297,12 +303,13 @@ func normalize(rep *Report, runningKernel string) Normalized {
 			add(Finding{Class: "vuln", Rule: v.VulnerabilityID, Pkg: pkg, Eco: res.Type, Fixed: v.FixedVersion, Status: v.Status,
 				Sev: sevNum(v.Severity), Location: loc, Layer: v.Layer.DiffID}, v.InstalledVersion, place)
 			if _, ok := n.Rules[v.VulnerabilityID]; !ok {
-				score := 0.0
+				score, vector := 0.0, ""
 				for _, s := range v.CVSS {
 					score = max(score, s.V3Score, s.V40Score)
+					vector = widest(vector, vectorOf(s.V3Vector), vectorOf(s.V40Vector))
 				}
 				n.Rules[v.VulnerabilityID] = Rule{ID: v.VulnerabilityID, Class: "vuln", Title: v.Title, Description: v.Description,
-					URL: v.PrimaryURL, Refs: v.References, CWE: strings.Join(v.CweIDs, ", "), CVSS: score, Published: v.PublishedDate, Weak: res.Type == ecoBinary || v.vendor}
+					URL: v.PrimaryURL, Refs: v.References, CWE: strings.Join(v.CweIDs, ", "), CVSS: score, Vector: vector, Published: v.PublishedDate, Weak: res.Type == ecoBinary || v.vendor}
 			}
 		}
 		for _, s := range res.Secrets {

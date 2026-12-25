@@ -97,6 +97,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("GET /api/updates", handle(a.getUpdates))
 	api.HandleFunc("POST /api/hosts/codes", a.change("Code for a new host made", a.postHostCode))
 	api.HandleFunc("PATCH /api/hosts/{id}", a.change("Host changed", a.patchHost))
+	api.HandleFunc("PUT /api/hosts/{id}/rating", a.change("Host rated", a.putRating))
 	api.HandleFunc("DELETE /api/hosts/{id}", a.change("Host deleted", a.deleteHost))
 	api.HandleFunc("GET /api/audit", handle(a.getAudit))
 	api.HandleFunc("GET /api/settings", handle(a.getSettings))
@@ -300,8 +301,8 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN "+unchecked+" THEN 1 END) unchecked,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
-	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
-		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
+	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,NOT MAX("+remote+") local,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,local,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
 	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0"+hostSQL(q)+") findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0"+hostSQL(q))
@@ -555,6 +556,12 @@ func filter(q url.Values) (string, []any, error) {
 	if q.Get("kev") == "1" {
 		w += " AND r.kev=1"
 	}
+	switch q.Get("from") {
+	case "local":
+		w += " AND f.class='vuln' AND NOT " + remote
+	case "network":
+		w += " AND f.class='vuln' AND " + remote
+	}
 	if q.Get("urgent") == "1" {
 		w += " AND " + urgent
 	}
@@ -685,7 +692,7 @@ func (a *App) getCSV(w http.ResponseWriter, r *http.Request) (any, error) {
 
 func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id := r.PathValue("id")
-	v, err := row(a.db, "SELECT r.*,k.added kev_added,k.ransomware kev_ransomware,k.action kev_action FROM rules r LEFT JOIN kev k ON k.cve=r.id WHERE r.id=?", id)
+	v, err := row(a.db, "SELECT r.*,COALESCE((SELECT vector FROM vectors WHERE rule=r.id),'') vector,k.added kev_added,k.ransomware kev_ransomware,k.action kev_action FROM rules r LEFT JOIN kev k ON k.cve=r.id WHERE r.id=?", id)
 	if err != nil {
 		return nil, err
 	}

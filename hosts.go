@@ -616,8 +616,8 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 // ---- API ----
 
 func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
-		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentProtocol)
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,COALESCE(hr.exposure,'') exposure,COALESCE(hr.weight,'') weight,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
+		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' LEFT JOIN host_ratings hr ON hr.host_id=h.id ORDER BY h.state DESC,h.name`, agentProtocol)
 	for _, h := range hs {
 		h["behind"], h["silent"] = agentBehind(h["version"].(string)), isSilent(h["version"].(string), h["last_report"].(int64))
 	}
@@ -638,7 +638,7 @@ func (a *App) localHost() (map[string]any, error) {
 		return nil, err
 	}
 	h, err := row(a.db, `SELECT 0 id,'active' state,(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='image' AND present=1) images,(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='container' AND present=1) containers,
-		(SELECT id FROM targets WHERE host_id=0 AND kind='host' AND present=1) target_id,(SELECT pkg_count FROM targets WHERE host_id=0 AND kind='host' AND present=1) pkg_count`)
+		(SELECT id FROM targets WHERE host_id=0 AND kind='host' AND present=1) target_id,(SELECT pkg_count FROM targets WHERE host_id=0 AND kind='host' AND present=1) pkg_count,COALESCE((SELECT exposure FROM host_ratings WHERE host_id=0),'') exposure,COALESCE((SELECT weight FROM host_ratings WHERE host_id=0),'') weight`)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +812,8 @@ func (a *App) deleteHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	// First the token: after this, the ingest refuses the host.
 	err = a.writeAuth()
 	ts, derr := rows(a.db, "DELETE FROM targets WHERE host_id=? RETURNING id", id)
-	err = errors.Join(err, derr)
+	_, rerr := a.db.Exec("DELETE FROM host_ratings WHERE host_id=?", id)
+	err = errors.Join(err, derr, rerr)
 	for _, t := range ts {
 		os.Remove(a.reportPath(t["id"].(int64)))
 	}

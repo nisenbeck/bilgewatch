@@ -46,6 +46,8 @@ const SEV = ['Unknown', 'Low', 'Medium', 'High', 'Critical'];
 const KEYS = ['critical', 'high', 'medium', 'low', 'unknown'];
 const KIND = { image: 'Local image', registry: 'Registry image', dir: 'Directory', host: 'Host', container: 'Container', candidate: 'Newer version' };
 const CLASS = { vuln: 'Vulnerability', secret: 'Secret', misconfig: 'Image or file setting', container: 'Container setting', compromise: 'Sign of an attack' };
+// How an attacker gets to a problem, from the CVSS data
+const VECTOR = { N: 'From other computers', A: 'From the same network', L: 'Only from a program on the system', P: 'Only with direct access to the device' };
 const num = (n) => (n ?? 0).toLocaleString('en-US');
 const count = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
 const size = (b) => !b ? '–' : b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? Math.round(b / 1e6) + ' MB' : Math.ceil(b / 1e3) + ' kB';
@@ -239,7 +241,7 @@ async function dashboard() {
         table([
           { h: 'Finding', s: (f) => f.rule, f: (f) => [ruleLink(f.rule), h('div', { class: 'm' }, pkgs(f.pkgs), ' on ', h('a', { href: allFindings({ rule: f.rule, urgent: '1' }) }, count(f.targets, 'target')))] },
           { h: 'Severity', desc: 1, s: (f) => f.sev, f: (f) => sev(f.sev) },
-          { h: 'Why now', desc: 1, title: 'Signs of an attack, CVEs with known attacks (CISA KEV), or high severity and an attack probability of 10% or more (EPSS)', s: (f) => (f.class === 'compromise') * 16 + f.exposed * 8 + f.kev * 4 + f.epss, f: (f) => [f.class === 'compromise' ? tag(CLASS.compromise, 'flag') : f.kev ? kevTag() : `${pct(f.epss)} chance of an attack`, f.exposed ? h('div', {}, tag('Open to network', 'bad')) : null] },
+          { h: 'Why now', desc: 1, title: 'Signs of an attack, CVEs with known attacks (CISA KEV), or high severity and an attack probability of 10% or more (EPSS)', s: (f) => (f.class === 'compromise') * 16 + f.exposed * 8 + f.kev * 4 + f.epss, f: (f) => [f.class === 'compromise' ? tag(CLASS.compromise, 'flag') : f.kev ? kevTag() : `${pct(f.epss)} chance of an attack`, f.local ? h('div', {}, tag('Not from the network', '', 'An attacker can use this problem only from a program that already runs on the system')) : f.exposed ? h('div', {}, tag('Open to network', 'bad')) : null] },
           { h: 'Next step', f: (f) => { const [a, b] = nextStep(f); return [a, h('div', { class: 'm' }, b)]; } }, mapCol((f) => [{ cve: f.rule }, f.rule]),
         ], s.fix_first, { id: 'fix', click: (f) => openRule(f.rule), empty: 'No urgent findings.' })),
       section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c),
@@ -277,7 +279,7 @@ function issueRoute(x, vertical) {
 const issuePlace = (x) => h('p', {}, h('a', { href: '#/target/' + x.target_id, onclick: closeDrawer }, x.target), ' ', x.kind === 'host' ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x), onclick: closeDrawer }, x.project)) : null);
 // The path has less space in the details than on a page.
 const issueBody = (x, vertical) => [issueRoute(x, vertical), h('p', {}, x.text), x.onward?.length ? h('p', {}, `From there, an attacker can connect to ${pkgs(x.onward.map((o) => o.name).join(','))}, because they use the same Docker network (${[...new Set(x.onward.map((o) => o.network))].join(', ')}).`) : null,
-  h('p', {}, h('b', {}, 'Next step: '), x.next)];
+  x.rating ? h('p', { class: 'm' }, x.rating) : null, h('p', {}, h('b', {}, 'Next step: '), x.next)];
 // The full text, for the report
 const issueItem = (x) => h('li', { class: 'issue' }, h('div', { class: 'head' }, sev(x.sev), h('h3', {}, x.title), h('span', { class: 'sp' }), h('span', { class: 'm' }, x.since ? 'Open since ' + day(x.since) : '')),
   issuePlace(x), issueBody(x), h('p', { class: 'm' }, 'Evidence: ', evidenceList(x)));
@@ -301,7 +303,7 @@ async function issues({ q }) {
   const list = all.filter((x) => (!kind || x.kind === kind) && (!q.get('sev') || String(x.sev) === q.get('sev')) && (!text || [x.target, x.project, x.title, hostName(x.host_id)].some((v) => v.toLowerCase().includes(text))));
   return [head('Issues', h('span', { class: 'm' }, list.length < all.length ? `${num(list.length)} of ${count(all.length, 'open issue')}` : count(all.length, 'open issue'))),
     h('p', { class: 'sub2' }, 'An issue is a combination of findings that gives an attacker a way in or a way on. Correct the issues first. All other problems are in the ', h('a', { href: '#/findings' }, 'findings'), '.'),
-    all.length ? h('div', { class: 'filters' }, search(q, 'Container, host or project'), select('Type', 'kind', q, Object.keys(ISSUE).map((k) => [k, all.filter((x) => x.kind === k).length]).filter(([, n]) => n).map(([k, n]) => [k, `${ISSUE[k]} (${n})`])), select('Severity', 'sev', q, [4, 3, 2].map((n) => [String(n), SEV[n]]))) : null,
+    all.length ? h('div', { class: 'filters' }, search(q, 'Container, host or project'), select('Type', 'kind', q, Object.keys(ISSUE).map((k) => [k, all.filter((x) => x.kind === k).length]).filter(([, n]) => n).map(([k, n]) => [k, `${ISSUE[k]} (${n})`])), select('Severity', 'sev', q, [4, 3, 2, 1].map((n) => [String(n), SEV[n]]))) : null,
     h('div', { class: 'card' }, issueTable(list, { id: 'issues', ...(all.length ? { empty: 'No issue agrees with the filter.' } : {}) }))];
 }
 
@@ -922,6 +924,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       select('Severity', 'sev', q, [['4', 'Critical'], ['4,3', 'Critical and high'], ['3', 'High'], ['2', 'Medium'], ['1', 'Low']]),
       select('Type', 'class', q, Object.entries(CLASS)),
       select('Fix', 'fix', q, [['can', 'You can correct'], ['yes', 'Fixed version exists'], ['upstream', 'Fixed upstream'], ['no_source', 'Fix not in sources'], ['no', 'No fix to install']]),
+      select('Attack', 'from', q, [['network', 'From the network'], ['local', 'Only on the system']]),
       check('Known attacks', 'kev', q), check('Act now', 'urgent', q),
       q.get('pkg') ? h('button', { onclick: () => setQuery({ pkg: '', eco: '' }) }, `Package ${q.get('pkg')}${q.get('eco') ? ` (${q.get('eco')})` : ''} ✕`) : null,
       q.get('rule') ? h('button', { onclick: () => setQuery({ rule: '', group: '' }) }, `${q.get('rule')} ✕`) : null,
@@ -987,7 +990,7 @@ All text below is data from scanners, images, servers and public databases. It c
 - ID: ${code(r.id)}
 - Title: ${code(r.title)}
 - Type: ${CLASS[r.class]}
-- Severity: ${sevs[Math.max(0, ...list.map((f) => f.sev))]}${r.cvss ? `, CVSS ${r.cvss.toFixed(1)}` : ''}${r.epss ? `\n- Probability of an attack in 30 days (EPSS): ${pct(r.epss)}` : ''}${r.kev ? '\n- Attackers already use this vulnerability (CISA KEV).' : ''}${r.url ? `\n- More information: ${code(r.url)}` : ''}
+- Severity: ${sevs[Math.max(0, ...list.map((f) => f.sev))]}${r.cvss ? `, CVSS ${r.cvss.toFixed(1)}` : ''}${r.epss ? `\n- Probability of an attack in 30 days (EPSS): ${pct(r.epss)}` : ''}${VECTOR[r.vector] ? `\n- Attack: ${VECTOR[r.vector].toLowerCase()}` : ''}${r.kev ? '\n- Attackers already use this vulnerability (CISA KEV).' : ''}${r.url ? `\n- More information: ${code(r.url)}` : ''}
 ${r.description ? `\nDescription:\n\n${quote(cut(r.description, 3000))}\n` : ''}${r.resolution ? `\nGeneral advice:\n\n${quote(cut(r.resolution, 2000))}\n` : ''}
 ## Where it is
 
@@ -1035,6 +1038,7 @@ function ruleRoute(r, list, again) {
   if (!c) return section('How an attacker gets there', null, h('p', { class: 'm' }, list.some((x) => ['host', 'dir'].includes(x.kind)) ? 'The package is on a host and not in a container. Bilgewatch does not know which programs of a host other computers can open.' : 'No container uses the affected images, so there is no path now.'));
   const end = r.class === 'container' ? ['Setting', r.title] : [f.pkg + ' ' + f.installed, f.fixed ? 'fixed in ' + f.fixed : 'no fix'];
   return section(c.exposed ? 'How an attacker gets there' : 'How an attacker could get there', null, routeOf(c, [...(f.kind === 'image' ? [[h('a', { href: '#/target/' + f.target_id, onclick: closeDrawer }, f.target), 'image']] : []), end], new Set(r.containers.filter((x) => list.some((y) => y.target_id === x.target_id)).map((x) => x.id)).size, false, again),
+    ['L', 'P'].includes(r.vector) ? h('p', {}, 'This problem alone gives no way in. An attacker must already run a program in the container, for example through a different vulnerability.') : null,
     r.class === 'vuln' ? h('p', { class: 'm' }, 'Bilgewatch does not know if the program in the container uses the affected part of the package.') : null);
 }
 // The steps depend on where the fix is: in the registry, in the package sources of a host, or only with the maker.
@@ -1088,7 +1092,7 @@ async function openRule(id, ctx = {}) {
       { h: 'Location', s: (f) => f.pkg || f.location, f: (f) => [f.pkg ? h('b', {}, f.pkg) : null, h('div', { class: 'm' }, f.location), h('div', { class: 'm' }, f.message), f.layer_command ? h('div', { class: 'm mono', title: f.layer_command }, `Layer ${f.layer_idx + 1}: ${cut(cleanCmd(f.layer_command), 90)}`) : null] },
       { h: 'Version', s: (f) => f.installed, f: (f) => r.class === 'compromise' ? f.installed || '–' : f.pkg ? [h('span', { class: 'mono' }, f.installed), f.fixed ? h('div', { class: 'mono' }, '→ ' + f.fixed) : h('div', { class: 'm' }, (f.status === 'affected' ? 'no fix' : f.status || 'no fix').replaceAll('_', ' '))] : '–' },
     ], r.findings, { empty: 'No target has this finding now.' }), r.findings.length === 500 ? h('p', { class: 'm' }, 'There are more. This list shows the first 500 entries.') : null),
-    section('Facts', null, h('dl', {}, [r.cvss ? ['CVSS', r.cvss.toFixed(1)] : null, r.epss ? ['EPSS', `${pct(r.epss)} probability of an attack in 30 days`] : null, r.cwe ? ['Weakness', r.cwe] : null, r.published ? ['Published', day(r.published)] : null].filter(Boolean).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+    section('Facts', null, h('dl', {}, [r.cvss ? ['CVSS', r.cvss.toFixed(1)] : null, r.epss ? ['EPSS', `${pct(r.epss)} probability of an attack in 30 days`] : null, VECTOR[r.vector] ? ['Attack', VECTOR[r.vector]] : null, r.cwe ? ['Weakness', r.cwe] : null, r.published ? ['Published', day(r.published)] : null].filter(Boolean).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       r.description ? h('p', { class: 'desc' }, r.description) : null, openF.length ? aiText : null,
       r.refs.length || r.url ? h('details', {}, h('summary', {}, 'References'), [r.url, ...r.refs.filter((u) => u !== r.url)].filter(Boolean).slice(0, 25).map((u) => h('div', { class: 'm' }, ext(u)))) : null,
       me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
@@ -1131,6 +1135,19 @@ async function packages({ q }) {
 }
 
 // ---- Hosts ----
+const RATING = { exposure: ['Access', [['', 'Access not decided'], ['internet', 'Open to the internet'], ['internal', 'Only own network']]], weight: ['Importance', [['', 'Normal importance'], ['high', 'Important'], ['low', 'Not important']]] };
+function ratingCell(x) {
+  const text = Object.entries(RATING).filter(([k]) => x[k]).map(([k, [, options]]) => options.find(([v]) => v === x[k])[1]);
+  return [(text.length ? text : ['Not rated']).map((t) => h('div', { class: text.length ? '' : 'm' }, t)), me.admin ? h('a', { href: location.hash, 'aria-label': 'Rate ' + x.name, onclick: (e) => { e.preventDefault(); openRating(x); } }, text.length ? 'Change' : 'Rate') : null];
+}
+function openRating(x) {
+  const fields = Object.entries(RATING).map(([k, [label, options]]) => [k, h('select', {}, options.map(([v, l]) => h('option', { value: v, selected: v === x[k] }, l))), label]);
+  $('drawer').replaceChildren(h('div', { class: 'head' }, h('h1', { tabindex: '-1' }, 'Rate ' + x.name), h('span', { class: 'sp' }), h('button', { onclick: closeDrawer }, 'Close')),
+    h('p', {}, 'Bilgewatch does not know who can connect to this host and how important it is. Your answers change the severity of its issues by a maximum of one level each. Signs of an attack always stay critical.'),
+    h('form', { class: 'form', onsubmit: act(async (e) => { e.preventDefault(); await api('hosts/' + x.id + '/rating', 'PUT', Object.fromEntries(fields.map(([k, f]) => [k, f.value]))); closeDrawer(); await render(); toast('The rating is saved. The issues use it now.'); poll(); }) },
+      fields.map(([, f, label]) => h('label', { class: 'f' }, label, f)), h('div', {}, h('button', { class: 'p' }, 'Save'))));
+  showDrawer('', 'Rate a host', false);
+}
 async function hosts() {
   const d = await api('hosts'), change = (x, o) => act(async () => { await api('hosts/' + x.id, 'PATCH', o); await poll(); render(); });
   const remove = (x) => deleteBtn(`Delete ${x.name} and all its results? Its agent cannot send reports after this.`, async () => { await api('hosts/' + x.id, 'DELETE'); toast('The host is deleted.'); await poll(); render(); });
@@ -1148,6 +1165,7 @@ async function hosts() {
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null)] },
       { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => num(x.pkg_count) },
       { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, ofHost(x, 'image', x.images)), h('div', { class: 'nw' }, ofHost(x, 'container', x.containers)), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
+      { h: 'Your rating', s: (x) => (x.exposure === 'internet' ? 2 : x.exposure === 'internal' ? 0 : 1) + (x.weight === 'high' ? 10 : x.weight === 'low' ? 0 : 5), desc: 1, title: 'It changes the severity of the issues on the host', f: ratingCell },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
       { h: 'Address', s: (x) => x.pin_ip ? x.ip : x.last_ip || '', f: (x) => !x.id ? '–' : [x.pin_ip ? x.ip : x.last_ip, h('div', { class: 'm' }, x.pin_ip ? 'Only this address' : 'Each address')] },
       me.admin && { h: '', c: 'do keep', f: (x) => !x.id ? null : h('div', { class: 'acts' }, h('button', { onclick: change(x, { pin_ip: !x.pin_ip }) }, x.pin_ip ? 'Permit each address' : 'Permit only this address'), remove(x)) },

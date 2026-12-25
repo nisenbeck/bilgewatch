@@ -151,6 +151,7 @@ func uiData(a *App) error {
 	}{{2, 0, "b1", "# debian.sh --arch 'amd64' out/ 'bookworm'"}, {2, 1, "n1", "RUN /bin/sh -c install node"}, {3, 0, "r1", "ADD alpine.tar.gz /"}, {4, 0, "b1", "# debian.sh --arch 'amd64' out/ 'bookworm'"}, {4, 1, "t1", "COPY . /app"}, {5, 0, "b1", "# debian.sh --arch 'amd64' out/ 'bookworm'"}} {
 		add(exec("INSERT INTO layers VALUES(?,?,?,30000000,?,'2026-01-01T00:00:00Z')", l.target, l.idx, l.diff, l.cmd))
 	}
+	add(exec("INSERT INTO vectors VALUES('CVE-2026-0001','N'),('CVE-2026-0003','L')"))
 	add(exec("INSERT INTO kev VALUES('CVE-2026-0001','2026-03-01',1,'Apply the update.')"))
 	add(exec("INSERT INTO lifecycles VALUES('nodejs','20',?,'20.20.2'),('redis','7',?,'7.4.0')", date(-90), date(60)))
 	add(exec("INSERT INTO target_products VALUES(2,'Node.js','20.1.0','nodejs','20'),(3,'Redis','7.0.1','redis','7')"))

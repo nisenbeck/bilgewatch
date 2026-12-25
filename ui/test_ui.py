@@ -1046,3 +1046,29 @@ def test_report(open_page):
     expect(page.locator("#rail")).to_be_hidden()
     expect(page.get_by_role("button", name="Print or save as PDF")).to_be_hidden()
     expect(page.locator(".lead")).to_be_visible()
+
+
+def test_host_rating_changes_the_issue(open_page):
+    page = open_page("#/hosts")
+    page.get_by_role("link", name="Rate web1").click()
+    page.get_by_label("Importance").select_option("low")
+    page.get_by_role("button", name="Save").click()
+    expect(page.locator("#toast")).to_contain_text("The rating is saved")
+    page.goto(page.url.split("#")[0] + "#/issues")
+    row = page.locator('main tbody tr:has-text("web1")')
+    expect(row).to_contain_text("Medium")
+    row.locator("[data-rule]").click()
+    expect(page.locator("dialog[open]")).to_contain_text("the host is not important")
+    page.goto(page.url.split("#")[0] + "#/hosts")
+    page.get_by_role("link", name="Rate web1").click()
+    page.get_by_label("Importance").select_option("")
+    page.get_by_role("button", name="Save").click()
+    expect(page.locator("#toast")).to_contain_text("The rating is saved")
+
+
+def test_attack_vector(open_page):
+    page = open_page("#/findings?from=local")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    page.locator('[data-rule^="CVE-2026-0003"]').click()
+    expect(page.locator("dialog[open]")).to_contain_text("Only from a program on the system")
+    expect(page.locator("dialog[open]")).to_contain_text("This problem alone gives no way in")

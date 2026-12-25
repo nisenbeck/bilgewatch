@@ -37,8 +37,8 @@ type grypeVuln struct {
 	ID, Severity, Description, DataSource string
 	URLs                                  []string
 	CVSS                                  []struct {
-		Version string
-		Metrics struct{ BaseScore float64 }
+		Version, Vector string
+		Metrics         struct{ BaseScore float64 }
 	}
 	Fix struct {
 		Versions []string
@@ -239,7 +239,7 @@ func parseGrype(r io.Reader) ([]rVuln, error) {
 	var out []rVuln
 	for _, m := range rep.Matches {
 		v := m.Vulnerability
-		id, desc, score := v.ID, v.Description, 0.0
+		id, desc, vector, score := v.ID, v.Description, "", 0.0
 		refs := append([]string{}, v.URLs...)
 		for _, x := range append([]grypeVuln{v}, m.RelatedVulnerabilities...) {
 			// Trivy, KEV and EPSS use the CVE number.
@@ -252,13 +252,16 @@ func parseGrype(r io.Reader) ([]rVuln, error) {
 			for _, c := range x.CVSS {
 				if !strings.HasPrefix(c.Version, "2") {
 					score = max(score, c.Metrics.BaseScore)
+					if widest(vectorOf(vector), vectorOf(c.Vector)) != vectorOf(vector) {
+						vector = c.Vector
+					}
 				}
 			}
 		}
 		o := rVuln{VulnerabilityID: id, PkgID: m.Artifact.Name + "@" + m.Artifact.Version, PkgName: runtimeName(m.Artifact.Name), PkgPath: m.Artifact.path(),
 			InstalledVersion: m.Artifact.Version, FixedVersion: strings.Join(v.Fix.Versions, ", "), Status: v.Fix.State,
 			Severity: strings.ToUpper(v.Severity), Title: firstSentence(desc), Description: desc, PrimaryURL: v.DataSource, References: refs, Layer: m.Artifact.layer(),
-			CVSS: map[string]struct{ V2Score, V3Score, V40Score float64 }{"nvd": {V3Score: score}}}
+			CVSS: map[string]cvssScore{"nvd": {V3Score: score, V3Vector: vector}}}
 		if o.Severity == "NEGLIGIBLE" {
 			o.Severity = "LOW"
 		}

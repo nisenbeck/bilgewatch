@@ -53,6 +53,10 @@ Ein Finding ist ein einzelnes Problem. Ein Issue verbindet mehrere davon zu eine
 
 Ist ein Port nur auf dem Server selbst offen, könnte ihn ein Reverse Proxy veröffentlichen. Solche Issues stehen eine Stufe tiefer und verschwinden, wenn der Container als intern markiert ist. Unter jedem Issue steht, welche anderen Container ein Angreifer über dasselbe Docker-Netzwerk erreicht.
 
+Als Weg in einen Container zählen nur CVEs, die sich laut CVSS über das Netzwerk ausnutzen lassen oder bei denen der Angriffsweg unbekannt ist. Lücken, für die ein Angreifer schon ein Programm auf dem System ausführen muss, bleiben normale Findings und stehen unter "Act now" weiter unten.
+
+Auf der Seite Hosts lässt sich pro Server festlegen, ob er aus dem Internet erreichbar und wie wichtig er ist. Das verschiebt die Severity seiner Issues um höchstens eine Stufe je Angabe: "Important" hebt sie an, "Not important" und "Only own network" senken sie, "Open to the internet" hebt nur die Issues des Servers selbst an. Anzeichen eines Angriffs bleiben immer Critical.
+
 Issues werden bei jedem Aufruf aus den offenen Findings berechnet. Ein Update zählt nach dem nächsten Scan, eine Ausnahme sofort.
 
 ### Priorität

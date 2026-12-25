@@ -25,6 +25,7 @@ type issue struct {
 	Reach    string     `json:"reach"` // "open", "maybe", or empty if the issue is not about a container
 	Since    int64      `json:"since"`
 	Onward   []neighbor `json:"onward"` // What an attacker can connect to from this container.
+	Rating   string     `json:"rating"` // Why the rating of the host changed the severity.
 	Evidence []evidence `json:"evidence"`
 }
 
@@ -41,9 +42,9 @@ const control = "(f.rule IN('CTR-001','CTR-002') OR f.rule IN('CTR-003','CTR-005
 // issueNumbers has one line for each target with open findings.
 const issueNumbers = `WITH g AS MATERIALIZED (SELECT f.target_id,
 	COUNT(CASE WHEN f.class='compromise' AND f.sev>=3 THEN 1 END) signs,MIN(CASE WHEN f.class='compromise' AND f.sev>=3 THEN f.first_seen END) signs_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` THEN f.rule END) urgent,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` THEN f.first_seen END) urgent_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.rule END) urgent,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.first_seen END) urgent_at,
 	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.rule END) urgent_fix,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.first_seen END) urgent_fix_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' THEN f.rule END) critical,MIN(CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' THEN f.first_seen END) critical_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.rule END) critical,MIN(CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.first_seen END) critical_at,
 	COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,MIN(CASE WHEN f.class='secret' THEN f.first_seen END) secrets_at,
 	COUNT(CASE WHEN ` + control + ` THEN 1 END) control,MIN(CASE WHEN ` + control + ` THEN f.first_seen END) control_at,
 	COUNT(CASE WHEN f.rule='CTR-006' AND f.sev>=3 THEN 1 END) db,MIN(CASE WHEN f.rule='CTR-006' AND f.sev>=3 THEN f.first_seen END) db_at
@@ -51,6 +52,10 @@ const issueNumbers = `WITH g AS MATERIALIZED (SELECT f.target_id,
 
 func (a *App) issues(scope string) ([]issue, error) {
 	out := []issue{}
+	ratings, err := a.ratings()
+	if err != nil {
+		return nil, err
+	}
 	single, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.kind,t.host_id,t.project,g.signs,COALESCE(g.signs_at,0) signs_at,g.urgent_fix,COALESCE(g.urgent_fix_at,0) urgent_fix_at
 		FROM g JOIN targets t ON t.id=g.target_id WHERE t.present=1 AND t.enabled=1 AND (g.signs>0 OR t.kind='host' AND g.urgent_fix>0)`+scope)
 	if err != nil {
@@ -62,7 +67,8 @@ func (a *App) issues(scope string) ([]issue, error) {
 		name, _ := t["name"].(string)
 		project, _ := t["project"].(string)
 		reach, _ := t["reach"].(string)
-		out = append(out, issue{fmt.Sprintf("%s-%d", kind, id), kind, sev, title, text, next, id, name, i64(t["host_id"]), project, reach, since, nil, ev})
+		sev, rating := ratings[i64(t["host_id"])].rate(kind, sev)
+		out = append(out, issue{fmt.Sprintf("%s-%d", kind, id), kind, sev, title, text, next, id, name, i64(t["host_id"]), project, reach, since, nil, rating, ev})
 	}
 	for _, t := range single {
 		id := i64(t["id"])
@@ -104,9 +110,9 @@ func (a *App) issues(scope string) ([]issue, error) {
 		var hole []evidence
 		var since int64
 		if n := i64(t["urgent"]); n > 0 {
-			hole, since = []evidence{{plural(n, "urgent CVE") + " in the image", image, map[string]string{"urgent": "1", "class": "vuln"}}}, i64(t["urgent_at"])
+			hole, since = []evidence{{plural(n, "urgent CVE") + " in the image", image, map[string]string{"urgent": "1", "class": "vuln", "from": "network"}}}, i64(t["urgent_at"])
 		} else if n := i64(t["critical"]); n > 0 {
-			hole, since = []evidence{{plural(n, "critical CVE") + " with a fix in the image", image, map[string]string{"sev": "4", "class": "vuln", "fix": "yes"}}}, i64(t["critical_at"])
+			hole, since = []evidence{{plural(n, "critical CVE") + " with a fix in the image", image, map[string]string{"sev": "4", "class": "vuln", "fix": "yes", "from": "network"}}}, i64(t["critical_at"])
 		}
 		old := evidence{"End of life software in the image", image, nil}
 		if len(hole) > 0 && i64(t["eol"]) == 1 {
