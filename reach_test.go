@@ -24,7 +24,7 @@ func TestReach(t *testing.T) {
 		defer tx.Rollback()
 		if err := saveInventory(tx, 0, &inventory{
 			Images: []imageTarget{{Name: "web:1", ImageID: "1", Containers: ref("web")}, {Name: "app:1", ImageID: "2", Containers: ref("app")}, {Name: "db:1", ImageID: "3", Containers: ref("db")}},
-			Containers: []containerTarget{{Name: "web", ImageName: "web:1", Running: true, Exposed: true, Inspect: public}, {Name: "app", ImageName: "app:1", Running: true, Inspect: local},
+			Containers: []containerTarget{{Name: "web", ImageName: "web:1", Running: true, Exposed: true, Inspect: public}, {Name: "app", ImageName: "app:1", Running: true, Exposed: len(local.publicPorts()) > 0, Inspect: local},
 				{Name: "db", ImageName: "db:1", Running: true}, {Name: "stopped", ImageName: "db:1", Exposed: true, Inspect: public}},
 		}, now()); err != nil {
 			t.Fatal(err)
@@ -62,5 +62,33 @@ func TestReach(t *testing.T) {
 	}
 	if a.setReach(id("app:1"), "public") == nil || a.setReach(id("app"), "x") == nil || a.setReach(999, "public") == nil {
 		t.Error("an invalid value must be refused")
+	}
+	// "Internal" was correct only without a public port.
+	if err := a.setReach(id("app"), "internal"); err != nil {
+		t.Fatal(err)
+	}
+	local = public
+	save()
+	check("app app:1")
+}
+
+func TestPorts(t *testing.T) {
+	c := func(id, s string) containerTarget {
+		x := containerTarget{Name: id}
+		if err := json.Unmarshal([]byte(s), &x.Inspect); err != nil {
+			t.Fatal(err)
+		}
+		x.Inspect.ID, x.Exposed = id, len(x.Inspect.publicPorts()) > 0
+		return x
+	}
+	inv := &inventory{Containers: []containerTarget{
+		c("all", `{"Config":{"ExposedPorts":{"80/tcp":{}}},"HostConfig":{"PortBindings":{},"PublishAllPorts":true}}`), // docker run -P
+		c("no", `{"Config":{"ExposedPorts":{"80/tcp":{}}},"HostConfig":{"PortBindings":{}}}`),
+		c("vpn", `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"","HostPort":"80"}]}}}`),
+		c("app", `{"HostConfig":{"NetworkMode":"container:vpn"}}`), c("lost", `{"HostConfig":{"NetworkMode":"container:x"}}`)}}
+	for i, want := range []int{portNetwork, portNone, portNetwork, portNetwork, portNone} {
+		if got := inv.port(inv.Containers[i]); got != want {
+			t.Errorf("%s: %d, want %d", inv.Containers[i].Name, got, want)
+		}
 	}
 }

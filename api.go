@@ -224,10 +224,11 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return queue, err
 }
 
-// menuCounts returns the numbers of the menu. Each one agrees with the list that its entry opens.
+// menuCounts returns the numbers of the menu. Each one agrees with the list that its entry opens. The updates are only
+// the ones that a usual upgrade installs.
 func (a *App) menuCounts(q url.Values) (map[string]any, error) {
 	c, err := row(a.db, `SELECT (SELECT COUNT(DISTINCT f.rule)`+fromOpen+open+viewSQL(q)+`) findings,(SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1`+viewSQL(q)+`) inventory,
-		(SELECT COUNT(*) FROM hosts WHERE state='active')+1 hosts,(SELECT COUNT(*) FROM ignores) exceptions`)
+		(SELECT COUNT(*) FROM hosts WHERE state='active')+1 hosts,(SELECT COUNT(*) FROM ignores i LEFT JOIN targets t ON t.id=i.target_id WHERE t.id IS NULL OR 1=1`+hostSQL(q)+`) exceptions`)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +293,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN "+unchecked+" THEN 1 END) unchecked,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
-	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
@@ -616,7 +617,7 @@ func (a *App) getFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, err
 		}
 		out["items"], err = rows(a.db, `SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,MAX(r.cvss) cvss,COUNT(DISTINCT f.target_id) targets,
-			COUNT(*) findings,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX(`+noSource+`) no_source,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
+			COUNT(*) findings,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX(`+noSource+`) no_source,GROUP_CONCAT(DISTINCT f.pkg) pkgs,MAX(f.first_seen) first_seen,MAX(`+isNew+`) is_new`+from+w+" GROUP BY f.rule ORDER BY "+order+",f.rule"+limit, args...)
 		return out, err
 	}
 	if out["total"], err = row(a.db, "SELECT COUNT(*) n"+from+w, args...); err != nil {
@@ -684,7 +685,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 	v["refs"] = json.RawMessage(v["refs"].(string))
 	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.os,t.image_name,t.containers,t.project,t.service,t.workdir,t.origin,t.update_state,l.idx layer_idx,l.command layer_command
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
-		GROUP BY f.id ORDER BY t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
+		GROUP BY f.id ORDER BY t.exposed DESC,t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
 	if err != nil {
 		return nil, err
 	}

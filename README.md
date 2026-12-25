@@ -301,6 +301,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
   ```sh
   docker build --target build .   # Unit-Tests
   ui/run.sh                       # Oberfläche im Browser, mit festen Testdaten
+  UI_BROWSER=firefox ui/run.sh    # Dasselbe in Firefox, oder mit webkit wie in Safari
   ```
 
 Die Schriften Archivo und IBM Plex Mono liegen in `web/fonts` und stehen unter der SIL Open Font License.

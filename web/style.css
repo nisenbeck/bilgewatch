@@ -33,11 +33,12 @@ nav div{margin:14px 22px 4px;font-size:12px;color:var(--rail-m)}
 
 /* Page */
 .head{display:flex;gap:10px 16px;align-items:center;margin-bottom:22px;flex-wrap:wrap}.head .sp,.sech .sp{flex:1}
+.title{flex:1 1 400px;min-width:0}
 .sub{color:var(--ink2);margin:-10px 0 20px;max-width:75ch}.sub2{color:var(--ink2);margin:0 0 16px;max-width:80ch}
 .card{border-top:2px solid var(--strong);padding:10px 0 0;min-width:0}
 .sech{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-bottom:8px}.sech h2{margin:0}
 .grid{display:grid;gap:34px 36px;margin-bottom:34px}.pair{margin:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr))}
-.cols{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:34px 36px;margin-bottom:34px;align-items:start}.cols>div{display:grid;gap:32px;min-width:0}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:34px 36px;margin-bottom:34px;align-items:start}.cols>div{display:grid;grid-template-columns:minmax(0,1fr);gap:32px;min-width:0}
 .list{list-style:none;margin:0;padding:0}.list>li{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.list>li:last-child{border:0}
 .led{display:flex;gap:12px;justify-content:space-between;align-items:baseline}.led>b{font-size:19px;font-weight:600;font-stretch:112%}
 .steps{list-style:none;counter-reset:n;margin:0;padding:0}.steps>li{counter-increment:n;position:relative;padding:9px 0 10px 40px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.steps>li:last-child{border:0}
@@ -98,7 +99,7 @@ button.linkbtn{all:unset;color:var(--accent);cursor:pointer;text-decoration:unde
 .cand{margin-bottom:4px}
 details>summary{cursor:pointer;color:var(--ink2);margin-top:8px}
 dialog{border:0;border-left:1px solid var(--line);position:fixed;inset:0 0 0 auto;margin:0;height:100vh;max-height:none;width:min(780px,100vw);max-width:none;padding:26px 30px 40px;background:var(--sheet);color:var(--ink);overflow-y:auto}
-dialog::backdrop{background:rgba(4,20,24,.5)}dialog .card{margin-top:22px}dialog h1{font-size:25px}dialog .head{margin-bottom:10px}
+dialog::backdrop{background:rgba(4,20,24,.5)}dialog .card{margin-top:22px}dialog h1{font-size:25px;min-width:0}dialog h1:focus{outline:0}dialog .head:has(>h1){flex-wrap:nowrap;align-items:flex-start}dialog .head{margin-bottom:10px}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--sheet);padding:10px 16px;border-radius:3px;display:none;max-width:90vw;z-index:9}#toast.on{display:block}
 #tip{position:fixed;pointer-events:none;background:var(--sheet);border:1px solid var(--ink2);padding:8px 10px;font-size:12.5px;z-index:9}
 svg text{fill:var(--ink2);font-size:12px}
@@ -114,6 +115,7 @@ svg text{fill:var(--ink2);font-size:12px}
 
 /* The details are beside the list if there is space for both. */
 @media(min-width:1600px){body:has(dialog.beside[open]){grid-template-columns:212px minmax(0,1fr) 580px}dialog.beside{position:sticky;top:0;width:100%}}
+@media(min-width:1100px){td:first-child{min-width:190px}details td:first-child{min-width:0}}
 @media(max-width:1100px){.cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:800px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}main{padding:18px 18px 40px}h1{font-size:25px}
 #rail{position:static;height:auto;padding:0}.top{display:flex;justify-content:space-between;align-items:center;padding:10px 18px}#menu{display:inline-flex;min-height:44px;color:#fff;border-color:var(--rail-m)}#menu:hover{background:var(--rail-on)}

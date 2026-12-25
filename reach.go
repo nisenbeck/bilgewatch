@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"slices"
+	"strings"
 )
 
 // How other computers can get to a container. Docker knows only the published ports. A reverse proxy can publish a
@@ -27,6 +28,18 @@ func (c containerTarget) port() int {
 		}
 	}
 	return portNone
+}
+
+// port also finds the port of a container that uses the network of a different container, for example of a VPN.
+func (inv *inventory) port(c containerTarget) int {
+	if id, ok := strings.CutPrefix(c.Inspect.HostConfig.NetworkMode, "container:"); ok {
+		i := slices.IndexFunc(inv.Containers, func(x containerTarget) bool { return x.Inspect.ID == id || x.Name == id })
+		if i < 0 {
+			return portNone
+		}
+		c = inv.Containers[i]
+	}
+	return c.port()
 }
 
 // applyReach calculates which containers and images of a host are open to the network.
@@ -68,7 +81,8 @@ func (a *App) setReach(id int64, choice string) error {
 
 // containersOf returns the containers of the targets that agree with a condition. The one that is the easiest to get to is first.
 func (a *App) containersOf(where string, args ...any) ([]map[string]any, error) {
-	return rows(a.db, `SELECT t.id target_id,c.id,c.name,c.running,c.exposed,COALESCE(r.port,0) port,COALESCE(r.choice,'') choice FROM targets t
-		JOIN targets c ON c.host_id=t.host_id AND c.kind='container' AND c.present=1 AND (c.id=t.id OR t.kind='image' AND c.name IN(SELECT json_extract(j.value,'$.name') FROM json_each(t.containers) j))
-		LEFT JOIN reach r ON r.target_id=c.id WHERE t.present=1 AND `+where+` ORDER BY c.exposed DESC,c.running DESC,choice='internal',port DESC,c.name LIMIT 1000`, args...)
+	return rows(a.db, `WITH m AS MATERIALIZED (SELECT t.id,t.kind,t.host_id,t.containers FROM targets t WHERE t.present=1 AND `+where+`),
+		p(target_id,id) AS (SELECT id,id FROM m WHERE kind='container' UNION SELECT m.id,c.id FROM m CROSS JOIN json_each(m.containers) j CROSS JOIN targets c ON c.host_id=m.host_id AND c.kind='container' AND c.name=json_extract(j.value,'$.name') WHERE m.kind='image')
+		SELECT p.target_id,c.id,c.name,c.running,c.exposed,COALESCE(r.port,0) port,COALESCE(r.choice,'') choice FROM p JOIN targets c ON c.id=p.id
+		LEFT JOIN reach r ON r.target_id=c.id WHERE c.present=1 ORDER BY c.exposed DESC,c.running DESC,choice='internal',port DESC,c.name LIMIT 1000`, args...)
 }

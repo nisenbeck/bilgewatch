@@ -11,6 +11,9 @@ from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import expect, sync_playwright
 
 HERE = Path(__file__).parent
+BROWSER = os.environ.get("UI_BROWSER", "chromium")
+# Playwright can read the clipboard only in Chromium.
+clipboard = pytest.mark.skipif(BROWSER != "chromium", reason="no access to the clipboard")
 PAGES = {
     "dashboard": "#/",
     "map": "#/map",
@@ -78,7 +81,7 @@ def base():
 @pytest.fixture(scope="session")
 def browser():
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        b = getattr(p, BROWSER).launch()
         yield b
         b.close()
 
@@ -110,6 +113,12 @@ def open_page(browser, base, request):
     for c in contexts:
         c.close()
     assert not errors
+
+
+def refused(start, code):
+    """Firefox does not write a refused request to the console."""
+    if BROWSER != "firefox":
+        assert code in start.errors.pop()
 
 
 def rows(page):
@@ -149,7 +158,7 @@ def test_content_security_policy(open_page):
     assert page.evaluate("fetch('/').then(r => r.headers.get('content-security-policy'))").startswith("default-src 'none'; script-src 'self'")
 
 
-@pytest.mark.parametrize("name", ["Container settings", "New in 7 days", "Secrets", "Resolved in 7 days"])
+@pytest.mark.parametrize("name", ["Signs of an attack", "Container settings", "New in 7 days", "Secrets", "Resolved in 7 days"])
 def test_number_agrees_with_list(open_page, name):
     page = open_page()
     link, value = line(page, name)
@@ -167,11 +176,11 @@ def test_urgent_numbers_agree_with_lists(open_page):
     page.wait_for_selector("main .pager")
     assert rows(page) == number
     page = open_page()
-    expect(page.locator(".alarm")).to_contain_text("2 signs of an attack on tool")
+    expect(page.locator(".alarm")).to_contain_text("1 sign of an attack on tool")
     expect(page.locator(".alarm")).to_contain_text("/tmp/.x/miner")
     page.click('.alarm a:text-is("Examine")')
     page.wait_for_selector("main .pager")
-    assert rows(page) == 2
+    assert rows(page) == 1
 
 
 def test_menu_numbers(open_page):
@@ -230,6 +239,45 @@ def test_path_and_decision(open_page):
     expect(page.locator("main .route")).to_have_class("route maybe v")
     page = open_page("#/target/34", user="guest")
     assert page.locator("main select").count() == 0
+
+
+def test_decision_in_the_details(open_page):
+    for width in (1300, 1800):
+        page = open_page("#/findings", viewport={"width": width, "height": 900})
+        page.click('main a:text-is("CVE-2026-0001")')
+        choice = page.get_by_label("Your decision for shop-web-1")
+        for value in ("public", ""):
+            choice.select_option(value)
+            expect(page.locator("#toast.on")).to_have_text("The decision is saved.")
+            expect(page.locator("#toast.on")).to_be_visible()
+            expect(choice).to_be_focused()
+            expect(choice).to_have_value(value)
+            page.evaluate("document.getElementById('toast').className = ''")
+        expect(page.locator("main tr.sel")).to_contain_text("CVE-2026-0001")
+
+
+def test_form_after_the_details(open_page):
+    page = open_page("#/findings", viewport={"width": 1800, "height": 900})
+    page.click('main a:text-is("CVE-2026-0002")')
+    page.keyboard.press("Escape")
+    page.goto(page.url.split("#")[0] + "#/target/9")
+    page.click('main button:has-text("Exclude")')
+    assert page.evaluate("document.querySelector('dialog').matches(':modal')")
+    assert page.locator("dialog").bounding_box()["width"] == 780
+
+
+def test_deleted_host_in_the_filter(open_page):
+    page = open_page("#/findings")
+    number = page.locator('nav a:text-is("Findings")').get_attribute("data-n")
+    page.evaluate("localStorage.setItem('host', '99')")
+    page.reload()
+    expect(page.locator('nav a:text-is("Findings")')).to_have_attribute("data-n", number)
+    assert page.evaluate("localStorage.getItem('host')") is None
+
+
+def test_excluded_container_on_the_map(open_page):
+    page = open_page("#/map")
+    expect(page.locator('[data-node="t:12"]')).to_contain_text("Excluded")
 
 
 def test_scope_stays_after_reload(open_page):
@@ -333,6 +381,7 @@ def test_candidate_has_no_map_links(open_page):
     assert page.locator(".mapbtn").count() == 0
 
 
+@clipboard
 def test_copy_commands(open_page):
     page = open_page("#/actions?tab=stale", permissions=["clipboard-read", "clipboard-write"])
     page.click('main button:has-text("Copy")')
@@ -370,7 +419,7 @@ def test_reader_sees_no_controls(open_page, name):
     assert "did not load" not in page.inner_text("main")
     texts = page.locator("main button:not([data-sort]):not(.node)").all_inner_texts()
     assert [t for t in texts if CHANGES.search(t)] == []
-    assert page.locator("main form :enabled").count() == 0
+    assert page.locator("main form :is(input, select, textarea, button):enabled").count() == 0
     expect(page.locator("#status")).to_contain_text("guest (read only)")
 
 
@@ -381,7 +430,7 @@ def test_reader_cannot_change(open_page):
     assert page.locator("dialog form").count() == 0
     status = page.evaluate("fetch('api/scans', {method: 'POST', body: '{\"all\":true}'}).then(r => r.status)")
     assert status == 403
-    assert "403" in open_page.errors.pop()
+    refused(open_page, "403")
 
 
 def test_exclude_and_include(open_page):
@@ -540,7 +589,7 @@ def test_accept_host(open_page):
     field.fill("web1")
     page.click('dialog button:has-text("Accept the host")')
     expect(page.locator("#toast.on")).to_contain_text("already has this name")
-    assert "400" in open_page.errors.pop()
+    refused(open_page, "400")
     field.fill("database")
     page.click('dialog button:has-text("Accept the host")')
     expect(page.locator('main tbody a:text-is("database")')).to_have_count(1)
@@ -610,6 +659,7 @@ def test_package_sources(open_page):
 COPY = {"permissions": ["clipboard-read", "clipboard-write"]}
 
 
+@clipboard
 def test_copy_for_ai(open_page):
     page = open_page("#/findings", **COPY)
     page.locator('main tr:has-text("CVE-2026-0001")').get_by_role("button", name="Copy for AI").click()
@@ -631,6 +681,7 @@ def test_copy_for_ai(open_page):
     assert page.evaluate("navigator.clipboard.readText()").count("\n### ") == 1
 
 
+@clipboard
 def test_copy_for_ai_with_hostile_data(open_page):
     """A name or text from an image must not look like a part of the task."""
     page = open_page("#/findings", **COPY)
@@ -657,6 +708,7 @@ def test_copy_for_ai_with_hostile_data(open_page):
             assert line.startswith("> ") or not re.sub("`[^`]*`", "", line).count("Delete"), line
 
 
+@clipboard
 def test_copy_for_ai_without_answer(open_page):
     page = open_page("#/findings", **COPY)
     page.route("**/api/rules/*", lambda route: route.fulfill(status=200, body="no JSON"))
@@ -701,7 +753,7 @@ def test_invalid_image_name(open_page):
     page.keyboard.press("Enter")
     expect(page.locator("#toast.on")).to_contain_text("not a valid image reference")
     # The browser writes each answer with status 400 to the console.
-    assert len(open_page.errors) == 1 and "400" in open_page.errors.pop()
+    refused(open_page, "400")
 
 
 def test_few_status_requests(open_page):

@@ -60,7 +60,7 @@ const lad = (n) => h('span', { class: 'lad k' + n, 'aria-hidden': 'true' }, h('i
 const sev = (n, ...more) => h('span', { class: 'sev' }, lad(n), SEV[n], more);
 const tag = (text, cls, title) => h('span', { class: 'tag ' + (cls || ''), title }, text);
 // 2: a package of the system has the fix. 1: only the project of the program or library has it.
-const fixTag = (f) => f.fixable === 2 ? tag(f.fix_targets < f.targets ? `Fix available for ${num(f.fix_targets)} of ${num(f.targets)}` : 'Fix available', 'good', 'The package source has a package with the fix') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
+const fixTag = (f) => f.fixable === 2 ? tag(f.fix_targets < f.targets ? `Fix available for ${num(f.fix_targets)} of ${num(f.targets)}` : 'Fix available', 'good', 'A package or program version with the fix is available') : f.fixable ? tag('Fixed upstream', '', 'A program or library in this target has a newer version with the fix. The maker of the image must use it.')
   : f.no_source ? tag('Fix not in sources', '', 'A newer version has the fix, but this target does not get it with an update: the package sources of the host do not have it, or it is only in a newer release series.') : null;
 const kevTag = () => tag('Known attacks', 'flag', 'CISA KEV: attackers use this vulnerability');
 // The name of the host is only important if there is more than one host, and if the target is not the host itself.
@@ -100,9 +100,9 @@ function marks(c, unit = marksOf([c])) {
   const label = KEYS.map((k) => `${num(c[k])} ${k}`).join(', '), lower = total(c) - (c.critical || 0) - (c.high || 0);
   return h('div', { class: 'strip', role: 'img', 'aria-label': label, title: `${label}. ${markText(unit)} that is critical or high.` },
     [['critical', 4, 22], ['high', 3, 16]].map(([k, s, high]) => c[k] ? h('i', { style: `width:${Math.ceil(c[k] / unit) * 5 - 2}px;height:${high}px;background:repeating-linear-gradient(90deg,var(--s${s}) 0 3px,transparent 3px 5px)` }) : null),
-    lower ? h('span', { class: 'm' }, `${c.critical || c.high ? '+ ' : ''}${num(lower)} lower`) : null);
+    lower ? h('span', { class: 'm' }, c.critical || c.high ? `+ ${num(lower)} other` : `${num(lower)} of lower severity`) : null);
 }
-const marksCol = (items) => { const unit = marksOf(items); return { h: markText(unit), desc: 1, title: 'The marks are critical and high findings. A click sorts by the number of all findings.', s: (x) => x.last_scan_at === 0 ? null : total(x), f: (x) => x.last_scan_at === 0 ? h('span', { class: 'm' }, 'No scan yet') : marks(x, unit) }; };
+const marksCol = (items) => { const unit = marksOf(items); return { h: markText(unit), id: 'marks', desc: 1, title: 'The marks are critical and high findings. A click sorts by the number of all findings.', s: (x) => x.last_scan_at === 0 ? null : total(x), f: (x) => x.last_scan_at === 0 ? h('span', { class: 'm' }, 'No scan yet') : marks(x, unit) }; };
 const sevLegend = (c) => h('div', { class: 'legend' }, KEYS.map((k, i) => (k !== 'unknown' || c[k]) ? sev(4 - i, h('b', {}, num(c[k]))) : null));
 
 // A click on a header sorts: first click, reverse, then the standard order again.
@@ -127,9 +127,9 @@ function table(cols, items, opt = {}) {
   const box = h('div', { class: 'scroll' }), id = opt.id && location.hash.split('?')[0] + ' ' + opt.id;
   let state = opt.q ? { key: opt.q.get('sort'), dir: opt.q.get('dir') || 'asc' } : sorted.get(id) || {};
   const draw = () => {
-    const col = !opt.q && cols.find((c) => c.h === state.key);
+    const col = !opt.q && cols.find((c) => (c.id || c.h) === state.key);
     const th = (c) => {
-      const key = opt.q ? c.k : c.s && c.h, on = key && state.key === key;
+      const key = opt.q ? c.k : c.s && (c.id || c.h), on = key && state.key === key;
       if (!key) return h('th', { class: c.n ? 'n' : '', scope: 'col', title: c.title }, c.h || h('span', { class: 'vh' }, c.label || 'Action'));
       const click = () => {
         const first = c.n || c.desc ? 'desc' : 'asc';
@@ -172,12 +172,12 @@ function setQuery(changes) {
 // ---- Dashboard ----
 function trend(data) {
   if (data.length < 2) return h('div', { class: 'empty' }, 'The trend starts on the second day with data.');
-  const W = 620, H = 190, L = 44, R = 92, T = 12, B = 24;
+  const W = 430, H = 180, L = 44, R = 92, T = 12, B = 24;
   const series = [['critical', 'Critical', 4], ['high', 'High', 3]];
   const top = Math.max(4, ...data.flatMap((d) => [d.critical, d.high]));
   const mag = 10 ** Math.floor(Math.log10(top / 4)), step = [1, 2, 5, 10].map((x) => x * mag).find((x) => x * 4 >= top);
   const x = (i) => L + (W - L - R) * i / (data.length - 1), y = (v) => T + (H - T - B) * (1 - v / (step * 4));
-  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img', 'aria-label': 'Open critical and high findings per day' });
+  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', style: 'max-width:600px;display:block', role: 'img', 'aria-label': 'Open critical and high findings per day' });
   for (let i = 0; i < 5; i++) svg.append(h('line', { x1: L, x2: W - R, y1: y(i * step), y2: y(i * step), stroke: i ? 'var(--line)' : 'var(--off)' }), h('text', { x: L - 8, y: y(i * step) + 4, 'text-anchor': 'end' }, num(i * step)));
   svg.append(h('text', { x: L, y: H - 6 }, day(data[0].day)), h('text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(data.at(-1).day)));
   const cross = h('line', { y1: T, y2: H - B, stroke: 'var(--off)', visibility: 'hidden' });
@@ -218,14 +218,15 @@ async function dashboard() {
   const [s, { problems }, apt] = await Promise.all([api('summary' + view()), api('status'), api('updates')]), c = s.counts, t = s.targets;
   const security = apt.filter((x) => onHost({ host_id: x.id })).map((x) => waiting(x).filter((u) => u.security).length).filter(Boolean);
   const unknown = apt.filter((x) => onHost({ host_id: x.id }) && listProblem(x)).length;
-  const signs = c.compromise ? (await api('findings' + view({ class: 'compromise', group: '' }))).items : [], rules = new Set(signs.map((f) => f.rule)), places = new Map(signs.map((f) => [f.target_id, f]));
+  // Only signs with a high severity are an alarm. The other ones are often harmless.
+  const signs = c.compromise ? (await api('findings' + view({ class: 'compromise', group: '', sev: '4,3' }))).items : [], rules = new Set(signs.map((f) => f.rule)), places = new Map(signs.map((f) => [f.target_id, f]));
   const line = (l, v, d, href) => h('li', {}, h('div', { class: 'led' }, h('a', { href }, l), h('b', {}, num(v))), h('div', { class: 'm' }, d));
   const first = signs[0], files = signs.map((f) => f.pkg || f.location).filter(Boolean);
   return [
     head('Dashboard', h('span', { class: 'm' }, `${me.last_finished ? `Last scan ${ago(me.last_finished)}. ` : ''}${count(t.total, 'target')}.`), scanAll()),
-    first ? h('section', { class: 'alarm', 'aria-label': 'Signs of an attack' }, h('div', {}, h('h2', {}, `${count(c.compromise, 'sign')} of an attack ${places.size > 1 ? `on ${count(places.size, 'target')}` : `on ${first.target}${on(first)}`}`),
-      files.length ? h('span', { class: 'mono' }, files.slice(0, 3).join(', ')) : first.title, files.length > 3 ? ` and ${num(c.compromise - 3)} more` : '', '. Examine these first.'),
-    h('a', { class: 'btn', href: link('findings', { class: 'compromise', group: 'none' }) }, 'Examine'), rules.size === 1 ? aiBtn(first.rule) : null) : null,
+    first ? h('section', { class: 'alarm', 'aria-label': 'Signs of an attack' }, h('div', {}, h('h2', {}, `${signs.length > 49 ? '50 or more signs' : count(signs.length, 'sign')} of an attack ${places.size > 1 ? `on ${signs.length > 49 ? `${places.size} or more targets` : count(places.size, 'target')}` : `on ${first.target}${on(first)}`}`),
+      files.length ? h('span', { class: 'mono' }, files.slice(0, 3).join(', ')) : first.title, files.length > 3 ? signs.length > 49 ? ' and more' : ` and ${num(signs.length - 3)} more` : '', '. Examine these first.'),
+    h('a', { class: 'btn', href: link('findings', { class: 'compromise', sev: '4,3', group: 'none' }) }, 'Examine'), rules.size === 1 ? aiBtn(first.rule) : null) : null,
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'cols' }, h('div', {},
       section('Act now', c.urgent ? h('a', { href: link('findings', { urgent: '1' }) }, `Show all ${num(c.urgent)}`) : null,
@@ -242,9 +243,9 @@ async function dashboard() {
         ], s.top_targets, { id: 'top', click: (x) => { location.hash = '#/target/' + x.id; }, empty: 'No findings.' }), h('p', {}, h('a', { href: '#/inventory' }, 'Show all targets'))),
       h('div', { class: 'grid pair' }, section('Critical and high, by day', null, trend(s.trend)), splitCard(s))),
     h('div', {},
-      problems.length ? h('section', { class: 'card', id: 'problems' }, h('h2', {}, 'Problems to check'), h('ul', { class: 'list' }, problems.map((p) => h('li', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => localStorage.setItem('host', '') }, p.link_text) : null)))) : null,
+      problems.length ? h('section', { class: 'card', id: 'problems' }, h('h2', {}, 'Problems to check'), h('ul', { class: 'list' }, problems.map((p) => h('li', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => { localStorage.setItem('host', ''); poll(); } }, p.link_text) : null)))) : null,
       h('section', { class: 'card', id: 'also' }, h('h2', {}, 'Also open'), h('ul', { class: 'list' },
-        c.compromise ? null : line('Signs of an attack', 0, t.unchecked ? `Not examined: ${count(t.unchecked, 'target')}` : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
+        line('Signs of an attack', c.compromise, c.compromise ? first ? 'Examine these first' : 'Medium severity, often harmless. Examine them' : t.unchecked ? `Not examined: ${count(t.unchecked, 'target')}` : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
         line('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : unknown ? `Not known for ${count(unknown, 'host')}` : 'No security updates are missing', '#/updates'),
         line('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
         line('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
@@ -258,7 +259,7 @@ async function dashboard() {
 // The list has only a summary for each finding, so the text is general. The details have the commands.
 function nextStep(f) {
   if (f.class === 'compromise') return ['Examine it', 'Do not delete it yet'];
-  if (f.fixable === 2) return ['Install the fix', f.fix_targets < f.targets ? `Fix for ${num(f.fix_targets)} of ${num(f.targets)} targets` : 'A package has the fix'];
+  if (f.fixable === 2) return ['Use the fix', f.fix_targets < f.targets ? `A fix for ${num(f.fix_targets)} of ${num(f.targets)} targets` : 'The details show how'];
   if (f.fixable) return ['Wait for a new image', 'Fixed upstream'];
   return f.no_source ? ['Change the release series', 'The fix is not in the sources'] : ['No fix yet', 'Wait, or remove the package'];
 }
@@ -380,16 +381,16 @@ const imageOf = (all, c) => all.find((t) => t.kind === 'image' && t.host_id === 
 const sum = (items) => Object.fromEntries([...KEYS, 'urgent'].map((k) => [k, items.reduce((s, x) => s + (x[k] || 0), 0)]));
 // Two hosts can have projects with the same name.
 const projectKey = (x) => (x.host_id ? x.host_id + '/' : '') + x.project;
-function projectsOf(all) {
+function projectsOf(all, excluded) {
   const m = new Map();
-  for (const c of all.filter((t) => t.kind === 'container' && t.project && t.enabled)) {
+  for (const c of all.filter((t) => t.kind === 'container' && t.project && (t.enabled || excluded))) {
     const key = projectKey(c);
     if (!m.has(key)) m.set(key, { key, name: c.project, project: c.project, host_id: c.host_id, workdir: c.workdir, containers: [], images: new Set() });
     const p = m.get(key), im = imageOf(all, c);
     p.containers.push(c); if (im) p.images.add(im);
     if (c.workdir !== p.workdir) p.workdir = ''; // Two different projects have the same name.
   }
-  return [...m.values()].map((p) => ({ ...p, images: [...p.images], ...sum([...p.images]) }));
+  return [...m.values()].map((p) => ({ ...p, images: [...p.images], last_scan_at: Math.max(0, ...[...p.images].map((i) => i.last_scan_at)), ...sum([...p.images]) }));
 }
 const projectLink = (x) => '#/project/' + encodeURIComponent(projectKey(x));
 async function projectPage({ id }) {
@@ -401,7 +402,7 @@ async function projectPage({ id }) {
     h('div', { class: 'm' }, h('a', { href: link('inventory', { tab: 'projects' }) }, 'Compose projects')),
     head(p.name, hostTag(p), h('a', { class: 'btn', href: link('map', { sel: 'p:' + p.key }) }, 'Show on the map')),
     h('div', { class: 'grid two' },
-      h('section', { class: 'card' }, h('h2', {}, `Open findings of the images: ${num(total(p))}`), marks(p), sevLegend(p), h('p', { class: 'm' }, p.urgent ? `${count(p.urgent, 'finding')} of the type "Act now".` : 'No finding is urgent.')),
+      h('section', { class: 'card' }, h('h2', {}, `Open findings of the images: ${num(total(p))}`), p.last_scan_at ? marks(p) : null, sevLegend(p), h('p', { class: 'm' }, !p.last_scan_at ? 'No scan yet.' : p.urgent ? `${count(p.urgent, 'finding')} of the type "Act now".` : 'No finding is urgent.')),
       h('section', { class: 'card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, 'Update this project' + on(p)), h('span', { class: 'sp' }), cmd ? copyBtn(() => cmd) : null), cmd ? h('pre', { class: 'cmdbox mono' }, cmd) : null,
         h('p', { class: 'm' }, !cmd ? 'There is no command, because the directory of the project is not clear.' : `The command ${built ? 'pulls and builds' : 'pulls'} the images again and starts all services of the project. Services that are stopped now also start.`))),
     h('div', { class: 'card' }, table([
@@ -442,7 +443,8 @@ async function mapPage({ q }) {
   // The same applies to the host filter: the map then shows the host of the selection.
   const picked = sel.startsWith('p:') ? { host_id: +(/^p:(\d+)\//.exec(sel)?.[1] || 0) } : every.find(chosen);
   const shown = picked && !onHost(picked) ? (t) => (t.host_id || 0) === picked.host_id : onHost;
-  const all = every.filter((t) => t.enabled && (shown(t) && (scope.value === 'all' || t.in_use) || chosen(t)));
+  // An excluded container still uses its image, and its port is still open.
+  const all = every.filter((t) => (t.enabled || t.kind === 'container') && (shown(t) && (scope.value === 'all' || t.in_use) || chosen(t)));
   const nodes = new Map(), edges = [], known = new Set();
   const add = (id, col, kind, title, sub, o) => { if (!nodes.has(id)) nodes.set(id, { id, col, kind, title, sub, ...o }); return id; };
   const join = (a, b, cls) => { const k = a + '\n' + b; if (!known.has(k)) { known.add(k); edges.push({ a, b, cls }); } };
@@ -452,7 +454,7 @@ async function mapPage({ q }) {
     items.slice(0, max).forEach(f);
     if (items.length > max) join(parent, add('more:' + parent, col, 'more', `${num(items.length - max)} more`, 'Show all', { more: parent }));
   };
-  const targetNode = (t, col) => add('t:' + t.id, col, { image: 'image', registry: 'image', dir: 'dir', container: 'container', host: 'host' }[t.kind], t.kind === 'container' ? t.service || t.name : t.name.split('/').pop(), !t.last_scan_at ? 'No scan yet' : t.kind === 'container' && !total(t) ? 'Settings are good' : brief(t), { t, sev: worst(t) });
+  const targetNode = (t, col) => add('t:' + t.id, col, { image: 'image', registry: 'image', dir: 'dir', container: 'container', host: 'host' }[t.kind], t.kind === 'container' ? t.service || t.name : t.name.split('/').pop(), !t.enabled ? 'Excluded' : !t.last_scan_at ? 'No scan yet' : t.kind === 'container' && !total(t) ? 'Settings are good' : brief(t), { t, sev: t.enabled ? worst(t) : null });
 
   // Each host has its own node, also if the host itself is excluded.
   const at = (t) => t.host_id ? ':' + t.host_id : '';
@@ -461,7 +463,7 @@ async function mapPage({ q }) {
     return t ? targetNode(t, 0) : add('host' + at(x), 0, 'host', x.host_id ? hostName(x.host_id) : 'Docker host', 'Docker');
   };
   for (const t of all.filter((x) => x.kind !== 'registry').sort((a, b) => a.host_id - b.host_id)) rootOf(t);
-  const projects = projectsOf(all);
+  const projects = projectsOf(all, true);
   for (const p of projects) join(rootOf(p), add('p:' + p.key, 1, 'project', p.name, count(p.containers.length, 'container'), { p, sev: worst(p) }));
   const used = new Set();
   for (const c of all.filter((t) => t.kind === 'container').sort((a, b) => a.host_id - b.host_id || (a.project || '~').localeCompare(b.project || '~') || b.running - a.running || a.name.localeCompare(b.name))) {
@@ -531,9 +533,10 @@ async function mapPage({ q }) {
   const spread = (items) => { // Keeps the order, removes overlaps, and stays near the wanted places.
     if (!items.length) return;
     items.sort((a, b) => a.want - b.want);
+    const half = (v) => Math.round(v / (ROW / 2)) * (ROW / 2); // Without small steps, more lines are straight.
     let last = -ROW;
-    for (const n of items) { n.y = Math.max(n.want, last + ROW); last = n.y; }
-    const off = Math.min(items[0].y, items.reduce((s, n) => s + n.y - n.want, 0) / items.length);
+    for (const n of items) { n.y = Math.max(half(n.want), last + ROW); last = n.y; }
+    const off = half(Math.min(items[0].y, items.reduce((s, n) => s + n.y - n.want, 0) / items.length));
     for (const n of items) n.y -= off;
   };
   for (const n of col(3)) { n.want = near(n.id, 'b', 'a'); if (n.want == null) { n.want = y; y += ROW; } }
@@ -576,9 +579,23 @@ async function mapPage({ q }) {
       const between = [...nodes.values()].filter((n) => n.col > a.col && n.col < b.col), free = (v) => v > 0 && !between.some((n) => v > n.y - 4 && v < n.y + CARD + 4);
       return [y, ...between.flatMap((n) => [n.y - 6, n.y + CARD + 6])].filter(free).sort((p, q) => Math.abs(p - y) - Math.abs(q - y))[0] ?? y;
     };
+    // Lines that go to different images must not lie on each other, so each group of lines has its own lane.
+    const groups = new Map(), lanes = new Map(), group = (e) => nodes.get(e.a).col === 2 ? e.b : e.a;
+    for (const e of links) {
+      const a = nodes.get(e.a), b = nodes.get(e.b);
+      if (b.col - a.col !== 1 || a.y === b.y) continue;
+      const k = a.col + group(e), g = groups.get(k) || { col: a.col, from: Infinity, to: -Infinity };
+      groups.set(k, Object.assign(g, { from: Math.min(g.from, a.y, b.y), to: Math.max(g.to, a.y, b.y) }));
+    }
+    for (const g of [...groups.values()].sort((p, q) => p.from - q.from)) {
+      if (!lanes.has(g.col)) lanes.set(g.col, []);
+      const used = lanes.get(g.col), i = used.findIndex((to) => to < g.from);
+      g.lane = i < 0 ? used.length : i; used[g.lane] = g.to;
+    }
+    const lane = (e, col) => { const g = groups.get(col + group(e)), n = lanes.get(col)?.length || 1; return g ? gap / 2 + (g.lane - (n - 1) / 2) * Math.min(7, (gap - 14) / n) : gap / 2; };
     const paths = links.map((e) => {
       const a = nodes.get(e.a), b = nodes.get(e.b), x1 = x(a) + w, x2 = x(b), y1 = a.y + CARD / 2, y2 = b.y + CARD / 2, on = lit.has(e.a) && lit.has(e.b), red = on && hot.has(e.a) && hot.has(e.b) && (e.a !== 'net' || e.cls === 'net');
-      const d = b.col - a.col > 1 ? `M${x1} ${y1}H${x1 + 14}V${across(a, b, y2)}H${x2 - 14}V${y2}H${x2}` : `M${x1} ${y1}H${x2 - gap / 2}V${y2}H${x2}`;
+      const d = b.col - a.col > 1 ? `M${x1} ${y1}H${x1 + 6}V${across(a, b, y2)}H${x2 - 6}V${y2}H${x2}` : `M${x1} ${y1}H${x1 + lane(e, a.col)}V${y2}H${x2}`;
       return h('path', { d, class: [e.cls, red ? 'hot' : lit.size ? (on ? 'on' : 'off') : ''].filter(Boolean).join(' ') });
     });
     const level = (p) => ['off', '', 'on', 'hot'].findIndex((c) => c ? p.classList.contains(c) : !/on|off|hot/.test(p.getAttribute('class')));
@@ -689,9 +706,9 @@ async function targetPage({ id, q }) {
   else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
     h('div', { class: 'm' }, h('a', { href: '#/inventory' }, 'Inventory'), ' / ', KIND[t.kind]),
-    head(t.name, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t),
+    h('div', { class: 'head' }, h('div', { class: 'title' }, h('h1', {}, t.name), h('div', {}, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.enabled ? null : tag('Excluded'))),
       onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Map') : null,
-      isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null, t.enabled ? null : tag('Excluded'),
+      isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null,
       ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
       me.admin && t.kind === 'registry' ? h('button', { onclick: act(async () => { if (confirm(`Delete ${t.name} and its results?`)) { await api('targets/' + id, 'DELETE'); location.hash = '#/inventory'; } }) }, 'Delete') : null,
       !me.admin || t.kind === 'candidate' ? null : h('button', { onclick: t.enabled ? () => excludeForm(t) : act(async () => { await api('targets/' + id, 'PATCH', { enabled: true }); reload(); }) }, t.enabled ? 'Exclude' : 'Include'),
@@ -706,7 +723,7 @@ async function targetPage({ id, q }) {
 
 function excludeForm(t) {
   const dlg = $('drawer'), reason = reasonField(), days = daysField();
-  const submit = act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: false, reason: reason.value, days: +days.value }); dlg.close(); toast('The target is excluded.'); render(); });
+  const submit = act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: false, reason: reason.value, days: +days.value }); dlg.close(); toast('The target is excluded.'); render(); poll(); });
   dialog('Exclude a target', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(); } },
     h('p', { style: 'margin:0' }, h('b', {}, t.name), on(t)), h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch does not scan this target until the end date, and its findings go out of all counts.'),
     h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Exclude the target'))));
@@ -739,7 +756,7 @@ function overview(d, x) {
   if (t.note) advice.push([false, t.note]);
   const layers = d.layers.filter((l) => l.total).sort((a, b) => b.total - a.total).slice(0, 4), unit = marksOf(layers, 36), way = d.reach[0];
   return h('div', { class: 'cols' }, h('div', {},
-    section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c), marks(c, marksOf([c], 100)),
+    section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c), marks(c, marksOf([c], innerWidth < 800 ? 45 : 100)),
       h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container and the programs in it. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`),
       layers.length > 1 ? [h('div', { class: 'm' }, `The layers with the most findings. ${markText(unit)}.`), layers.map((l) => h('a', { class: 'layer few', href: find({ layer: l.diff_id }) }, h('span', { class: 'm' }, l.idx + 1), h('span', {}, d.base && l.idx < d.base.layers ? h('span', { class: 'm' }, `From the base image ${d.base.name}`) : null, h('span', { class: 'mono cmd', title: l.command }, cleanCmd(l.command) || 'No build instruction available')), marks(l, unit)))] : null),
     section('What to do', null, advice.length ? h('ol', { class: 'steps' }, advice.sort((a, b) => b[0] - a[0]).map(([b, ...x]) => h('li', { class: b ? 'now' : '' }, x))) : h('p', { class: 'm' }, c.total ? 'Bilgewatch knows no step for the open findings. Wait for a fix.' : 'No steps are necessary.')),
@@ -902,13 +919,14 @@ const daysField = () => h('select', {}, [['30', '30 days'], ['90', '90 days'], [
 // The path from the network through a container. Bilgewatch knows the ports, but not the rules of a reverse proxy.
 // So the user can decide for each container. "maybe" is a dashed line.
 function routeOf(c, rest, all, vertical, changed) {
+  const box = vertical ? 'main' : 'drawer';
   const state = !c.running ? 'stopped' : c.exposed ? 'open' : c.choice === 'internal' ? 'internal' : c.port ? 'maybe' : 'closed';
   const text = { open: c.choice === 'public' ? 'You marked this container as public.' : 'Other computers can open a port of this container.', maybe: 'Only this server can open the port of the container. But a reverse proxy can make it public.',
     closed: 'The container publishes no port. Only a reverse proxy or a different container in its Docker network can open it.', internal: 'You marked this container as internal.', stopped: 'The container is stopped, so there is no path now.' }[state];
   const steps = [...(['open', 'maybe'].includes(state) ? [['Network', 'other computers', state]] : []), [h('a', { href: '#/target/' + c.id, onclick: closeDrawer }, c.name), 'container'], ...rest];
-  const choice = h('select', { onchange: act(async (e) => { await api('targets/' + c.id, 'PATCH', { reach: e.target.value }); toast('The decision is saved.'); changed(); }) },
+  const choice = h('select', { onchange: act(async (e) => { await api('targets/' + c.id, 'PATCH', { reach: e.target.value }); await changed(); toast('The decision is saved.'); $(box).querySelector('[data-reach]')?.focus(); }), 'data-reach': '' },
     [['', 'Not decided'], ['public', 'Public: other computers can open it'], ['internal', 'Internal: other computers cannot open it']].map(([v, l]) => h('option', { value: v, selected: v === c.choice }, l)));
-  vertical ||= innerWidth < 800 || steps.map(([x]) => x.textContent ?? x).join('').length > 60;
+  vertical ||= innerWidth < 800 || steps.reduce((n, [x, y]) => n + 26 + Math.max(66, 7.6 * (x.textContent ?? x).length, 6.6 * y.length), 0) > (innerWidth < 1600 ? 720 : 520);
   return [h('ol', { class: `route ${state}${vertical ? ' v' : ''}` }, steps.map(([name, what, cls]) => h('li', { class: cls }, h('b', {}, name), h('span', { class: 'm' }, what)))),
     h('p', { class: 'm' }, text, all > 1 ? ` ${num(all)} containers are affected. This one is the easiest to open.` : ''), me.admin ? h('label', { class: 'f' }, h('span', { class: 'm' }, 'Your decision for ' + c.name), choice) : null];
 }
@@ -916,9 +934,9 @@ const closeDrawer = () => { if ($('drawer').open) $('drawer').close(); };
 function ruleRoute(r, list, again) {
   if (!['vuln', 'container'].includes(r.class) || !list.length) return null;
   const c = r.containers.find((x) => list.some((f) => f.target_id === x.target_id)), f = list.find((x) => x.target_id === c?.target_id);
-  if (!c) return section('How an attacker gets there', null, h('p', { class: 'm' }, list.some((x) => x.kind === 'host') ? 'The package is on a host. Bilgewatch does not know which programs of a host other computers can open.' : 'No container uses the affected images, so there is no path now.'));
+  if (!c) return section('How an attacker gets there', null, h('p', { class: 'm' }, list.some((x) => ['host', 'dir'].includes(x.kind)) ? 'The package is on a host and not in a container. Bilgewatch does not know which programs of a host other computers can open.' : 'No container uses the affected images, so there is no path now.'));
   const end = r.class === 'container' ? ['Setting', r.title] : [f.pkg + ' ' + f.installed, f.fixed ? 'fixed in ' + f.fixed : 'no fix'];
-  return section(c.exposed ? 'How an attacker gets there' : 'How an attacker could get there', null, routeOf(c, [...(f.kind === 'image' ? [[h('a', { href: '#/target/' + f.target_id, onclick: closeDrawer }, f.target), 'image']] : []), end], r.containers.filter((x) => list.some((y) => y.target_id === x.target_id)).length, false, again),
+  return section(c.exposed ? 'How an attacker gets there' : 'How an attacker could get there', null, routeOf(c, [...(f.kind === 'image' ? [[h('a', { href: '#/target/' + f.target_id, onclick: closeDrawer }, f.target), 'image']] : []), end], new Set(r.containers.filter((x) => list.some((y) => y.target_id === x.target_id)).map((x) => x.id)).size, false, again),
     r.class === 'vuln' ? h('p', { class: 'm' }, 'Bilgewatch does not know if the program in the container uses the affected part of the package.') : null);
 }
 // The steps depend on where the fix is: in the registry, in the package sources of a host, or only with the maker.
@@ -931,7 +949,8 @@ function ruleSteps(r, list) {
   const build = system.filter((f) => f.kind === 'image' && f.origin === 'local'), hosts = system.filter((f) => f.kind === 'host'), dirs = system.filter((f) => f.kind === 'dir'), wait = system.filter((f) => ['image', 'registry'].includes(f.kind) && !pull.includes(f) && !build.includes(f));
   const upstream = list.filter((f) => f.fixed && !system.includes(f)), source = list.filter((f) => !f.fixed && f.status.startsWith('fixed in ')), none = list.filter((f) => !f.fixed && !source.includes(f));
   if (pull.length) out.push(h('p', {}, 'The registry has a newer image. Pull it and create the container again. The next scan shows if it has the fix.'), hostCommands('Command', perHost(one(pull), (xs) => xs.map((f) => 'docker pull ' + f.target).join('\n'))));
-  if (hosts.length) out.push(h('p', {}, `Install the package updates on ${names(hosts)}.`), hostCommand('sudo apt-get update && sudo apt-get upgrade --with-new-pkgs'));
+  if (hosts.length) out.push(h('p', {}, `Install the package updates on ${names(hosts)}. The command does not install packages on hold.`), hostCommand('sudo apt-get update && sudo apt-get upgrade --with-new-pkgs'),
+    hosts.some((f) => /^linux(-|$)/.test(f.pkg)) ? h('p', {}, 'Restart the host after a kernel update. If the new kernel is already installed, only the restart is missing.') : null);
   if (build.length) out.push(h('p', {}, `Build ${names(build)} again with a current base image.`));
   if (dirs.length) out.push(h('p', {}, `Update the program in ${names(dirs)}.`));
   if (wait.length) out.push(h('p', {}, `The package has a fix, but Bilgewatch knows no newer image of ${names(wait)}. Wait for a new image, or use a different tag.`));
@@ -955,13 +974,13 @@ async function openRule(id, ctx = {}) {
   const what = h('select', { required: true }, files.length > 1 && !ctx.pkg ? h('option', { value: '' }, 'Select a file or package') : null, files.map((p) => h('option', { value: p, selected: p === ctx.pkg }, 'Only ' + p)), h('option', { value: '*' }, 'All files and packages with this finding'));
   const submit = act(async () => {
     await api('ignores', 'POST', { rule: r.id, pkg: files.length ? what.value.replace(/^\*$/, '') : ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
-    dlg.close(); toast('The exception is active.'); render();
+    dlg.close(); toast('The exception is active.'); render(); poll();
   });
   const mine = ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id) : openF, steps = ruleSteps(r, mine), n = new Set(r.findings.map((f) => f.target_id)).size;
   const aiText = h('details', {}, h('summary', {}, 'Show the text for the AI agent')), again = async () => { await openRule(id, ctx); render(); };
   aiText.addEventListener('toggle', () => { if (aiText.children.length === 1) aiText.append(h('pre', { class: 'cmdbox mono', style: 'max-height:none', tabindex: '0' }, forAI(r, openF))); });
   dlg.replaceChildren(h('div', {},
-    h('div', { class: 'head' }, h('h1', {}, r.id), h('span', { class: 'sp' }), h('button', { onclick: () => dlg.close() }, 'Close')),
+    h('div', { class: 'head' }, h('h1', { tabindex: '-1' }, r.id), h('span', { class: 'sp' }), h('button', { onclick: () => dlg.close() }, 'Close')),
     h('p', { style: 'margin:0 0 10px' }, r.title), h('p', {}, r.findings.length ? h('span', { style: 'margin-right:14px' }, sev(Math.max(...r.findings.map((f) => f.sev)))) : null, r.kev ? kevTag() : null, r.kev_ransomware ? tag('Ransomware', 'bad') : null, tag(CLASS[r.class], r.class === 'compromise' ? 'flag' : '')),
     openF.length ? h('div', { class: 'head' }, aiBtn(r.id, null, r, 'p'), h('a', { class: 'btn', href: link('map', { cve: r.id }), onclick: closeDrawer }, 'Show on the map')) : null,
     ruleRoute(r, mine, again),
@@ -981,9 +1000,13 @@ async function openRule(id, ctx = {}) {
   // On a wide screen, the details of a list are beside the list. In all other cases, they are above the page.
   const beside = innerWidth >= 1600 && ['findings', 'target'].includes(route().page);
   if (!dlg.open) { dlg.classList.toggle('beside', beside); beside ? dlg.show() : dlg.showModal(); }
-  dlg.scrollTop = 0; mark(id + ' ' + (ctx.id || ''));
+  else if (!modal()) dlg.querySelector('h1').focus(); // Tells a screen reader that the details changed.
+  dlg.scrollTop = 0; dlg.dataset.key = id + ' ' + (ctx.id || ''); mark();
 }
-const mark = (key) => { for (const a of $('main').querySelectorAll('[data-rule]')) a.closest('tr')?.classList.toggle('sel', a.dataset.rule === key); };
+const mark = () => {
+  const key = $('drawer').open ? $('drawer').dataset.key : null;
+  for (const a of $('main').querySelectorAll('[data-rule]')) a.closest('tr')?.classList.toggle('sel', a.dataset.rule === key);
+};
 
 async function findings({ q }) { return [head('Findings'), await findingsList(q)]; }
 
@@ -1010,7 +1033,7 @@ async function packages({ q }) {
 async function hosts() {
   const d = await api('hosts'), change = (x, o) => act(async () => { await api('hosts/' + x.id, 'PATCH', o); await poll(); render(); });
   const remove = (x) => act(async () => { if (confirm(`Delete ${x.name} and all its results? Its agent cannot send reports after this.`)) { await api('hosts/' + x.id, 'DELETE'); await poll(); render(); } });
-  const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => localStorage.setItem('host', x.id) }, count(n, kind)) : count(n, kind);
+  const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => { localStorage.setItem('host', x.id); poll(); } }, count(n, kind)) : count(n, kind);
   const wait = d.items.filter((x) => x.state === 'pending'), active = d.items.filter((x) => x.state === 'active');
   return [head('Hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
     h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
@@ -1117,7 +1140,7 @@ function dialog(title, ...content) {
   const dlg = $('drawer');
   dlg.replaceChildren(h('div', {}, h('div', { class: 'head' }, h('h1', {}, title), h('span', { class: 'sp' }), h('button', { onclick: () => dlg.close() }, 'Close')), content));
   dlg.setAttribute('aria-label', title);
-  if (!dlg.open) dlg.showModal();
+  if (!modal()) { dlg.close(); dlg.classList.remove('beside'); dlg.showModal(); }
   return dlg;
 }
 async function addHost() {
@@ -1171,7 +1194,7 @@ async function exceptions() {
       { h: 'Applies to', s: (i) => i.target || 'All targets', f: (i) => [i.target || 'All targets', h('div', {}, hostTag(i)), i.pkg ? h('div', { class: 'm' }, i.pkg) : null] },
       { h: 'Reason', s: (i) => i.reason, f: (i) => i.reason }, { h: 'Added', desc: 1, s: (i) => i.created_at, f: (i) => [day(i.created_at), h('div', { class: 'm' }, i.created_by)] },
       { h: 'End date', c: 'nw', s: (i) => i.expires_at || null, f: (i) => i.expires_at ? day(i.expires_at) : 'None' }, { h: 'Findings', n: 1, s: (i) => i.findings, f: (i) => num(i.findings) },
-      me.admin && { h: '', f: (i) => h('button', { onclick: act(async () => { await api('ignores/' + i.id, 'DELETE'); render(); }) }, 'Remove') },
+      me.admin && { h: '', f: (i) => h('button', { onclick: act(async () => { await api('ignores/' + i.id, 'DELETE'); render(); poll(); }) }, 'Remove') },
     ].filter(Boolean), items, { id: 'ex', empty: 'No exceptions.' })),
     h('h2', { style: 'margin-top:24px' }, 'Excluded targets'), h('p', { class: 'sub' }, 'Bilgewatch does not scan these targets. To exclude one, open it in the inventory.'),
     h('div', { class: 'card' }, table([
@@ -1179,7 +1202,7 @@ async function exceptions() {
       { h: 'Reason', s: (t) => t.excluded_reason, f: (t) => t.excluded_reason || h('span', { class: 'm' }, 'No reason') },
       { h: 'Added', desc: 1, s: (t) => t.excluded_at || null, f: (t) => [day(t.excluded_at), h('div', { class: 'm' }, t.excluded_by)] },
       { h: 'End date', c: 'nw', s: (t) => t.excluded_until || null, f: (t) => t.excluded_until ? day(t.excluded_until) : 'None' },
-      me.admin && { h: '', f: (t) => h('button', { onclick: act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: true }); render(); }) }, 'Include') },
+      me.admin && { h: '', f: (t) => h('button', { onclick: act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: true }); render(); poll(); }) }, 'Include') },
     ].filter(Boolean), out, { id: 'out', empty: 'No excluded targets.' }))];
 }
 
@@ -1286,6 +1309,7 @@ async function render() {
   $('host').classList.toggle('on', !!(me.hosts?.length && host.value));
   $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, hostName(+host.value)), '.'), h('button', { onclick: () => { host.value = ''; $('main').focus(); } }, 'Show all hosts')) : null, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
+  mark();
   document.title = ($('main').querySelector('h1')?.textContent || '') + ' · Bilgewatch';
   if (path !== lastPath) {
     if (!modal()) closeDrawer(); // The details beside the list belong to the page before.
@@ -1305,6 +1329,7 @@ async function poll() {
   try {
     const s = await api('status' + view({ host: localStorage.getItem('host') || '' })), cur = s.running[0];
     me = s;
+    if (localStorage.getItem('host') && !host.value) { localStorage.removeItem('host'); return poll(); } // The host of the filter does not exist now.
     menuNumbers();
     if (cur || s.queued || s.reading) wait = 10000;
     $('status').replaceChildren(...[

@@ -20,9 +20,13 @@ type containerInspect struct {
 	Name, Image     string
 	AppArmorProfile string
 	State           struct{ Status string }
-	Config          struct{ Image, User string }
-	HostConfig      struct {
+	Config          struct {
+		Image, User  string
+		ExposedPorts map[string]struct{} `json:",omitempty"`
+	}
+	HostConfig struct {
 		Privileged, ReadonlyRootfs    bool
+		PublishAllPorts               bool `json:",omitempty"`
 		NetworkMode, PidMode, IpcMode string
 		CapAdd, SecurityOpt           []string
 		PortBindings                  map[string][]struct{ HostIp, HostPort string }
@@ -71,6 +75,13 @@ func (c containerInspect) publicPorts() []string {
 				if s := host + " to " + port; !slices.Contains(out, s) {
 					out = append(out, s)
 				}
+			}
+		}
+	}
+	if c.HostConfig.PublishAllPorts { // "docker run -P"
+		for port := range c.Config.ExposedPorts {
+			if len(c.HostConfig.PortBindings[port]) == 0 {
+				out = append(out, "random port to "+port)
 			}
 		}
 	}

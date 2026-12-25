@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -491,7 +492,8 @@ func (r *agentReport) check(local bool) error {
 		if b, err := json.Marshal(c.Inspect); err != nil || len(b) > 256<<10 {
 			return fmt.Errorf("the settings of the container %.80q are too large", c.Name)
 		}
-		for port := range c.Inspect.HostConfig.PortBindings {
+		ports := slices.AppendSeq(slices.Collect(maps.Keys(c.Inspect.HostConfig.PortBindings)), maps.Keys(c.Inspect.Config.ExposedPorts))
+		for _, port := range ports {
 			if !dockerPort.MatchString(port) {
 				return fmt.Errorf("a port of the container %.80q is not valid", c.Name)
 			}

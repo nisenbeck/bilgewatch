@@ -127,7 +127,9 @@ func saveInventory(tx *sql.Tx, host int64, inv *inventory, ts int64) error {
 			host, c.Name, c.Hash, c.ImageName, c.Running, c.Project, c.Service, c.Workdir, c.Wanted, ts, ts); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT INTO reach(target_id,port) SELECT id,?3 FROM targets WHERE host_id=?1 AND kind='container' AND name=?2 ON CONFLICT DO UPDATE SET port=?3", host, c.Name, c.port()); err != nil {
+		// "Internal" was a decision about a container without a public port. If it gets one, the user must decide again.
+		if _, err := tx.Exec(`INSERT INTO reach(target_id,port) SELECT id,?3 FROM targets WHERE host_id=?1 AND kind='container' AND name=?2 ON CONFLICT DO UPDATE SET
+			choice=CASE WHEN choice='internal' AND port<>?4 AND ?3=?4 THEN '' ELSE choice END,port=?3`, host, c.Name, inv.port(c), portNetwork); err != nil {
 			return err
 		}
 	}
