@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" role="img" aria-labelledby="t d">
+<title id="t">Where the bilge is</title>
+<desc id="d">Cross-section of a ship with containers on the deck and in the hold. Below the hold, water collects in the bilge. A lamp lights it.</desc>
+<clipPath id="in"><path d="M238 104 C244 206 296 306 480 346 C664 306 716 206 722 104 Z"/></clipPath>
+<rect width="960" height="380" rx="10" fill="#0e3a41"/>
+<path d="M0 168 q20.0 -9 40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 t40 0 V370 q0 10 -10 10 H10 q-10 0 -10 -10 Z" fill="#1b515a"/>
+<path d="M238 104 C244 206 296 306 480 346 C664 306 716 206 722 104 Z" fill="#f1f5f4"/>
+<g clip-path="url(#in)">
+<rect x="230" y="221" width="500" height="130" fill="#17343a"/>
+<path d="M480 240 L330 350 H630 Z" fill="#ffd76a" opacity=".38"/>
+<path d="M240 290 q15.0 -6 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 V350 H240 Z" fill="#d9560f"/>
+<path d="M480 240 L330 350 H630 Z" fill="#ffd76a" opacity=".2"/>
+<path d="M230 221 H730" stroke="#10242a" stroke-width="6"/>
+</g>
+<path d="M238 104 C244 206 296 306 480 346 C664 306 716 206 722 104" fill="none" stroke="#10242a" stroke-width="10" stroke-linecap="round"/>
+<path d="M226 107 H734" stroke="#10242a" stroke-width="7" stroke-linecap="round"/>
+<g stroke="#f1f5f4" stroke-opacity=".45" stroke-width="3"><rect x="352" y="58" width="82" height="46" fill="#006468"/><path d="M369 67 v28"/><path d="M385 67 v28"/><path d="M401 67 v28"/><path d="M417 67 v28"/><rect x="438" y="58" width="82" height="46" fill="#6c8e9b"/><path d="M455 67 v28"/><path d="M471 67 v28"/><path d="M487 67 v28"/><path d="M503 67 v28"/><rect x="524" y="58" width="82" height="46" fill="#006468"/><path d="M541 67 v28"/><path d="M557 67 v28"/><path d="M573 67 v28"/><path d="M589 67 v28"/><rect x="309" y="122" width="82" height="46" fill="#6c8e9b"/><path d="M326 131 v28"/><path d="M342 131 v28"/><path d="M358 131 v28"/><path d="M374 131 v28"/><rect x="395" y="122" width="82" height="46" fill="#006468"/><path d="M412 131 v28"/><path d="M428 131 v28"/><path d="M444 131 v28"/><path d="M460 131 v28"/><rect x="481" y="122" width="82" height="46" fill="#006468"/><path d="M498 131 v28"/><path d="M514 131 v28"/><path d="M530 131 v28"/><path d="M546 131 v28"/><rect x="567" y="122" width="82" height="46" fill="#6c8e9b"/><path d="M584 131 v28"/><path d="M600 131 v28"/><path d="M616 131 v28"/><path d="M632 131 v28"/><rect x="352" y="172" width="82" height="46" fill="#006468"/><path d="M369 181 v28"/><path d="M385 181 v28"/><path d="M401 181 v28"/><path d="M417 181 v28"/><rect x="438" y="172" width="82" height="46" fill="#6c8e9b"/><path d="M455 181 v28"/><path d="M471 181 v28"/><path d="M487 181 v28"/><path d="M503 181 v28"/><rect x="524" y="172" width="82" height="46" fill="#006468"/><path d="M541 181 v28"/><path d="M557 181 v28"/><path d="M573 181 v28"/><path d="M589 181 v28"/></g>
+<path d="M464 238 a16 16 0 0 1 32 0 Z" fill="#f1f5f4"/><circle cx="480" cy="240" r="7" fill="#ffd76a"/>
+<g stroke="#d3e5e4" stroke-width="2" fill="none"><path d="M770 82 H616"/><path d="M770 176 H704"/><path d="M770 302 H540"/><path d="M196 244 H456"/></g>
+<g fill="#d3e5e4"><circle cx="616" cy="82" r="4"/><circle cx="540" cy="302" r="4"/><circle cx="456" cy="244" r="4"/></g>
+<g font-family="Archivo,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#d3e5e4"><text x="780" y="89">Deck</text><text x="780" y="183">Hold</text><text x="780" y="309" fill="#fff" font-weight="700" font-size="23">Bilge</text><text x="780" y="333" font-size="16">Water collects here</text>
+<text x="186" y="251" text-anchor="end" fill="#fff" font-weight="700" font-size="23">Bilge watch</text><text x="186" y="275" text-anchor="end" font-size="16">Finds the leak early</text></g>
+</svg>
