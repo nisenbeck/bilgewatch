@@ -99,7 +99,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 			if isOpen {
 				return next
 			}
-			return next + " If no proxy publishes the container, set it to \"internal\" on its page."
+			return next + " If no proxy publishes the container, mark it as internal."
 		}
 		var hole []evidence
 		var since int64

@@ -94,7 +94,7 @@ button.linkbtn{all:unset;color:var(--accent);cursor:pointer;text-decoration:unde
 .note{background:var(--ground);padding:12px 16px;margin-bottom:16px;overflow-wrap:anywhere}.note p{margin:0;max-width:95ch}
 .note.bad{color:inherit;font-weight:400;border-top:7px solid;border-image:repeating-linear-gradient(135deg,var(--s2) 0 6px,var(--ink) 6px 12px) 7}
 .note.filter{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.note.filter span{flex:1 1 200px}
-.issue{padding:18px 0!important}.issue h3{font-size:17px;font-weight:600;margin:0}.issue .head{margin:0 0 6px}.issue p{margin:0 0 8px}.issue .route{margin:12px 0 10px}
+li.issue{padding:18px 0!important}.issue h3{font-size:17px;font-weight:600;margin:0}.issue .head{margin:0 0 6px}.issue p{margin:0 0 8px}.issue .route{margin:12px 0 10px}
 .empty{color:var(--ink2);padding:18px 0}.card.empty{padding:14px 0 18px}
 .desc{white-space:pre-wrap;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:0}dt{color:var(--ink2)}dd{margin:0;overflow-wrap:anywhere}
 .cmdbox{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:190px;overflow:auto;background:var(--ground);padding:10px 12px}.cmd-card{margin-bottom:22px}.cmd-card .cmdbox+.head{margin-top:14px!important}code{background:var(--ground);padding:1px 4px}
@@ -118,6 +118,7 @@ svg text{fill:var(--ink2);font-size:12px}
 .mapinfo{border:0;background:var(--ground);padding:14px 18px;margin-bottom:22px;min-height:66px;display:grid;align-content:center;gap:6px}
 
 /* The details are beside the list if there is space for both. */
+@media(min-width:1280px){body:has(dialog.beside.narrow[open]){grid-template-columns:212px minmax(0,1fr) 440px}dialog.beside.narrow{position:sticky;top:0;width:100%}}
 @media(min-width:1600px){body:has(dialog.beside[open]){grid-template-columns:212px minmax(0,1fr) 580px}dialog.beside{position:sticky;top:0;width:100%}}
 @media(min-width:1100px){td:first-child{min-width:190px}details td:first-child{min-width:0}}
 @media(max-width:1100px){.cols{grid-template-columns:minmax(0,1fr)}}
@@ -131,3 +132,4 @@ td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left
 @media(forced-colors:active){.lad i,.strip i,.tag.flag,.alarm::before{forced-color-adjust:none}}
 .lead{font-size:18px;margin:4px 0 12px}
 @media print{#rail,#toast,#tip,.noprint,.note.filter,details{display:none!important}body{display:block;background:#fff}main{margin:0;padding:0;max-width:none}.card,.issue,tr{break-inside:avoid}h2,h3{break-after:avoid}.card:has(.issue){break-inside:auto}@page{margin:16mm}}
+table.fixed.slim{min-width:0}

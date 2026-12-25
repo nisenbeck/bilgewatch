@@ -146,7 +146,7 @@ function table(cols, items, opt = {}) {
       return h('th', { class: c.n ? 'n' : '', scope: 'col', title: c.title, style: opt.fixed && c.w ? 'width:' + c.w : null, 'aria-sort': on ? (state.dir === 'desc' ? 'descending' : 'ascending') : null },
         h('button', { class: 'sort', 'data-sort': key, onclick: click }, c.n ? null : c.h, h('span', { class: 'arrow', 'aria-hidden': 'true' }, on ? (state.dir === 'desc' ? '▼' : '▲') : ''), c.n ? c.h : null));
     };
-    box.replaceChildren(h('table', { class: opt.fixed ? 'fixed' : null }, h('thead', {}, h('tr', {}, cols.map(th))),
+    box.replaceChildren(h('table', { class: opt.fixed ? `fixed ${opt.fixed === true ? '' : opt.fixed}`.trim() : null }, h('thead', {}, h('tr', {}, cols.map(th))),
       h('tbody', {}, (col ? sortItems(items, col, state.dir) : items).map((it) => h('tr', opt.click ? { class: 'click', onclick: (e) => { if (!e.target.closest('a,button,input,select')) opt.click(it); } } : {},
         cols.map((c) => h('td', { class: (c.n ? 'n ' : '') + (c.c || '') }, cell(c, it))))))));
   };
@@ -234,10 +234,7 @@ async function dashboard() {
     h('a', { class: 'btn', href: link('findings', { class: 'compromise', sev: '4,3', group: 'none' }) }, 'Examine'), rules.size === 1 ? aiBtn(first.rule) : null) : null,
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'cols' }, h('div', {},
-      section('Issues', top.length ? h('a', { href: '#/issues' }, `Show all ${num(top.length)}`) : null, table([
-        { h: 'Issue', s: (x) => x.title, f: (x) => [h('b', {}, x.title), h('div', { class: 'm' }, x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)]))] },
-        { h: 'Severity', desc: 1, s: (x) => x.sev, f: (x) => sev(x.sev) }, { h: 'Where', s: (x) => x.target, f: (x) => [h('a', { href: '#/target/' + x.target_id }, x.target), ' ', x.kind === 'host' ? null : hostTag(x)] },
-      ], top.slice(0, 5), { id: 'issues', empty: 'No issues. No combination of the open findings gives an attacker a known way in.' })),
+      section('Issues', top.length ? h('a', { href: '#/issues' }, `Show all ${num(top.length)}`) : null, issueTable(top.slice(0, 5), { id: 'issues' })),
       section('Act now', c.urgent ? h('a', { href: link('findings', { urgent: '1' }) }, `Show all ${num(c.urgent)}`) : null,
         table([
           { h: 'Finding', s: (f) => f.rule, f: (f) => [ruleLink(f.rule), h('div', { class: 'm' }, pkgs(f.pkgs), ' on ', h('a', { href: allFindings({ rule: f.rule, urgent: '1' }) }, count(f.targets, 'target')))] },
@@ -267,26 +264,45 @@ async function dashboard() {
 }
 // ---- Issues ----
 const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', control: 'Control of the host', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
-const evidenceLink = (e) => h('a', { href: Object.keys(e.query || {}).length ? inTarget(e.target_id, e.query) : '#/target/' + e.target_id }, e.text);
-function issueRoute(x) {
+const evidenceLink = (e) => h('a', { href: Object.keys(e.query || {}).length ? inTarget(e.target_id, e.query) : '#/target/' + e.target_id, onclick: closeDrawer }, e.text);
+const evidenceList = (x) => x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)]);
+function issueRoute(x, vertical) {
   if (!x.reach) return null;
   const steps = [['Network', 'other computers', x.reach], [x.target, 'container']];
   if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
   else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
   else if (x.onward?.length) steps.push([count(x.onward.length, 'more container'), 'in the same Docker network']);
-  return h('ol', { class: `route ${x.reach}${innerWidth < 800 ? ' v' : ''}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
+  return h('ol', { class: `route ${x.reach}${vertical || innerWidth < 800 ? ' v' : ''}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
 }
-const issueItem = (x) => h('li', { class: 'issue', 'data-issue': x.id },
-  h('div', { class: 'head' }, sev(x.sev), h('h3', {}, x.title), h('span', { class: 'sp' }), h('span', { class: 'm' }, x.since ? 'Open since ' + day(x.since) : '')),
-  h('p', {}, h('a', { href: '#/target/' + x.target_id }, x.target), ' ', x.kind === 'host' ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x) }, x.project)) : null),
-  issueRoute(x), h('p', {}, x.text), x.onward?.length ? h('p', {}, `From there, an attacker can connect to ${pkgs(x.onward.map((o) => o.name).join(','))}, because they use the same Docker network (${[...new Set(x.onward.map((o) => o.network))].join(', ')}).`) : null, h('p', {}, h('b', {}, 'Next step: '), x.next),
-  h('p', { class: 'm' }, 'Evidence: ', x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)])));
+const issuePlace = (x) => h('p', {}, h('a', { href: '#/target/' + x.target_id, onclick: closeDrawer }, x.target), ' ', x.kind === 'host' ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x), onclick: closeDrawer }, x.project)) : null);
+// The path has less space in the details than on a page.
+const issueBody = (x, vertical) => [issueRoute(x, vertical), h('p', {}, x.text), x.onward?.length ? h('p', {}, `From there, an attacker can connect to ${pkgs(x.onward.map((o) => o.name).join(','))}, because they use the same Docker network (${[...new Set(x.onward.map((o) => o.network))].join(', ')}).`) : null,
+  h('p', {}, h('b', {}, 'Next step: '), x.next)];
+// The full text, for the report
+const issueItem = (x) => h('li', { class: 'issue' }, h('div', { class: 'head' }, sev(x.sev), h('h3', {}, x.title), h('span', { class: 'sp' }), h('span', { class: 'm' }, x.since ? 'Open since ' + day(x.since) : '')),
+  issuePlace(x), issueBody(x), h('p', { class: 'm' }, 'Evidence: ', evidenceList(x)));
+function openIssue(x) {
+  const decide = (reach, text) => h('button', { onclick: act(async () => { await api('targets/' + x.target_id, 'PATCH', { reach }); closeDrawer(); await render(); toast('The decision is saved.'); }) }, text);
+  $('drawer').replaceChildren(h('div', { class: 'issue' },
+    h('div', { class: 'head' }, h('h1', { tabindex: '-1' }, x.title), h('span', { class: 'sp' }), h('button', { onclick: closeDrawer }, 'Close')),
+    h('p', {}, sev(x.sev), h('span', { class: 'm' }, x.since ? '  Open since ' + day(x.since) : '')), issuePlace(x),
+    x.reach ? section(x.reach === 'open' ? 'How an attacker gets there' : 'How an attacker could get there', null, issueBody(x, true)) : section('What to do', null, issueBody(x)),
+    x.reach === 'maybe' && me.admin ? h('div', { class: 'acts' }, decide('internal', 'Mark as internal'), decide('public', 'Mark as public')) : null,
+    section('Evidence', null, h('ul', { class: 'list' }, x.evidence.map((e) => h('li', {}, evidenceLink(e)))))));
+  showDrawer('issue ' + x.id, 'Issue details', innerWidth >= 1280 && route().page === 'issues', 'narrow');
+}
+const issueTable = (list, opt) => table([
+  { h: 'Severity', w: '104px', desc: 1, s: (x) => x.sev, f: (x) => sev(x.sev) },
+  { h: 'Where', w: '30%', s: (x) => x.target, f: (x) => [h('b', {}, x.target), h('div', {}, x.kind === 'host' ? null : hostTag(x), x.reach === 'maybe' ? tag('Possibly open') : null)] },
+  { h: 'Issue', s: (x) => x.title, f: (x) => [h('a', { 'data-rule': 'issue ' + x.id, href: location.hash || '#/', onclick: (e) => { e.preventDefault(); openIssue(x); } }, x.title), h('div', { class: 'm' }, x.evidence.map((e) => e.text).join(', '))] },
+], list, { fixed: 'slim', click: openIssue, empty: 'No issues. No combination of the open findings gives an attacker a known way in.', ...opt });
 async function issues({ q }) {
-  const all = await api('issues' + view()), kind = q.get('kind') || '', list = all.filter((x) => (!kind || x.kind === kind) && (!q.get('sev') || String(x.sev) === q.get('sev')));
-  return [head('Issues', h('span', { class: 'm' }, count(all.length, 'open issue'))),
+  const all = await api('issues' + view()), kind = q.get('kind') || '', text = (q.get('q') || '').toLowerCase();
+  const list = all.filter((x) => (!kind || x.kind === kind) && (!q.get('sev') || String(x.sev) === q.get('sev')) && (!text || [x.target, x.project, x.title, hostName(x.host_id)].some((v) => v.toLowerCase().includes(text))));
+  return [head('Issues', h('span', { class: 'm' }, list.length < all.length ? `${num(list.length)} of ${count(all.length, 'open issue')}` : count(all.length, 'open issue'))),
     h('p', { class: 'sub2' }, 'An issue is a combination of findings that gives an attacker a way in or a way on. Correct the issues first. All other problems are in the ', h('a', { href: '#/findings' }, 'findings'), '.'),
-    all.length ? h('div', { class: 'filters' }, select('Type', 'kind', q, Object.keys(ISSUE).filter((k) => all.some((x) => x.kind === k)).map((k) => [k, ISSUE[k]])), select('Severity', 'sev', q, [4, 3, 2].map((n) => [String(n), SEV[n]]))) : null,
-    list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map(issueItem))) : h('div', { class: 'card empty' }, all.length ? 'No issue agrees with the filter.' : 'No issues. No combination of the open findings gives an attacker a known way in.')];
+    all.length ? h('div', { class: 'filters' }, search(q, 'Container, host or project'), select('Type', 'kind', q, Object.keys(ISSUE).map((k) => [k, all.filter((x) => x.kind === k).length]).filter(([, n]) => n).map(([k, n]) => [k, `${ISSUE[k]} (${n})`])), select('Severity', 'sev', q, [4, 3, 2].map((n) => [String(n), SEV[n]]))) : null,
+    h('div', { class: 'card' }, issueTable(list, { id: 'issues', ...(all.length ? { empty: 'No issue agrees with the filter.' } : {}) }))];
 }
 
 // ---- CIS Docker Benchmark ----
@@ -1078,12 +1094,15 @@ async function openRule(id, ctx = {}) {
       me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(); } },
         h('p', { class: 'm', style: 'margin:0' }, 'The finding goes out of the counts until the end date.'),
         h('label', { class: 'f' }, 'Reason', reason), files.length ? h('label', { class: 'f' }, 'File or package', what) : null, h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception')))) : null)));
-  dlg.setAttribute('aria-label', 'Finding details');
-  // On a wide screen, the details of a list are beside the list. In all other cases, they are above the page.
-  const beside = innerWidth >= 1600 && ['findings', 'target'].includes(route().page);
-  if (!dlg.open) { dlg.classList.toggle('beside', beside); beside ? dlg.show() : dlg.showModal(); }
+  showDrawer(id + ' ' + (ctx.id || ''), 'Finding details', innerWidth >= 1600 && ['findings', 'target'].includes(route().page));
+}
+// On a wide screen, the details of a list are beside the list. In all other cases, they are above the page.
+function showDrawer(key, label, beside, narrow) {
+  const dlg = $('drawer');
+  dlg.setAttribute('aria-label', label);
+  if (!dlg.open) { dlg.classList.toggle('beside', beside); dlg.classList.toggle('narrow', !!narrow); beside ? dlg.show() : dlg.showModal(); }
   else if (!modal()) dlg.querySelector('h1').focus(); // Tells a screen reader that the details changed.
-  dlg.scrollTop = 0; dlg.dataset.key = id + ' ' + (ctx.id || ''); mark();
+  dlg.scrollTop = 0; dlg.dataset.key = key; mark();
 }
 const mark = () => {
   const key = $('drawer').open ? $('drawer').dataset.key : null;

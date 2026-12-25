@@ -982,23 +982,44 @@ def test_agent_with_an_available_update(open_page):
 
 def test_issues(open_page):
     page = open_page("#/issues")
-    assert page.locator(".issue").count() > 1
-    entry = page.locator('[data-issue="entry-8"]')
-    assert "An attacker can get into the container" in entry.inner_text()
-    assert entry.locator(".route.open li").count() == 3
+    every = page.locator("main tbody tr").count()
+    assert every > 1
     page.get_by_label("Type").select_option("attack")
-    expect(page.locator(".issue")).to_have_count(1)
-    page.goto(page.url.split("#")[0] + "#/issues")
-    page.locator('[data-issue="entry-8"]').get_by_role("link", name="urgent CVE").click()
-    page.wait_for_selector("[data-rule]")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    page.get_by_label("Type").select_option("")
+    expect(page.locator("main tbody tr")).to_have_count(every)
+    page.locator('main tbody tr:has-text("shop-web-1") [data-rule]').click()
+    panel = page.locator("dialog[open]")
+    expect(panel).to_contain_text("An attacker can get into the container")
+    expect(panel).to_contain_text("From there, an attacker can connect to shop-cache-1")
+    expect(panel.locator(".route.open li")).to_have_count(3)
+    # The list stays usable beside the details.
+    assert not page.evaluate("document.getElementById('drawer').matches(':modal')")
+    assert page.evaluate("document.getElementById('main').getBoundingClientRect().right <= document.getElementById('drawer').getBoundingClientRect().left + 1")
+    expect(page.locator("tr.sel")).to_contain_text("shop-web-1")
+    page.locator('main tbody tr:has-text("shop-cache-1") [data-rule]').click()
+    expect(page.locator("tr.sel")).to_contain_text("shop-cache-1")
+    page.locator('main tbody tr:has-text("shop-web-1") [data-rule]').click()
+    panel.get_by_role("link", name="urgent CVE").click()
+    page.wait_for_selector("main .pager")
     assert "target/2" in page.url and "urgent=1" in page.url
+    expect(page.locator("dialog[open]")).to_have_count(0)
 
 
-def test_issue_shows_the_way_to_other_containers(open_page):
+def test_issue_with_a_decision(open_page):
     page = open_page("#/issues")
-    entry = page.locator('[data-issue="entry-8"]')
-    expect(entry).to_contain_text("From there, an attacker can connect to shop-cache-1")
-    expect(entry.locator(".route li")).to_have_count(3)
+    row = page.locator('main tbody tr:has-text("shop-cache-1")')
+    expect(row).to_contain_text("Possibly open")
+    row.locator("[data-rule]").click()
+    page.get_by_role("button", name="Mark as internal").click()
+    expect(row).to_have_count(0)
+
+
+def test_issue_on_a_phone(open_page):
+    page = open_page("#/issues", viewport={"width": 390, "height": 800})
+    page.locator('main tbody tr:has-text("shop-web-1") [data-rule]').click()
+    assert page.evaluate("document.getElementById('drawer').matches(':modal')")
+    expect(page.locator("dialog .route.v")).to_be_visible()
 
 
 def test_benchmark(open_page):
