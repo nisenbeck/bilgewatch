@@ -610,7 +610,7 @@ func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
 		out["local"], err = a.localHost()
 	}
 	if err == nil && a.cfg.AgentURL != "" {
-		out["update"], err = agentCommand(a.cfg.AgentURL, "update")
+		out["update"], err = agentCommand(a.cfg.AgentURL, "", "update")
 	}
 	return out, err
 }
@@ -660,16 +660,17 @@ func (a *App) postHostCode(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err := a.writeAuth(); err != nil {
 		return nil, err
 	}
-	cmd, err := agentCommand(a.cfg.AgentURL, "install "+a.cfg.AgentURL+" "+code)
+	cmd, err := agentCommand(a.cfg.AgentURL, "echo "+code+" | ", "install "+a.cfg.AgentURL)
 	return map[string]any{"until": until, "minutes": codeMinutes, "command": cmd}, err
 }
 
 // agentCommand loads the agent, compares its checksum and starts it. The checksum comes from this program
 // and not from the ingest, so a changed ingest cannot give a different file to a server.
 // It works in the home directory: other users can write to /tmp, or programs cannot start there.
-func agentCommand(url, args string) (string, error) {
+// The code goes through input: other users can see the arguments of a command, and sudo writes them to its log.
+func agentCommand(url, input, args string) (string, error) {
 	hash, err := selfHash()
-	return fmt.Sprintf("cd ~ && curl -fsSo %[1]s %[2]s/agent/%[1]s && echo '%[3]s  %[1]s' | sha256sum -c && chmod +x %[1]s && sudo ./%[1]s %[4]s", "bilgewatch-agent", url, hash, args), err
+	return fmt.Sprintf("cd ~ && curl -fsSo %[1]s %[2]s/agent/%[1]s && echo '%[3]s  %[1]s' | sha256sum -c && chmod +x %[1]s && %[4]ssudo ./%[1]s %[5]s", "bilgewatch-agent", url, hash, input, args), err
 }
 
 var selfHash = sync.OnceValues(func() (string, error) { return fileHash("/proc/self/exe") })

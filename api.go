@@ -641,7 +641,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	v["refs"] = json.RawMessage(v["refs"].(string))
-	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,l.idx layer_idx,l.command layer_command
+	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.os,t.image_name,t.containers,t.project,t.service,t.workdir,t.origin,t.update_state,l.idx layer_idx,l.command layer_command
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
 		GROUP BY f.id ORDER BY t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
 	return v, err

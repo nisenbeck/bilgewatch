@@ -44,6 +44,12 @@ Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also 
 
 Führt die Distribution eine CVE nur als Medium, zählt sie trotzdem als dringend, wenn der allgemeine CVSS-Wert mindestens 9 beträgt und die Angriffswahrscheinlichkeit ab 10 % liegt.
 
+### Copy for AI
+
+Jedes Finding hat den Knopf "Copy for AI". Er kopiert es als Markdown, um es in Claude Code oder ein ähnliches Werkzeug einzufügen. Enthalten sind die Beschreibung und alle betroffenen Server, Images, Container, Compose-Projekte und Pakete, in der Zeile eines einzelnen Ziels nur dieses. Der Auftrag darin verlangt, nur lesend zu untersuchen, eine Lösung vorzuschlagen und erst nach ausdrücklicher Bestätigung etwas zu ändern.
+
+Das ist eine Anweisung, keine technische Sperre. Wer sichergehen will, startet das Werkzeug im Planungsmodus oder ohne Schreibrechte. Texte aus Images und Datenbanken könnten von einem Angreifer stammen, sie sind deshalb als Daten markiert. Mit dem Einfügen gehen Servernamen und Pfade an den Anbieter der KI.
+
 ### Unbenutzte Volumes
 
 "Clean up" unter Actions zeigt auch Volumes, die kein Container benutzt. Volumes ohne eigenen Namen legt Docker für viele Images automatisch an, zum Beispiel für jede Testdatenbank, und sie bleiben nach dem Löschen des Containers liegen. Benannte Volumes stehen einzeln in der Liste. Vor dem Löschen immer den Inhalt prüfen, denn auch ein gestopptes Projekt kann sein Volume noch brauchen. Die Größen fragt der Agent höchstens alle zwölf Stunden ab, weil Docker dafür alle Dateien liest.
@@ -116,6 +122,7 @@ Damit lädt der vorhandene Timer `apt-daily` einmal am Tag die Listen, installie
 - "On hold" sind Pakete mit `apt-mark hold` oder Versionen, die eine Regel in `/etc/apt/preferences.d` verhindert. Regeln in der einzelnen Datei `/etc/apt/preferences` sieht der lokale Agent nicht. Sie zählen nicht als fehlend.
 - "Without a source" sind Pakete, die in keiner Quelle mehr stehen, meist Reste eines älteren Release. Ihre Schwachstellen behebt kein Update, auch wenn Debian einen Fix nennt. Die Übersicht des Hosts zählt unter "Recommended steps" auf, welche dieser Pakete Findings verursachen. Was niemand mehr braucht, entfernt `apt-get autoremove --purge`, den Rest einzeln prüfen. Selbst installierte `.deb`-Dateien stehen ebenfalls dort.
 - Bei den Schwachstellen eines Servers gilt ein Fix nur dann als verfügbar, wenn die Paketquellen des Servers ihn anbieten. Gibt es ihn nur in der Distribution, steht dort "Fix not in sources" und im Detail die Version.
+- "Package sources" zeigt für jede Paketquelle, wann sie zuletzt geantwortet hat. "No answer" heißt, dass apt es danach noch einmal versucht hat, aber seit mehr als einem Tag nichts mehr von ihr bekommt. Das meldet auch das Dashboard, denn von dort fehlen dann unbemerkt neue Updates. "Too old" heißt, dass die Quelle zwar antwortet, ihr Anbieter sie aber nicht mehr pflegt. Quellen, die noch nie geantwortet haben, kennt Bilgewatch nicht. Übertragen wird nur der Name des Servers, nicht die ganze Adresse, weil darin ein Schlüssel stehen kann.
 - "Restart needed" heißt, dass ein neuerer Kernel installiert ist als der, der gerade läuft. Erst ein Neustart aktiviert ihn. Ob einzelne Dienste noch alte Bibliotheken benutzen, erkennt Bilgewatch nicht.
 - "Without a package" sind Programme unter `/usr/local` und `/opt`, die zu keinem Paket gehören. apt aktualisiert sie nicht. Skripte stehen nicht in der Liste.
 - Updates, die Ubuntu erst an einen Teil der Rechner verteilt, erscheinen, sobald sie für alle freigegeben sind.
@@ -157,7 +164,7 @@ server {
 }
 ```
 
-Neue Server brauchen keine Änderung an nginx. Unter Hosts auf "Add host" klicken und den angezeigten Befehl auf dem Server ausführen. Er lädt den Agenten, vergleicht die Prüfsumme und installiert ihn. Danach erscheint der Server auf der Seite und wartet auf die Freigabe. Der Code im Befehl gilt 15 Minuten und nur einmal.
+Neue Server brauchen keine Änderung an nginx. Unter Hosts auf "Add host" klicken und den angezeigten Befehl auf dem Server ausführen. Er lädt den Agenten, vergleicht die Prüfsumme und installiert ihn. Danach erscheint der Server auf der Seite und wartet auf die Freigabe. Der Code im Befehl gilt 15 Minuten und nur einmal. Er taucht weder in der Prozessliste noch im Protokoll von sudo auf.
 
 Beim ersten Lauf mit Docker lädt der Agent Trivy und Syft von Bilgewatch, zusammen etwa 260 MB. Für jedes Image braucht er vorübergehend dessen Größe an Plattenplatz, bei Images mit Java kommen einmalig rund 1,6 GB für eine Datenbank dazu.
 

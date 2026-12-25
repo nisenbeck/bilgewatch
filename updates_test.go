@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,5 +238,43 @@ func TestKernelSourceName(t *testing.T) {
 	}
 	if got := string(kernelSourceName([]byte(old), kernel)); got != old {
 		t.Fatal(got)
+	}
+}
+
+func TestRepositories(t *testing.T) {
+	d := t.TempDir()
+	write := func(name, text string) string {
+		p := filepath.Join(d, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	files := []string{
+		write("deb.debian.org_debian_dists_trixie_updates_InRelease", "Label: Debian\nDate: Fri, 25 Dec 2026 02:29:30 UTC\nValid-Until: Fri, 01 Jan 2027 02:29:30 UTC\n"),
+		write("deb.debian.org_debian_dists_trixie_updates_Release", "Label: twice\n"), write("deb.debian.org_debian_dists_trixie_updates_main_binary-amd64_Packages", ""),
+		write("apt.example.org_secret-key_x_Release", "Origin: Example\nSuite: stable\n"),
+	}
+	l := repositories(files, time.Now().Unix())
+	if len(l) != 2 || l[0].Late || time.Since(time.Unix(l[0].Seen, 0)) > time.Minute {
+		t.Fatalf("%+v", l)
+	}
+	l[0].Seen, l[1].Seen = 0, 0
+	if s := fmt.Sprint(l); s != "[{deb.debian.org trixie/updates Debian 1798165770 1798770570 0 false} {apt.example.org stable Example 0 0 0 false}]" {
+		t.Error(s)
+	}
+	// Two days later, apt tried it again, but the file is the same.
+	l = repositories(files, time.Now().Add(48*time.Hour).Unix())
+	u := &updateList{Time: now(), Sources: l}
+	if len(u.late()) != 2 || u.good() {
+		t.Errorf("%+v", l)
+	}
+	u.Sources[0].Late, u.Sources[1].Late = false, false
+	if !u.good() {
+		t.Error("the list is good")
+	}
+	u.Sources[0].Label = "a\x1b[2J" + strings.Repeat("x", 500)
+	if u.check(); len(u.Sources[0].Label) > 110 || controlChar.MatchString(u.Sources[0].Label) {
+		t.Errorf("%q", u.Sources[0].Label)
 	}
 }

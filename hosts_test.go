@@ -99,7 +99,7 @@ func (x *agentTest) admin(method, path, body string, code int) string {
 
 func (x *agentTest) code() string {
 	x.Helper()
-	m := regexp.MustCompile(`install https://agents.example.org ([A-Z0-9]{26})"`).FindStringSubmatch(x.admin("POST", "/api/hosts/codes", "", 200))
+	m := regexp.MustCompile(`echo ([A-Z0-9]{26}) \| sudo ./bilgewatch-agent install https://agents.example.org"`).FindStringSubmatch(x.admin("POST", "/api/hosts/codes", "", 200))
 	if m == nil {
 		x.Fatal("no code")
 	}

@@ -183,8 +183,8 @@ func uiData(a *App) error {
 	add(a.keepReport(3, agentReport{Token: "t3", Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
 	volumes := []*unusedVolumes{{Anonymous: 12, AnonymousSize: 3_000_000_000, Named: []volume{{"old_db", 700_000_000, n - 90*day}, {"new", -1, n}}}, {Anonymous: 0, Named: []volume{}}}
 	for id, l := range []*updateList{
-		{Time: n - 3600, Items: []aptUpdate{{Name: "curl", Installed: "8.14.1-2", Version: "8.14.1-2+deb13u2", Security: true}, {Name: "tzdata", Installed: "2026a-1", Version: "2026b-1"}}},
-		{Time: n - 9*day, Items: []aptUpdate{{Name: "docker-ce", Installed: "5:28.0.1-1~debian.13~trixie", Version: "5:29.1.3-1~debian.13~trixie", Held: true}, {Name: "openssl", Installed: "3.5.1-1", Version: "3.5.2-1~deb13u1", Security: true}}, Orphans: []orphan{{"libssl1.1", "1.1.1w-0+deb11u1"}}},
+		{Time: n - 3600, Items: []aptUpdate{{Name: "curl", Installed: "8.14.1-2", Version: "8.14.1-2+deb13u2", Security: true}, {Name: "tzdata", Installed: "2026a-1", Version: "2026b-1"}}, Sources: []repository{{Site: "deb.debian.org", Suite: "trixie", Label: "Debian", Signed: n - 34*day, Seen: n - 3600}, {Site: "deb.debian.org", Suite: "trixie-security", Label: "Debian-Security", Signed: n - day, Until: n + 6*day, Seen: n - 3600}}},
+		{Time: n - 9*day, Items: []aptUpdate{{Name: "docker-ce", Installed: "5:28.0.1-1~debian.13~trixie", Version: "5:29.1.3-1~debian.13~trixie", Held: true}, {Name: "openssl", Installed: "3.5.1-1", Version: "3.5.2-1~deb13u1", Security: true}}, Orphans: []orphan{{"libssl1.1", "1.1.1w-0+deb11u1"}}, Sources: []repository{{Site: "deb.debian.org", Suite: "trixie", Label: "Debian", Signed: n - 34*day, Seen: n - 9*day}, {Site: "download.example.org", Suite: "trixie", Label: "Docker CE", Signed: n - 40*day, Seen: n - 30*day, Late: true}}},
 	} {
 		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
 		add(a.keepUpdates(int64(id), agentReport{Token: []string{"", "t1"}[id], Updates: l, Inventory: &inventory{Volumes: volumes[id]}, Kernel: "6.12.1-amd64",

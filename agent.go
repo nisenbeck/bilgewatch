@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"compress/gzip"
@@ -157,8 +158,12 @@ func agentMain(ctx context.Context, args []string) error {
 	switch {
 	case cmd == "show" && len(args) == 0:
 		return showAgent(ctx, os.Stdout)
-	case cmd == "install" && len(args) == 2:
-		return installAgent(ctx, strings.TrimRight(args[0], "/"), args[1])
+	case cmd == "install" && len(args) == 1:
+		if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+			fmt.Print("Code from the page Hosts: ")
+		}
+		code, _ := bufio.NewReader(io.LimitReader(os.Stdin, 200)).ReadString('\n')
+		return installAgent(ctx, strings.TrimRight(args[0], "/"), strings.TrimSpace(code))
 	case cmd == "update" && len(args) == 0:
 		return updateAgent()
 	case cmd == "uninstall" && len(args) == 0:
@@ -177,7 +182,7 @@ func agentMain(ctx context.Context, args []string) error {
 	case cmd == "docker-proxy" && len(args) == 0:
 		return runSocketProxy(ctx, dockerSock, agentSocket, "", 0o660)
 	}
-	return errors.New("use: bilgewatch-agent show | install <url> <code> | update | uninstall")
+	return errors.New("use: bilgewatch-agent show | install <url> | update | uninstall")
 }
 
 func agentClient() *http.Client {
@@ -849,6 +854,9 @@ func showAgent(ctx context.Context, out io.Writer) error {
 	}
 	if rep.Updates != nil {
 		fmt.Fprintf(out, "  %d packages with an available update, and %d packages without a source\n", len(rep.Updates.Items), len(rep.Updates.Orphans))
+	}
+	if rep.Updates != nil {
+		fmt.Fprintf(out, "  %d package sources: the name of the server and the time of its last answer\n", len(rep.Updates.Sources))
 	}
 	if rep.System != nil {
 		fmt.Fprintf(out, "  The names of system files that are different from their package: %d\n", len(rep.System.Changed))

@@ -17,7 +17,29 @@ import (
 
 // good tells if the list is complete, so that a missing package really has no update.
 func (l *updateList) good() bool {
-	return l != nil && l.Error == "" && time.Since(time.Unix(l.Time, 0)) <= oldLists
+	return l != nil && l.Error == "" && time.Since(time.Unix(l.Time, 0)) <= oldLists && len(l.late()) == 0
+}
+
+// late returns the sources that did not answer the last time.
+func (l *updateList) late() (out []string) {
+	if l != nil {
+		for _, s := range l.Sources {
+			if s.Late {
+				out = append(out, s.Site+" "+s.Suite)
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) sourceProblems(add func(link, name, f string, args ...any)) error {
+	hs, err := rows(a.db, "SELECT 0 id,? name UNION ALL SELECT id,name FROM hosts WHERE state='active'", a.cfg.HostLabel)
+	for _, h := range hs {
+		if l := a.readUpdates(h["id"].(int64)).List.late(); len(l) > 0 {
+			add("#/updates", "Show the package sources", "On the host %s, these package sources of apt do not answer, so updates can be missing: %s.", h["name"], joinMax(l, 3))
+		}
+	}
+	return err
 }
 
 // limitFixes removes the fixed version from a vulnerability of the host if no update has it. Trivy only knows that

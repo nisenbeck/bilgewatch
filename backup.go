@@ -323,7 +323,7 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 			add("#/actions?tab=cleanup", "Clean up", "Only %.1f GB of disk space are free. The scans can need %.1f GB.", float64(free)/1e9, float64(need)/1e9)
 		}
 	}
-	if err := a.hostProblems(add); err != nil {
+	if err := errors.Join(a.hostProblems(add), a.sourceProblems(add)); err != nil {
 		return nil, err
 	}
 	if a.backupsOn() {

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -34,7 +35,56 @@ type updateList struct {
 	// Packages that no source has anymore, usually from an older release. An update never corrects them.
 	Orphans []orphan `json:"orphans"`
 	// Packages from the source of a maker. The data of the distribution is not for them.
-	Foreign []string `json:"foreign,omitempty"`
+	Foreign []string     `json:"foreign,omitempty"`
+	Sources []repository `json:"sources,omitempty"`
+}
+
+// repository has no path of the address, because some makers put a secret key there.
+type repository struct {
+	Site   string `json:"site"`
+	Suite  string `json:"suite"`
+	Label  string `json:"label"`
+	Signed int64  `json:"signed"`          // The provider made this version of the source at this time.
+	Until  int64  `json:"until,omitempty"` // After this time, apt does not accept the version anymore.
+	Seen   int64  `json:"seen"`            // The last answer
+	Late   bool   `json:"late,omitempty"`  // apt tried it later, but got no answer.
+}
+
+// sourceLate is longer than the time between two daily runs of apt that end at different times.
+const sourceLate = 24 * time.Hour
+
+// repositories uses the time of the last change of the file status: apt sets it after each answer, also if the source has
+// nothing new. If a source does not answer, its file stays the same. Tested with Debian 12 and 13, and Ubuntu 24.04.
+func repositories(files []string, tried int64) (out []repository) {
+	for _, f := range files {
+		base, ok := strings.CutSuffix(filepath.Base(f), "_InRelease")
+		if !ok {
+			if base, ok = strings.CutSuffix(filepath.Base(f), "_Release"); !ok || slices.Contains(files, strings.TrimSuffix(f, "Release")+"InRelease") {
+				continue
+			}
+		}
+		st, err := os.Stat(f)
+		if err != nil {
+			continue
+		}
+		s, head := repository{Seen: st.ModTime().Unix()}, releaseHead(f)
+		if x, ok := st.Sys().(*syscall.Stat_t); ok {
+			s.Seen = int64(x.Ctim.Sec)
+		}
+		s.Site, _, _ = strings.Cut(base, "_")
+		if _, suite, ok := strings.Cut(base, "_dists_"); ok {
+			s.Suite = strings.ReplaceAll(suite, "_", "/")
+		}
+		s.Suite, s.Label = cmp.Or(s.Suite, head["Suite"], head["Codename"]), cmp.Or(head["Label"], head["Origin"])
+		for k, t := range map[string]*int64{"Date": &s.Signed, "Valid-Until": &s.Until} {
+			if x, err := time.Parse(time.RFC1123, head[k]); err == nil {
+				*t = x.Unix()
+			}
+		}
+		s.Late = tried-s.Seen > int64(sourceLate/time.Second)
+		out = append(out, s)
+	}
+	return out
 }
 
 type orphan struct {
@@ -68,6 +118,13 @@ func (l *updateList) check() {
 	l.Orphans = slices.DeleteFunc(append([]orphan{}, l.Orphans[:min(len(l.Orphans), maxUpdates)]...), func(o orphan) bool {
 		return !debName.MatchString(o.Name) || !debVersion.MatchString(o.Version)
 	})
+	l.Sources = slices.Clone(l.Sources[:min(len(l.Sources), 200)])
+	for i := range l.Sources {
+		s := &l.Sources[i]
+		for _, t := range []*string{&s.Site, &s.Suite, &s.Label} {
+			*t = cutText(controlChar.ReplaceAllString(*t, " "), 100)
+		}
+	}
 	l.Foreign = slices.DeleteFunc(slices.Clone(l.Foreign[:min(len(l.Foreign), maxUpdates)]), func(s string) bool { return !debName.MatchString(s) })
 }
 
@@ -129,6 +186,7 @@ func (g *agent) updates(status []byte) *updateList {
 			list.Time = max(list.Time, st.ModTime().Unix())
 		}
 	}
+	list.Sources = repositories(files, list.Time)
 	if hash := hashOf(key); hash == g.aptKey {
 		list.Items, list.Orphans, list.Foreign, list.Error = g.aptList.Items, g.aptList.Orphans, g.aptList.Foreign, g.aptList.Error
 	} else {
