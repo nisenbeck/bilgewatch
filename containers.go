@@ -80,8 +80,12 @@ func (c containerInspect) publicPorts() []string {
 	}
 	if c.HostConfig.PublishAllPorts { // "docker run -P"
 		for port := range c.Config.ExposedPorts {
-			if len(c.HostConfig.PortBindings[port]) == 0 {
-				out = append(out, "random port to "+port)
+			// The maker of the image writes these ports, so the protocol can be missing, or the text is not a port.
+			if !strings.Contains(port, "/") {
+				port += "/tcp"
+			}
+			if s := "random port to " + port; dockerPort.MatchString(port) && len(c.HostConfig.PortBindings[port]) == 0 && !slices.Contains(out, s) {
+				out = append(out, s)
 			}
 		}
 	}

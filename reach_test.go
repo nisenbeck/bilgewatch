@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +91,20 @@ func TestPorts(t *testing.T) {
 		if got := inv.port(inv.Containers[i]); got != want {
 			t.Errorf("%s: %d, want %d", inv.Containers[i].Name, got, want)
 		}
+	}
+}
+
+// The maker of an image can write each text as a port. This must not stop the report of the host.
+func TestPortsOfAnImage(t *testing.T) {
+	var c containerInspect
+	if err := json.Unmarshal([]byte(`{"Config":{"ExposedPorts":{"8080":{},"8080/tcp":{},"$PORT":{},"53/udp":{}}},"HostConfig":{"PublishAllPorts":true}}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.publicPorts(), ", "); got != "random port to 53/udp, random port to 8080/tcp" {
+		t.Error(got)
+	}
+	r := agentReport{Token: "t", Hostname: "h", Docker: true, Inventory: &inventory{Containers: []containerTarget{{Name: "app", ImageName: "app:1", Inspect: c}}}}
+	if err := r.check(true); err != nil {
+		t.Error(err)
 	}
 }
