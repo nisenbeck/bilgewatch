@@ -19,6 +19,11 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go test ./... && \
     hash() { sha256sum "/tools/$1" | cut -d" " -f1; } && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X bilgewatch/internal/server.Version=$VERSION -X bilgewatch/internal/agent.TrivyHash=$(hash trivy) -X bilgewatch/internal/agent.SyftHash=$(hash syft)" -o /bilgewatch .
+# The licenses of the Go modules must be a part of the image.
+COPY LICENSE NOTICE /licenses/
+RUN go list -deps -f '{{with .Module}}{{.Path}} {{.Dir}}{{end}}' . | sort -u | while read -r name dir; do \
+        [ "$name" = bilgewatch ] || { mkdir -p "/licenses/$name" && cp "$dir"/LICENSE* "/licenses/$name/"; } || exit 1; done && \
+    mkdir /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
@@ -26,6 +31,7 @@ COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=grype /grype /usr/local/bin/grype
 COPY --from=build /bilgewatch /usr/local/bin/bilgewatch
+COPY --from=build /licenses /usr/share/licenses/bilgewatch
 ENV HOME=/data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["bilgewatch", "healthcheck"]

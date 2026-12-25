@@ -75,4 +75,6 @@ Bilgewatch has the [Apache License 2.0](LICENSE). You can use, change and distri
 
 The image contains Trivy, Syft and Grype, all with the Apache 2.0 license. The page "Third-party tools" in the settings shows their versions, their licenses and the data sources. The fonts Archivo and IBM Plex Mono in `web/fonts` have the SIL Open Font License.
 
+The image has the licenses of all Go modules in `/usr/share/licenses/bilgewatch`.
+
 The logos in `web/icons.js` come from [Simple Icons](https://simpleicons.org). The file names the license of each logo. The logos are trademarks of their owners. They only show which software is in an image, and there is no connection between their owners and Bilgewatch.
