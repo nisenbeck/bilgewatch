@@ -488,8 +488,11 @@ func (n *Normalized) addHostChecks(system *agent.Integrity, signs []agent.Sign) 
 			return s.Rule == agent.Unread && (below(f.Location) || below(f.Pkg))
 		})
 	}
+	if system == nil || signs == nil {
+		wrong = append(wrong, "This is normal for some minutes after apt or dpkg worked. If the warning stays, read the log of the agent.")
+	}
 	if len(wrong) > 0 {
-		n.Warning = strings.TrimSpace(n.Warning + " " + strings.Join(wrong, " ") + " See the log of the agent.")
+		n.Warning = strings.TrimSpace(n.Warning + " " + strings.Join(wrong, " "))
 	}
 	if len(files) > 0 {
 		n.addNote("The agent must not read these files, so it did not examine them." + itemList(files, 20))

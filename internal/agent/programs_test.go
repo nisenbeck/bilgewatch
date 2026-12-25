@@ -32,6 +32,12 @@ func TestFindPrograms(t *testing.T) {
 	}
 	write("var/lib/dpkg/info/chrome.list", "/.\n/opt\n/opt/chrome\n/opt/chrome/chrome\n", 0o600)
 	write("opt/chrome/chrome", elf, 0o700)
+	write("var/lib/dpkg/info/tools.list", "/bin/ls\n/usr/sbin/sshd\n/usr/bin/moved\n", 0o600)
+	write("var/lib/dpkg/diversions", "/usr/bin/moved\n/usr/bin/moved.distrib\nother\n", 0o600)
+	for _, f := range []string{"bin/ls", "sbin/sshd", "bin/moved", "bin/moved.distrib"} {
+		write("usr/"+f, elf, 0o700)
+	}
+	write("usr/bin/miner", elf, 0o700) // No package has it.
 	write("usr/local/bin/tool", elf, 0o700)
 	write("usr/local/bin/gotool", string(b), 0o700)
 	write("usr/local/bin/script", "#!/bin/sh", 0o700)
@@ -41,7 +47,7 @@ func TestFindPrograms(t *testing.T) {
 	write(agentBinary, elf, 0o700)
 	os.Symlink("tool", filepath.Join(root, "usr/local/bin/link"))
 	list, dirs := findPrograms(root)
-	if len(list) != 2 || list[0].Path != "/usr/local/bin/gotool" || list[0].Module == "" || list[1].Path != "/usr/local/bin/tool" || list[1].Time == 0 {
+	if len(list) != 3 || list[0].Path != "/usr/bin/miner" || list[1].Path != "/usr/local/bin/gotool" || list[1].Module == "" || list[2].Path != "/usr/local/bin/tool" || list[2].Time == 0 {
 		t.Errorf("%+v", list)
 	}
 	if !slices.Equal(dirs, []string{"/usr/local"}) || checkPrograms(list) != nil {

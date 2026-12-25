@@ -20,7 +20,7 @@ func TestAgentBehind(t *testing.T) {
 // agentCode is the hash of the code that the agent uses. If this test fails, you changed one of these files:
 // 1. If the servers must get the change, add 1 to agentRevision.
 // 2. Then put the new hash here.
-const agentCode = "33eec7afd3d390e1"
+const agentCode = "ad33a0dffa96ef43"
 
 func TestAgentRevision(t *testing.T) {
 	all := ""

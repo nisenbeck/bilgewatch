@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,10 +18,15 @@ import (
 	"bilgewatch/internal/scan"
 )
 
-// Not all software on a server comes from apt. This file finds programs that somebody put into /usr/local or /opt.
-// The list has all of them. If the scanners know a version, the folder is also a target with its vulnerabilities.
+// Not all software on a server comes from apt. This file finds programs that somebody put into
+// /usr/local, /opt or the folders of apt. The list has all of them. If the scanners know a version in /usr/local or /opt,
+// the folder is also a target with its vulnerabilities.
 
 var programDirs = []string{"/usr/local", "/opt"}
+
+// aptDirs are only for packages. An additional program there is a manual copy or the work of an attacker. The scanners do
+// not read these folders, because they would find all programs of the packages again.
+var aptDirs = []string{"/usr/bin", "/usr/sbin", "/usr/games"}
 
 const (
 	maxPrograms = 1000
@@ -41,7 +47,7 @@ var appFile = regexp.MustCompile(`(\.(jar|war|ear|gemspec)|/(package\.json|packa
 // findPrograms returns the programs that no package owns, and the places with something to scan.
 func findPrograms(root string) (list []Program, dirs []string) {
 	owned := packageFiles(root)
-	for _, dir := range programDirs {
+	for _, dir := range slices.Concat(aptDirs, programDirs) {
 		n, found := 0, false
 		filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
 			if n++; n > maxWalk {
@@ -73,7 +79,7 @@ func findPrograms(root string) (list []Program, dirs []string) {
 			}
 			return nil
 		})
-		if found {
+		if found && !slices.Contains(aptDirs, dir) {
 			dirs = append(dirs, dir)
 		}
 	}
@@ -111,15 +117,20 @@ func isELF(path string) bool {
 func packageFiles(root string) map[string]bool {
 	out := map[string]bool{}
 	lists, _ := filepath.Glob(filepath.Join(root, "var/lib/dpkg/info/*.list"))
+	lists = append(lists, filepath.Join(root, "var/lib/dpkg/diversions")) // The new names of files that dpkg-divert moved.
 	for _, l := range lists {
 		f, err := os.Open(l)
 		if err != nil {
 			continue
 		}
 		for s := bufio.NewScanner(f); s.Scan(); {
-			for _, d := range programDirs {
-				if strings.HasPrefix(s.Text(), d+"/") {
-					out[s.Text()] = true
+			name := s.Text()
+			if strings.HasPrefix(name, "/bin/") || strings.HasPrefix(name, "/sbin/") {
+				name = "/usr" + name // /bin is a link to /usr/bin, but some packages still use the old name.
+			}
+			for _, d := range slices.Concat(aptDirs, programDirs) {
+				if strings.HasPrefix(name, d+"/") {
+					out[name] = true
 				}
 			}
 		}

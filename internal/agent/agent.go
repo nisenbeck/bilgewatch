@@ -48,7 +48,7 @@ const Protocol = "3"
 
 // agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
 // tells if somebody forgot it.
-const agentRevision = 8
+const agentRevision = 9
 
 func Version() string {
 	return fmt.Sprintf("%s-%s-%s-%d", Protocol, TrivyHash[:min(8, len(TrivyHash))], SyftHash[:min(8, len(SyftHash))], agentRevision)

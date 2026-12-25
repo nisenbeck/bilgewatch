@@ -1253,7 +1253,7 @@ const ofPrograms = (hosts) => hosts.flatMap((x) => (x.programs || []).map((p) =>
 function programTable(hosts, one) {
   const items = ofPrograms(hosts);
   return items.length ? h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', {}, 'Programs without a package'),
-    h('p', { class: 'm' }, 'These programs are in /usr/local or /opt, and no package has them. apt does not update them, so you must do it. If Bilgewatch can read the versions, the folder is also a ', h('a', { href: link('inventory', { kind: 'dir' }) }, 'directory in the inventory'), ' with its vulnerabilities. For the other programs, Bilgewatch cannot find vulnerabilities.'),
+    h('p', { class: 'm' }, 'No package has these programs. In /usr/bin, /usr/sbin or /usr/games, only apt should put programs. If you do not know a program there, examine it: an attacker could have copied it. apt does not update them, so you must do it. If Bilgewatch can read the versions in /usr/local or /opt, the folder is also a ', h('a', { href: link('inventory', { kind: 'dir' }) }, 'directory in the inventory'), ' with its vulnerabilities. For the other programs, Bilgewatch cannot find vulnerabilities.'),
     table([{ h: 'Program', s: (p) => p.path, f: (p) => [p.path, p.module ? h('div', { class: 'm' }, p.module) : null] }, !one && { h: 'Host', s: (p) => p.host.name, f: (p) => p.host.name },
       { h: 'Version', c: 'mono', f: (p) => p.version || '–' }, { h: 'File date', c: 'nw', desc: 1, s: (p) => p.time, f: (p) => day(p.time) }].filter(Boolean), items, { id: 'programs' })) : null;
 }
@@ -1273,7 +1273,7 @@ async function updates() {
       { h: 'Security', n: 1, s: (x) => x.list ? waiting(x).filter((u) => u.security).length : null, l: (x) => ofList(x, 'security'), f: (x) => x.list && !x.list.error ? num(waiting(x).filter((u) => u.security).length) : '–' },
       { h: 'On hold', n: 1, s: (x) => x.list ? x.list.items.length - waiting(x).length : null, l: (x) => ofList(x, 'held'), f: (x) => x.list && !x.list.error ? num(x.list.items.length - waiting(x).length) : '–' },
       { h: 'Without a source', n: 1, s: (x) => x.list ? (x.list.orphans || []).length : null, l: (x) => ofList(x, 'orphans'), f: (x) => x.list && !x.list.error ? num(x.list.orphans?.length) : '–' },
-      { h: 'Without a package', n: 1, title: 'Programs in /usr/local and /opt that no package has', s: (x) => ofPrograms([x]).length, l: (x) => ofList(x, 'programs'), f: (x) => num(ofPrograms([x]).length) },
+      { h: 'Without a package', n: 1, title: 'Programs in /usr and /opt that no package has', s: (x) => ofPrograms([x]).length, l: (x) => ofList(x, 'programs'), f: (x) => num(ofPrograms([x]).length) },
       { h: 'Package lists', c: 'nw', desc: 1, s: (x) => x.list?.time || null, f: (x) => x.list ? ago(x.list.time) : '–' },
     ], hosts, { id: 'update-hosts' })),
     updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), sourceTable(hosts), orphanTable(hosts), programTable(hosts)];

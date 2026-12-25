@@ -46,7 +46,7 @@ With it, the existing timer `apt-daily` loads the lists one time each day. It do
 
 **Packages without a source** are in no package source of the server. Usually they are from an older release, or somebody installed them from a `.deb` file. No update corrects their vulnerabilities. `apt-get autoremove --purge` removes packages that nothing needs. Read its list before you confirm.
 
-**Programs without a package** are programs in `/usr/local` and `/opt` that apt does not update. If the scanners know the version of a program or library there, the folder is also a target with its own findings. This works for Go, for Rust with embedded version data, for common language libraries, and for known programs such as nginx or Redis. All other programs are only in the list. Scripts are not in the list.
+**Programs without a package** are programs that apt does not update. Bilgewatch looks in `/usr/local`, `/opt`, `/usr/bin`, `/usr/sbin` and `/usr/games`. Examine an unknown program in the last three folders, because only apt should put programs there. If the scanners know the version of a program or library in `/usr/local` or `/opt`, the folder is also a target with its own findings. This works for Go, for Rust with embedded version data, for common language libraries, and for known programs such as nginx or Redis. All other programs are only in the list. Scripts are not in the list.
 
 Some limits apply here:
 
@@ -105,7 +105,7 @@ Bilgewatch is not an EDR system:
 
 - It sees files, with a delay of up to one day. It does not see processes, network connections or attacks that stay in the memory.
 - In containers, it does not see volumes, tmpfs or scripts without the right to execute, for example PHP web shells.
-- On servers, it does not see SSH keys, personal crontabs, or files without a package that have no SUID bit.
+- On servers, it does not see SSH keys, personal crontabs, snaps, programs in `/home` and `/root`, or scripts without a package.
 - An attacker with root rights can change the checksums or the agent itself.
 - It does not know if a program really uses a vulnerable package.
 - It does not examine programs whose version the scanners cannot read.
