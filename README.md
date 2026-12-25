@@ -65,6 +65,10 @@ The web interface is at <http://127.0.0.1:8088>. For access from other computers
 
 Bilgewatch does not replace an EDR system. It reads files and settings, not processes or network connections. A result without findings does not prove that a system is safe. Read [what Bilgewatch cannot see](docs/detection.md#limits) before you rely on it.
 
+## License
+
+Bilgewatch has the [Apache License 2.0](LICENSE). You can use, change and distribute it, also commercially. Keep the license and the file [NOTICE](NOTICE).
+
 ## Third-party software
 
 The image contains Trivy, Syft and Grype, all with the Apache 2.0 license. The page "Third-party tools" in the settings shows their versions, their licenses and the data sources. The fonts Archivo and IBM Plex Mono in `web/fonts` have the SIL Open Font License.
