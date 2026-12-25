@@ -773,7 +773,7 @@ def test_host_without_packages(open_page):
 def test_host_updates(open_page):
     page = open_page("#/updates")
     hosts, items = page.locator("main .card").nth(0), page.locator("main .card").nth(3)
-    expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists.*Restart needed", re.S), "1", "1", "1", "1", "2", "9 d ago"])
+    expect(hosts.locator('tr:has-text("web1") td')).to_have_text([re.compile("web1.*Old lists.*Restart needed", re.S), "1", "1", "1", "1", "3", "9 d ago"])
     expect(hosts.locator('tr:has-text("mail")')).to_contain_text("No data")
     expect(hosts.locator('tr:has-text("docker-host")')).not_to_contain_text("Restart needed")
     expect(page.locator("main pre")).to_have_text([re.compile("apt-get upgrade"), re.compile("APT::Periodic::Update-Package-Lists")])
@@ -783,7 +783,7 @@ def test_host_updates(open_page):
     page.select_option("#host select", label="web1")
     expect(items.locator("tbody tr")).to_have_count(2)
     hosts.locator('a:text-is("web1")').click()
-    expect(page.locator("main tbody tr")).to_have_count(7)
+    expect(page.locator("main tbody tr")).to_have_count(8)
     expect(page.locator("main")).to_contain_text("libssl1.1")
     expect(page.locator("main")).to_contain_text("The host loaded its package lists 9 d ago")
 
@@ -881,7 +881,7 @@ def test_host_advice(open_page):
     expect(page.locator("main")).to_contain_text("1 package is not in a package source anymore")
     expect(page.locator("main")).to_contain_text("The kernel 6.12.9-amd64 is installed, but 6.12.1-amd64 still runs.")
     page.click('main a:has-text("1 update is missing")')
-    expect(page.locator("main tbody tr")).to_have_count(7)
+    expect(page.locator("main tbody tr")).to_have_count(8)
 
 
 def test_restore_command(open_page):
