@@ -42,7 +42,7 @@ const agentProtocol = "3"
 
 // agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
 // tells if somebody forgot it.
-const agentRevision = 6
+const agentRevision = 7
 
 func agentVersion() string {
 	return fmt.Sprintf("%s-%s-%s-%d", agentProtocol, trivyHash[:min(8, len(trivyHash))], syftHash[:min(8, len(syftHash))], agentRevision)
@@ -71,6 +71,7 @@ const (
 	agentSocket = "/run/bilgewatch-agent/docker.sock"
 	dockerSock  = "/var/run/docker.sock"
 	resend      = 20 * time.Hour
+	remoteBeat  = 5 * time.Hour // An agent sends a report after this time also without a change. See silentHours.
 )
 
 var errUnknownHost = errors.New("Bilgewatch refused this server")
@@ -95,6 +96,7 @@ type agent struct {
 	looked           time.Time
 	aptKey           string // The state of the files for aptList.
 	aptList          updateList
+	aptDate          time.Time // The distribution signed the newest list at this time.
 }
 
 type sentState struct {
@@ -111,6 +113,7 @@ type sentState struct {
 	SystemAt   int64                       `json:"system_at,omitempty"`
 	Signs      []sign                      `json:"signs,omitzero"`
 	SignsAt    int64                       `json:"signs_at,omitempty"`
+	SignsTry   int64                       `json:"signs_try,omitempty"`
 	Containers map[string]checkedContainer `json:"containers,omitempty"`
 }
 
@@ -279,7 +282,7 @@ func (g *agent) beat() time.Duration {
 	if g.spool != "" {
 		return localBeat
 	}
-	return resend
+	return remoteBeat
 }
 
 // allDirs returns the directories of the user, then the places with programs that have no package.
@@ -371,7 +374,13 @@ func (g *agent) listFile(id string) string {
 	return g.path("images", strings.TrimPrefix(id, "sha256:")+".json")
 }
 
-func (g *agent) save() error { return writePrivate(g.path("state.json"), g.state) }
+// save does nothing for the command "show", which has no folder. Root would write into the current folder of the user.
+func (g *agent) save() error {
+	if g.app.cfg.DataDir == "" {
+		return nil
+	}
+	return writePrivate(g.path("state.json"), g.state)
+}
 
 // collect reads the system. An error of Docker is part of the report and does not stop the agent.
 func (g *agent) collect(ctx context.Context) (agentReport, error) {
@@ -840,6 +849,13 @@ func showAgent(ctx context.Context, out io.Writer) error {
 	}
 	if rep.Updates != nil {
 		fmt.Fprintf(out, "  %d packages with an available update, and %d packages without a source\n", len(rep.Updates.Items), len(rep.Updates.Orphans))
+	}
+	if rep.System != nil {
+		fmt.Fprintf(out, "  The names of system files that are different from their package: %d\n", len(rep.System.Changed))
+	}
+	fmt.Fprintf(out, "  The names and paths of possible backdoors: %d\n", len(rep.Signs))
+	for _, p := range rep.Programs {
+		fmt.Fprintf(out, "  Program without a package: %s\n", p.Path)
 	}
 	switch {
 	case !rep.Docker:

@@ -147,7 +147,9 @@ var (
 	dockerName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,300}$`)
 	secretRule  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,79}$`)
 	settingRule = regexp.MustCompile(`^(AVD-)?[A-Z]{2,6}-\d{3,5}$`)
-	dockerPort  = regexp.MustCompile(`^\d{1,5}(-\d{1,5})?/(tcp|udp|sctp)$`)
+	// Only Bilgewatch makes these rules. If a host could send one with a harmless title, an exception for it would hide attacks.
+	ownRule    = regexp.MustCompile(`^(AVD-)?(IOC|CTR|MAL|CVE)-`)
+	dockerPort = regexp.MustCompile(`^\d{1,5}(-\d{1,5})?/(tcp|udp|sctp)$`)
 	// Also characters that change the direction of a text: a command must look like it is.
 	controlChar = regexp.MustCompile(`[\x00-\x1f\x7f-\x{9f}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2066}-\x{2069}]`)
 )
@@ -502,6 +504,10 @@ func (r *imageReport) check() error {
 	if !imageID.MatchString(r.ImageID) || len(r.List) == 0 {
 		return errors.New("the image is not valid")
 	}
+	// Trivy and Bilgewatch make large objects from small values. A real image has less than a tenth of these numbers.
+	if manyValues(r.List, 600000) || manyValues(r.Programs, 50000) {
+		return errors.New("too many values")
+	}
 	if len(r.Meta.DiffIDs) > 300 || len(r.Meta.Layers) > 300 || len(r.Meta.ImageConfig.History) > 2000 {
 		return errors.New("the image has too many layers")
 	}
@@ -513,7 +519,7 @@ func (r *imageReport) check() error {
 	n := 0
 	for i := range r.Checks {
 		c := &r.Checks[i]
-		if n += len(c.Secrets) + len(c.Misconfs); n > 5000 || len(c.Packages) > 0 || len(c.Vulns) > 0 {
+		if n += len(c.Secrets) + len(c.Misconfs); n > 1000 || len(c.Packages) > 0 || len(c.Vulns) > 0 {
 			return errors.New("the results for secrets and settings are not valid")
 		}
 		c.Target, c.Class, c.Type = cutText(c.Target, 500), cutText(c.Class, 50), cutText(c.Type, 50)
@@ -526,7 +532,7 @@ func (r *imageReport) check() error {
 		}
 		for j := range c.Misconfs {
 			m := &c.Misconfs[j]
-			if !settingRule.MatchString(m.ID) {
+			if !settingRule.MatchString(m.ID) || ownRule.MatchString(m.ID) {
 				return fmt.Errorf("the rule %.80q is not valid", m.ID)
 			}
 			m.Title, m.Description, m.Message, m.Resolution = cutText(m.Title, 300), cutText(m.Description, 3000), cutText(m.Message, 1000), cutText(m.Resolution, 1000)

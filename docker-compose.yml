@@ -14,12 +14,14 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - docker-ro:/run/docker-ro
-      # Suche nach Hintertüren: Benutzer, Dienste und Cronjobs. Weitergegeben werden nur Treffer. Zum Abschalten entfernen.
+      # Suche nach Hintertüren: Benutzer, Dienste und Cronjobs. Weitergegeben werden nur Treffer. Ohne diese Zeile meldet der Server eine unvollständige Prüfung.
       - /etc:/host/etc:ro
     network_mode: none
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64
     restart: unless-stopped
 
   # Schreibt die Sicherungen. Der Scanner verarbeitet fremde Dateien und darf den
@@ -72,7 +74,7 @@ services:
       - /var/lib/apt/lists:/host/var/lib/apt/lists:ro
       - /etc/apt/preferences.d:/host/etc/apt/preferences.d:ro
       # Vergleich der Programme mit den Prüfsummen ihrer Pakete, dazu Programme, die nicht von apt kommen.
-      # Zum Abschalten die Zeilen entfernen.
+      # Ohne /usr meldet der Server eine unvollständige Prüfung. /opt darf fehlen.
       - /usr:/host/usr:ro
       - /opt:/host/opt:ro
 

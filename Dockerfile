@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 
-# Dependabot updates the versions in the FROM lines.
-FROM aquasec/trivy:0.77.0 AS trivy
-FROM anchore/syft:v1.58.0 AS syft
-FROM anchore/grype:v0.124.0 AS grype
+# Dependabot updates the versions and the checksums in the FROM lines. A tag can change, but a checksum cannot.
+FROM aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 AS trivy
+FROM anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 AS syft
+FROM anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 AS grype
 
-FROM golang:1.27-alpine AS build
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -18,7 +18,7 @@ RUN CGO_ENABLED=0 go test ./... && \
     hash() { sha256sum "/tools/$1" | cut -d" " -f1; } && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.trivyHash=$(hash trivy) -X main.syftHash=$(hash syft)" -o /bilgewatch .
 
-FROM alpine:3.25
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY --from=syft /syft /usr/local/bin/syft

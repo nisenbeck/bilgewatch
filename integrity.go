@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // This file looks for files that an attacker changed or added: programs of the system that are different from their
@@ -29,6 +30,8 @@ const (
 	maxLooked      = 5000             // Files in a container that the proxy examines
 	containerCheck = 50 * time.Minute // The local agent works each minute, and this check reads the disk.
 	dpkgWorks      = 5 * time.Minute
+	maxAge         = 48 * time.Hour // After this time, the agent does not send an old result again.
+	notReadable    = "not readable"
 )
 
 // ---- Files of the packages ----
@@ -37,6 +40,7 @@ type integrity struct {
 	Files   int           `json:"files"` // The number of files with the correct checksum
 	Changed []changedFile `json:"changed"`
 	More    bool          `json:"more,omitempty"`
+	Unread  []string      `json:"unread,omitempty"` // The agent must not read these programs.
 }
 
 type changedFile struct {
@@ -64,11 +68,14 @@ func dpkgTime(root string) (last time.Time) {
 	return last
 }
 
+// dpkgBusy ignores times in the future. If not, one wrong time would stop the checks forever.
+func dpkgBusy(last time.Time) bool { return time.Since(last).Abs() < dpkgWorks }
+
 // checkSystem compares programs and libraries with the checksums of their packages. It returns nothing if the agent
 // cannot read the files, or if dpkg changes them at this moment.
 func checkSystem(ctx context.Context, root string) *integrity {
 	before := dpkgTime(root)
-	if time.Since(before) < dpkgWorks {
+	if dpkgBusy(before) {
 		return nil
 	}
 	// dpkg-divert puts the file of a package into a different place, and a different file is there.
@@ -109,6 +116,12 @@ func checkSystem(ctx context.Context, root string) *integrity {
 			if !slices.Contains(owned, "/"+name) {
 				continue
 			}
+			if got == notReadable {
+				if len(out.Unread) < maxChanged {
+					out.Unread = append(out.Unread, cleanPath("/"+name))
+				}
+				continue
+			}
 			if len(out.Changed) >= maxChanged {
 				out.More = true
 				continue
@@ -123,7 +136,8 @@ func checkSystem(ctx context.Context, root string) *integrity {
 	return out
 }
 
-// fileSum returns nothing if the file is not a program or library, or if the agent must not read it.
+// fileSum returns nothing if the file is not a program or library. A link in the place of a program is also a change:
+// the list of checksums has only files.
 func fileSum(root, name string) string {
 	p := filepath.Join(root, name)
 	st, err := os.Lstat(p)
@@ -131,17 +145,23 @@ func fileSum(root, name string) string {
 		p = filepath.Join(root, "usr", name) // The local agent has /usr, but not the links /bin and /lib.
 		st, err = os.Lstat(p)
 	}
+	if errors.Is(err, os.ErrPermission) {
+		return notReadable
+	}
+	if err == nil && st.Mode()&os.ModeSymlink != 0 && (strings.Contains(path.Dir("/"+name)+"/", "bin/") || library.MatchString(path.Base(name))) {
+		return "link"
+	}
 	if err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 && !library.MatchString(path.Base(name)) {
 		return ""
 	}
 	f, err := os.Open(p)
 	if err != nil {
-		return ""
+		return notReadable
 	}
 	defer f.Close()
 	h := md5.New() // dpkg has no better checksums. To make a program with a given MD5 is still not possible.
 	if _, err := io.Copy(h, f); err != nil {
-		return ""
+		return notReadable
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -155,8 +175,17 @@ func (g *agent) systemFiles(ctx context.Context) *integrity {
 	}
 	if last == nil || g.again || time.Since(time.Unix(g.state.SystemAt, 0)) > wait {
 		if x := checkSystem(ctx, g.root); x != nil {
+			// A changed file stays in the result if the agent cannot read it anymore.
+			for i := 0; last != nil && i < len(last.Changed) && len(x.Changed) < maxChanged; i++ {
+				if f := last.Changed[i]; slices.Contains(x.Unread, f.Path) {
+					x.Changed = append(x.Changed, f)
+				}
+			}
 			g.state.System, g.state.SystemAt = x, now()
 		}
+	}
+	if time.Since(time.Unix(g.state.SystemAt, 0)) > maxAge {
+		return nil // The server then shows that the check does not work.
 	}
 	return g.state.System
 }
@@ -165,11 +194,16 @@ func (x *integrity) check() error {
 	if x == nil {
 		return nil
 	}
-	if x.Files < 0 || len(x.Changed) > maxChanged {
+	if x.Files < 0 || len(x.Changed) > maxChanged || len(x.Unread) > maxChanged {
 		return errors.New("the result for the system files is not valid")
 	}
 	for _, f := range x.Changed {
 		if !goodDir(f.Path) || f.Path[0] != '/' || !goodDir(f.Package) {
+			return errors.New("a system file is not valid")
+		}
+	}
+	for _, p := range x.Unread {
+		if !goodDir(p) {
 			return errors.New("a system file is not valid")
 		}
 	}
@@ -190,7 +224,8 @@ type containerProgram struct {
 }
 
 type checkedContainer struct {
-	Time     int64              `json:"time"`
+	Time     int64              `json:"time"` // The last try
+	Good     int64              `json:"good,omitempty"`
 	Programs *containerPrograms `json:"programs"`
 }
 
@@ -210,29 +245,65 @@ func servePrograms(w http.ResponseWriter, r *http.Request, d *Docker, id string)
 	json.NewEncoder(w).Encode(out)
 }
 
+type fileChange struct {
+	Path string
+	Kind int // 0: changed, 1: added, 2: deleted
+}
+
+type fileChanges []fileChange
+
+const maxChanges = 200000
+
+var errManyChanges = errors.New("the container has too many changed files")
+
+// read stops at the limit. A container could make millions of files to fill the memory of the proxy.
+func (l *fileChanges) read(r io.Reader) error {
+	d := json.NewDecoder(io.LimitReader(r, 100<<20))
+	t, err := d.Token()
+	if t == nil && err == nil { // Docker sends "null" if there are no changes.
+		return nil
+	}
+	for err == nil && d.More() {
+		var x fileChange
+		if len(*l) >= maxChanges {
+			return errManyChanges
+		}
+		if err = d.Decode(&x); err == nil {
+			*l = append(*l, x)
+		}
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return errManyChanges
+	}
+	return err
+}
+
 func (d *Docker) newPrograms(ctx context.Context, id string) (*containerPrograms, error) {
 	c, err := d.Inspect(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	var changes []struct {
-		Path string
-		Kind int // 0: changed, 1: added, 2: deleted
-	}
-	if err := d.get(ctx, "/containers/"+id+"/changes", nil, &changes); err != nil {
+	out := &containerPrograms{List: []containerProgram{}}
+	changes := fileChanges{}
+	if err := d.get(ctx, "/containers/"+id+"/changes", nil, &changes); errors.Is(err, errManyChanges) {
+		out.More = true
+	} else if err != nil {
 		return nil, err
 	}
 	folders := map[string]bool{}
 	for _, x := range changes {
 		folders[path.Dir(x.Path)] = true
 	}
-	out := &containerPrograms{List: []containerProgram{}}
 	n := 0
 	for _, x := range changes {
 		// Docker makes an empty file for each mounted file, but the call for its data gives the mounted one.
 		if x.Kind == 2 || folders[x.Path] || slices.ContainsFunc(c.Mounts, func(m containerMount) bool {
 			return x.Path == m.Destination || strings.HasPrefix(x.Path, strings.TrimSuffix(m.Destination, "/")+"/")
 		}) {
+			continue
+		}
+		if strings.ContainsRune(x.Path, utf8.RuneError) {
+			out.More = true // The name is not valid UTF-8. JSON changes it, so nobody can ask Docker for this file.
 			continue
 		}
 		if n++; n > maxLooked || len(out.List) >= maxChanged {
@@ -292,11 +363,13 @@ func (g *agent) lookIntoContainers(ctx context.Context, d *Docker, inv *inventor
 		if c.Running && (!ok || g.again || time.Since(time.Unix(x.Time, 0)) > containerCheck) {
 			var p containerPrograms
 			if err := d.slow().get(ctx, "/containers/"+id+"/changes", nil, &p); err == nil {
-				x.Programs = &p
+				x.Programs, x.Good = &p, now()
 			} else if !errors.Is(err, errNotFound) {
 				log.Printf("programs of the container %s: %v", c.Name, err)
 			}
-			x.Time, ok = now(), true
+			if x.Time, ok = now(), true; time.Since(time.Unix(x.Good, 0)) > maxAge {
+				x.Programs = nil // The server then shows that the check does not work.
+			}
 		}
 		if !ok {
 			continue

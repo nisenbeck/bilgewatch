@@ -60,7 +60,7 @@ func TestFindUpdates(t *testing.T) {
 	write(lists+"rspamd_main_binary-amd64_Packages", pkg("rspamd", "amd64", "4.3")+pkg("nginx", "amd64", "0.9")+pkg("tool", "amd64", "0.9"))
 	write(lists+"old_InRelease", "Origin: Debian Backports\n")
 	write(lists+"old_main_binary-amd64_Packages", pkg("rspamd", "amd64", "3.0")+pkg("nginx", "amd64", "1.26"))
-	write("etc/apt/preferences.d/a.pref", "Package: ru*\nPin: version 1.0\nPin-Priority: 1001\n\nPackage: *\nPin: origin x\nPin-Priority: 1\n")
+	write("etc/apt/preferences.d/a.pref", "Package: ru*\nPin: version 1.0\nPin-Priority: 1001\n\nPackage: *\nPin: origin other.example.org\nPin-Priority: 1\n")
 	write("etc/apt/preferences.d/a.dpkg-old", "Package: curl\n")
 	l := g.updates(status)
 	b, _ := json.Marshal(l.Items)

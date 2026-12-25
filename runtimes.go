@@ -470,7 +470,10 @@ func (a *App) runTool(ctx context.Context, tmp, name string, args ...string) err
 }
 
 // source tells which scanner reports a finding. A scan only resolves findings of its own scanners.
-func source(class, eco string) string {
+func source(class, eco, rule string) string {
+	if rule == "IOC-002" {
+		return "system" // One of the two checks of a host can fail. The findings of the other must not change then.
+	}
 	if class == "vuln" && eco == ecoBinary {
 		return "runtime"
 	}

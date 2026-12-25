@@ -95,7 +95,8 @@ func TestFindSigns(t *testing.T) {
 	}
 }
 
-// The local agent does not see /etc. If the proxy does not answer, the last result must stay.
+// The local agent does not see /etc. If the proxy does not answer, the last result must stay. An old proxy
+// does not have /etc: then the result tells it.
 func TestHostSigns(t *testing.T) {
 	code := 200
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +107,7 @@ func TestHostSigns(t *testing.T) {
 	g := &agent{app: &App{cfg: Config{DockerHost: "tcp://" + srv.Listener.Addr().String()}}, root: t.TempDir()}
 	for _, c := range []int{404, 200, 500} {
 		code, g.again = c, true
-		if n := len(g.hostSigns(t.Context())); n != map[int]int{404: 0, 200: 1, 500: 1}[c] {
+		if n := len(g.hostSigns(t.Context())); n != 1 {
 			t.Error(c, n)
 		}
 	}

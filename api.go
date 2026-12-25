@@ -221,7 +221,9 @@ const (
 	// urgent: known attacks, or high severity with a high probability of an attack. A distribution sometimes gives a
 	// medium severity to a problem with a very high general score. It is urgent too, because attacks are probable.
 	// A sign of an attack is urgent if its severity is high.
-	urgent = "(f.class='compromise' AND f.sev>=3 OR f.class='vuln' AND (r.kev=1 OR ((f.sev>=3 OR f.sev=2 AND r.cvss>=9) AND r.epss>=0.1)))"
+	// Without a result of the check, "no signs of an attack" is not true.
+	unchecked = "(t.kind<>'candidate' AND (t.kind<>'container' OR t.running>0) AND (','||t.sources||',' NOT LIKE '%,compromise,%' OR t.kind='host' AND ','||t.sources||',' NOT LIKE '%,system,%'))"
+	urgent    = "(f.class='compromise' AND f.sev>=3 OR f.class='vuln' AND (r.kev=1 OR ((f.sev>=3 OR f.sev=2 AND r.cvss>=9) AND r.epss>=0.1)))"
 	// noSource: the distribution has a fix, but the host cannot get it with an update. See limitFixes.
 	// upstream: only the maker of the image can use the fixed version of a program or library.
 	upstream = "(f.class='vuln' AND f.fixed<>'' AND f.location<>'' AND t.kind<>'dir')"
@@ -260,7 +262,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN "+isNew+" THEN 1 END) new,COUNT(CASE WHEN "+isNew+" AND f.sev>=3 THEN 1 END) new_high"+fromOpen+open+scope)
 	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
-	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
+	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN "+unchecked+" THEN 1 END) unchecked,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
 	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location=''))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND f.location='' THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")

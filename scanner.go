@@ -267,6 +267,7 @@ func (a *App) housekeeping() error {
 		{"DELETE FROM targets WHERE present=0 AND kind<>'registry' AND last_seen<?", t - 30*day},
 		{"DELETE FROM targets WHERE present=0 AND (kind='container' OR host_id>0) AND last_seen<?", t - 7*day},
 		{"DELETE FROM host_codes WHERE until<?", t},
+		{"DELETE FROM rules WHERE id NOT IN(SELECT rule FROM findings) AND id NOT IN(SELECT rule FROM ignores) AND ?>0", t},
 		{"DELETE FROM audit WHERE at<?", t - auditDays*day},
 	} {
 		if _, err := a.db.Exec(q.sql, q.arg); err != nil {
@@ -398,7 +399,7 @@ func (a *App) runNext(ctx context.Context) bool {
 		} else if t.Kind == "container" && errors.Is(err, errNotFound) {
 			status, msg = "canceled", "The container does not exist anymore." // For example "docker run --rm".
 		}
-		log.Printf("scan %s %q %s: %s", t.Kind, t.Name, status, msg)
+		log.Printf("scan %s %q %s: %q", t.Kind, t.Name, status, msg)
 		a.db.Exec("UPDATE scans SET status=?,finished_at=?,error=? WHERE id=?", status, now(), msg, id)
 		if status == "failed" {
 			a.db.Exec("UPDATE targets SET last_error=? WHERE id=?", msg, t.ID)
@@ -520,8 +521,10 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			on = append(on, "compromise")
 			n.addCompromise(c.Programs.findings())
 			if c.Programs.More {
-				n.Note = "The container has a very large number of changed files, so Bilgewatch did not look for new programs in all of them."
+				n.Note = "Bilgewatch did not look for new programs in all changed files of this container. It has a very large number of these files, or names that are not valid. Attackers can use this to hide a program."
 			}
+		} else if c.Running {
+			n.Warning, n.Missing = "The agent could not look for new programs in this container. See the log of the agent.", []string{"compromise"}
 		}
 		return a.save(scanID, t, &Report{}, n, on, off)
 	}
@@ -612,21 +615,19 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	updates.limitFixes(rep)
 	n := normalize(rep, kernel)
 	n.Warning = warning
+	if o := rep.Metadata.OS; o.Family == "debian" && strings.HasSuffix(o.Name, "/sid") {
+		n.Warning = strings.TrimSpace(n.Warning + " There is no vulnerability data for the packages of Debian testing and unstable.")
+	}
 	n.Note = strings.TrimSpace(n.Note + " " + updates.orphanNote(rep))
 	if s := notChecked(rep, vendors); len(s) > 0 {
 		n.Note = strings.TrimSpace(n.Note + " These packages do not come from the distribution, and Bilgewatch has no vulnerability data for them: " + joinMax(s, 8) + ". Read the security messages of their makers.")
 	}
 	switch {
 	case a.setting("scan_compromise") != "1":
-		off = append(off, "compromise")
-	case system != nil || signs != nil:
-		on = append(on, "compromise")
-		n.addCompromise(system.findings())
-		n.addCompromise(signFindings(signs))
-		if system != nil && system.More {
-			n.Note = strings.TrimSpace(fmt.Sprintf("%s More than %d system files are different from their package.", n.Note, maxChanged))
-		}
-	case t.Kind != "host" && a.setting("malware_since") != "":
+		off = append(off, "compromise", "system")
+	case t.Kind == "host":
+		on = append(on, n.addHostChecks(system, signs)...)
+	case a.setting("malware_since") != "":
 		on = append(on, "compromise")
 		fs, err := a.findMalware(n.Packages)
 		if err != nil {
@@ -751,18 +752,18 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 
 	type old struct{ id, resolved int64 }
 	existing := map[string]old{}
-	rs, err := tx.Query("SELECT id,fp,resolved_at,class,eco FROM findings WHERE target_id=?", t.ID)
+	rs, err := tx.Query("SELECT id,fp,resolved_at,class,eco,rule FROM findings WHERE target_id=?", t.ID)
 	if err != nil {
 		return err
 	}
 	for rs.Next() {
 		var o old
-		var fp, class, eco string
-		if err := rs.Scan(&o.id, &fp, &o.resolved, &class, &eco); err != nil {
+		var fp, class, eco, rule string
+		if err := rs.Scan(&o.id, &fp, &o.resolved, &class, &eco, &rule); err != nil {
 			rs.Close()
 			return err
 		}
-		if slices.Contains(on, source(class, eco)) {
+		if slices.Contains(on, source(class, eco, rule)) {
 			existing[fp] = o
 		}
 	}
@@ -796,7 +797,7 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 			}
 			continue
 		}
-		baseline := !csvHas(sources, source(f.Class, f.Eco))
+		baseline := f.Class != "compromise" && !csvHas(sources, source(f.Class, f.Eco, f.Rule))
 		if !baseline {
 			added++
 		}
@@ -844,7 +845,7 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 	}
 	known := slices.DeleteFunc(strings.Split(sources, ","), func(x string) bool { return x == "" || slices.Contains(off, x) || slices.Contains(on, x) })
 	if _, err := tx.Exec(`UPDATE targets SET sources=?,warning=?,last_scan_at=?,last_error='',scanned_image_id=?,os=?,eol=?,diff_ids=?,pkg_count=?,note=? WHERE id=?`,
-		strings.Join(append(known, on...), ","), n.Warning, ts, t.ImageID, osName, m.OS.EOSL, strings.Join(m.DiffIDs, ","), len(n.Packages), n.Note, t.ID); err != nil {
+		strings.Join(slices.DeleteFunc(append(known, on...), func(x string) bool { return slices.Contains(n.Missing, x) }), ","), n.Warning, ts, t.ImageID, osName, m.OS.EOSL, strings.Join(m.DiffIDs, ","), len(n.Packages), n.Note, t.ID); err != nil {
 		return err
 	}
 	if isRemote(t.Kind) {

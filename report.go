@@ -208,6 +208,7 @@ type Normalized struct {
 	Packages []Package
 	Note     string
 	Warning  string
+	Missing  []string // These checks were not possible.
 }
 
 var (

@@ -84,6 +84,12 @@ func (e osvEntry) list() (out []malware) {
 	}
 	for _, a := range e.Affected {
 		m := malware{eco: a.Package.Ecosystem, name: malwareName(a.Package.Ecosystem, a.Package.Name), id: e.ID}
+		// An entry can have the same package more than one time.
+		i := slices.IndexFunc(out, func(x malware) bool { return x.eco == m.eco && x.name == m.name })
+		if i >= 0 {
+			m = out[i]
+			out = slices.Delete(out, i, i+1)
+		}
 		for _, v := range a.Versions {
 			m.bad.Versions = append(m.bad.Versions, strings.TrimPrefix(v, "v"))
 		}
@@ -389,6 +395,9 @@ var hostRules = map[string]string{
 
 func signFindings(l []sign) (out []Finding) {
 	for _, s := range l {
+		if s.Rule == unread {
+			continue
+		}
 		out = append(out, Finding{Class: "compromise", Rule: s.Rule, Pkg: s.Name, Location: s.Where, Sev: sevHigh, Message: hostRules[s.Rule]})
 	}
 	return out
@@ -407,6 +416,10 @@ func (n *Normalized) addCompromise(fs []Finding) {
 		r.ID, r.Class = f.Rule, "compromise"
 		if f.FP == "" {
 			f.FP = strings.TrimSuffix(strings.Join([]string{f.Class, f.Rule, f.Pkg, f.Location}, "|"), "|")
+		}
+		// Bilgewatch makes strange names shorter and visible, so two of them can become equal.
+		if slices.ContainsFunc(n.Findings, func(x Finding) bool { return x.Class == f.Class && x.FP == f.FP }) {
+			continue
 		}
 		n.Findings, n.Rules[f.Rule] = append(n.Findings, f), r
 	}
@@ -439,4 +452,38 @@ func (x *integrity) findings() (out []Finding) {
 		out = append(out, Finding{Class: "compromise", Rule: "IOC-002", Pkg: f.Path, Sev: sevHigh, Message: "The file is a part of the package " + f.Package + "."})
 	}
 	return out
+}
+
+// addHostChecks adds the two checks for the files of a host. A check without a result keeps its earlier findings.
+func (n *Normalized) addHostChecks(system *integrity, signs []sign) (on []string) {
+	var files, wrong []string
+	if system == nil {
+		wrong, n.Missing = append(wrong, "The agent could not compare the system files with their packages."), append(n.Missing, "system")
+	} else {
+		on, files = append(on, "system"), system.Unread
+		n.addCompromise(system.findings())
+		if system.More {
+			n.Note = strings.TrimSpace(fmt.Sprintf("%s More than %d system files are different from their package.", n.Note, maxChanged))
+		}
+	}
+	if signs == nil {
+		wrong, n.Missing = append(wrong, "The agent could not look for backdoors."), append(n.Missing, "compromise")
+	} else {
+		on = append(on, "compromise")
+		n.addCompromise(signFindings(signs))
+		for _, s := range signs {
+			if s.Rule == unread && s.Name == "/etc" {
+				wrong, n.Missing = append(wrong, "The service docker-proxy does not have the folder /etc, so Bilgewatch did not look for backdoors there. Use the current Compose file."), append(n.Missing, "compromise")
+			} else if s.Rule == unread {
+				files = append(files, s.Name)
+			}
+		}
+	}
+	if len(wrong) > 0 {
+		n.Warning = strings.TrimSpace(n.Warning + " " + strings.Join(wrong, " ") + " See the log of the agent.")
+	}
+	if len(files) > 0 {
+		n.Note = strings.TrimSpace(n.Note + " The agent must not read these files, so it did not examine them: " + joinMax(files, 8) + ".")
+	}
+	return on
 }

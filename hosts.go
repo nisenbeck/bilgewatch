@@ -27,7 +27,7 @@ import (
 
 const (
 	codeMinutes = 15
-	silentHours = 48
+	silentHours = 12
 	maxPending  = 20
 )
 
@@ -200,6 +200,9 @@ func (a *App) takeFile(kind, key, path string, local bool) error {
 		return errors.New("the local agent only sends reports")
 	}
 	if kind == "refused" {
+		if clientAddress(rep.IP) == "" {
+			return errors.New("the address is not valid")
+		}
 		var name, before string
 		if err := a.db.QueryRow("SELECT name,refused_ip FROM hosts WHERE id=?", id).Scan(&name, &before); err != nil {
 			return err
@@ -261,6 +264,7 @@ func (a *App) takeImage(key string, rep imageReport) error {
 		}
 	}
 	if size > maxHostSpace && id != 0 {
+		a.db.Exec("UPDATE targets SET last_error=? WHERE host_id=? AND image_id=?", "The contents of the images of this host need too much space on the server, so Bilgewatch did not keep this list.", id, rep.ImageID)
 		return errors.New("the host uses too much space")
 	}
 	_, before := os.Stat(a.hostImageFile(id, rep.ImageID))

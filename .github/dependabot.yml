@@ -4,20 +4,24 @@ updates:
   - package-ecosystem: docker # Go, Alpine, Trivy, Syft and Grype
     directory: /
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    cooldown: { default-days: 7 } # Most attacks on well-known projects are found in some days.
     groups:
       docker: { patterns: ["*"] }
   - package-ecosystem: gomod
     directory: /
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    cooldown: { default-days: 7 } # Most attacks on well-known projects are found in some days.
     groups:
       go: { patterns: ["*"] }
   - package-ecosystem: pip # The tools for the interface tests
     directory: /ui
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    cooldown: { default-days: 7 } # Most attacks on well-known projects are found in some days.
     groups:
       ui-tests: { patterns: ["*"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Europe/Berlin }
+    cooldown: { default-days: 7 } # Most attacks on well-known projects are found in some days.
     groups:
       actions: { patterns: ["*"] }

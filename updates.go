@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -75,10 +74,35 @@ func (l *updateList) check() {
 type installedPkg struct {
 	arch, version         string
 	held, security, known bool
-	best                  string
-	prio                  int
+	offers                map[string]*offer // For each version
+	newest                string            // The version that apt selects without the rules of the administrator
+	newestPrio            int
 	// The sources with this package, and with this version of it
 	distro, distroSame, maker, makerSame bool
+}
+
+type offer struct{ rule, prio int }
+
+// add keeps the priority of a version. A rule with the name of the package decides alone, and the first rule is the
+// strongest. Without such a rule, the best source decides.
+func (p *installedPkg) add(version string, rule, prio int) {
+	o := p.offers[version]
+	if o == nil {
+		p.offers[version] = &offer{rule, prio}
+	} else if rule < o.rule || rule == o.rule && prio > o.prio {
+		*o = offer{rule, prio}
+	}
+}
+
+// best is the version that apt selects.
+func (p *installedPkg) best() (version string) {
+	version = p.version
+	for v, o := range p.offers {
+		if c := cmp.Compare(o.prio, p.offers[version].prio); c > 0 || c == 0 && compareDeb(v, version) > 0 {
+			version = v
+		}
+	}
+	return version
 }
 
 // foreign tells that the package is from the source of its maker, also if the distribution has a package with this name.
@@ -107,7 +131,6 @@ func (g *agent) updates(status []byte) *updateList {
 	}
 	if hash := hashOf(key); hash == g.aptKey {
 		list.Items, list.Orphans, list.Foreign, list.Error = g.aptList.Items, g.aptList.Orphans, g.aptList.Foreign, g.aptList.Error
-		list.Time = min(list.Time, g.aptList.Time)
 	} else {
 		var err error
 		if list.Items, list.Orphans, list.Foreign, err = findUpdates(files, rules, status); errors.Is(err, errNoLists) {
@@ -123,12 +146,10 @@ func (g *agent) updates(status []byte) *updateList {
 				newest = t
 			}
 		}
-		g.aptKey, g.aptList = hash, *list
-		g.aptList.Time = math.MaxInt64
-		if !newest.IsZero() && time.Since(newest) > 7*24*time.Hour {
-			g.aptList.Time = newest.Unix()
-		}
-		list.Time = min(list.Time, g.aptList.Time)
+		g.aptKey, g.aptList, g.aptDate = hash, *list, newest
+	}
+	if !g.aptDate.IsZero() && time.Since(g.aptDate) > 7*24*time.Hour {
+		list.Time = min(list.Time, g.aptDate.Unix())
 	}
 	return list
 }
@@ -137,13 +158,16 @@ var errNoLists = errors.New("there are no package lists")
 
 func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans []orphan, foreign []string, err error) {
 	out, orphans = []aptUpdate{}, []orphan{}
-	pkgs := map[string][]*installedPkg{}
+	pkgs, pins := map[string][]*installedPkg{}, readPins(rules)
 	err = stanzas(bytes.NewReader(status), func(f map[string]string) {
 		s := strings.Fields(f["Status"])
 		if len(s) == 3 && s[2] == "installed" {
 			src, _, _ := strings.Cut(cmp.Or(f["Source"], f["Package"]), " ")
 			// Old kernels are normal: apt keeps some of them and removes the others itself.
-			pkgs[f["Package"]] = append(pkgs[f["Package"]], &installedPkg{known: kernelSource.MatchString(src), arch: f["Architecture"], version: f["Version"], held: s[0] == "hold", best: f["Version"], prio: 100})
+			p := &installedPkg{known: kernelSource.MatchString(src), arch: f["Architecture"], version: f["Version"], held: s[0] == "hold", offers: map[string]*offer{}, newest: f["Version"], newestPrio: 100}
+			rule, prio := packagePrio(pins, aptSource{}, f["Package"], p.version, 100)
+			p.add(p.version, rule, prio)
+			pkgs[f["Package"]] = append(pkgs[f["Package"]], p)
 		}
 	})
 	if err != nil {
@@ -156,7 +180,8 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 			continue
 		}
 		n++
-		prio, security, maker := listSource(name, files)
+		src := listSource(name, files)
+		general := sourcePrio(pins, src)
 		if err := readList(name, func(f map[string]string) {
 			for _, p := range pkgs[f["Package"]] {
 				if a := f["Architecture"]; a != p.arch && a != "all" && p.arch != "all" {
@@ -164,7 +189,7 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 				}
 				same := f["Version"] == p.version
 				p.known = true
-				if maker {
+				if src.maker {
 					p.maker, p.makerSame = true, p.makerSame || same
 				} else {
 					p.distro, p.distroSame = true, p.distroSame || same
@@ -177,12 +202,14 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 				if c < 0 {
 					continue
 				}
-				if c > 0 && security {
+				if c > 0 && src.security {
 					p.security = true
 				}
-				if prio > p.prio || prio == p.prio && compareDeb(f["Version"], p.best) > 0 {
-					p.best, p.prio = f["Version"], prio
+				if prio := src.prio; prio > p.newestPrio || prio == p.newestPrio && compareDeb(f["Version"], p.newest) > 0 {
+					p.newest, p.newestPrio = f["Version"], prio
 				}
+				rule, prio := packagePrio(pins, src, f["Package"], f["Version"], general)
+				p.add(f["Version"], rule, prio)
 			}
 		}); err != nil {
 			return out, orphans, nil, err
@@ -191,7 +218,6 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 	if n == 0 {
 		return out, orphans, nil, errNoLists
 	}
-	pinned := pinnedNames(rules)
 	for name, list := range pkgs {
 		for _, p := range list {
 			full := name
@@ -204,11 +230,12 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 			if p.foreign() {
 				foreign = append(foreign, full)
 			}
-			if compareDeb(p.best, p.version) <= 0 {
-				continue
+			u := aptUpdate{Name: full, Installed: p.version, Version: p.best(), Security: p.security, Held: p.held}
+			if compareDeb(u.Version, p.version) <= 0 {
+				if u.Version, u.Held = p.newest, true; compareDeb(p.newest, p.version) <= 0 {
+					continue
+				}
 			}
-			u := aptUpdate{Name: full, Installed: p.version, Version: p.best, Security: p.security,
-				Held: p.held || slices.ContainsFunc(pinned, func(g string) bool { ok, _ := path.Match(g, name); return ok })}
 			out = append(out, u)
 		}
 	}
@@ -218,9 +245,14 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 	return out, orphans, foreign, nil
 }
 
-// listSource returns the priority of a package list, as apt does without a rule, if it only has security updates,
-// and if it is from a maker and not from the distribution.
-func listSource(list string, files []string) (prio int, security, maker bool) {
+type aptSource struct {
+	prio            int  // As apt does without a rule
+	security, maker bool // It only has security updates. It is from a maker and not from the distribution.
+	site, component string
+	head            map[string]string
+}
+
+func listSource(list string, files []string) aptSource {
 	release, size := "", 0
 	for _, f := range files {
 		for _, end := range []string{"_InRelease", "_Release"} {
@@ -229,8 +261,7 @@ func listSource(list string, files []string) (prio int, security, maker bool) {
 			}
 		}
 	}
-	prio = 500
-	head := releaseHead(release)
+	prio, head := 500, releaseHead(release)
 	if head["NotAutomatic"] == "yes" {
 		prio = 1
 		if head["ButAutomaticUpgrades"] == "yes" {
@@ -238,8 +269,14 @@ func listSource(list string, files []string) (prio int, security, maker bool) {
 		}
 	}
 	origin := head["Origin"] // For example "Debian Backports" and "UbuntuESM"
-	maker = origin != "" && !strings.HasPrefix(origin, "Debian") && !strings.HasPrefix(origin, "Ubuntu")
-	return prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security"), maker
+	maker := origin != "" && !strings.HasPrefix(origin, "Debian") && !strings.HasPrefix(origin, "Ubuntu")
+	base := filepath.Base(list)
+	site, _, _ := strings.Cut(base, "_")
+	component := ""
+	if i := strings.LastIndex(base, "_binary-"); i > 0 {
+		component = base[strings.LastIndex(base[:i], "_")+1 : i]
+	}
+	return aptSource{prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security"), maker, site, component, head}
 }
 
 // releaseHead reads the first lines of a Release file. It is empty for all other files.
@@ -316,26 +353,104 @@ func stanzas(r io.Reader, each func(map[string]string)) error {
 	}
 }
 
-// pinnedNames returns the packages with their own rule in the preferences of apt. The agent does not calculate
-// the result of the rule. A rule for all packages ("*") has no effect here.
-func pinnedNames(files []string) []string {
-	out := []string{}
+// pin is one rule in the preferences of apt.
+type pin struct {
+	packages  []string
+	kind, arg string // For example "release" and "a=stable,o=Debian"
+	prio      int
+}
+
+func readPins(files []string) (out []pin) {
 	for _, name := range files {
 		if e := filepath.Ext(name); e != "" && e != ".pref" && filepath.Base(name) != "preferences" {
 			continue // apt also ignores these files.
 		}
 		b, _ := os.ReadFile(name)
+		var p pin
+		add := func() {
+			if len(p.packages) > 0 && p.kind != "" && p.prio != 0 {
+				out = append(out, p)
+			}
+			p = pin{}
+		}
 		for l := range strings.Lines(string(b)) {
-			if v, ok := strings.CutPrefix(l, "Package:"); ok {
-				for _, p := range strings.Fields(v) {
-					if p != "*" {
-						out = append(out, p)
-					}
-				}
+			k, v, _ := strings.Cut(l, ":")
+			switch strings.ToLower(k) {
+			case "package":
+				p.packages = strings.Fields(v)
+			case "pin":
+				p.kind, p.arg, _ = strings.Cut(strings.TrimSpace(v), " ")
+			case "pin-priority":
+				p.prio, _ = strconv.Atoi(strings.TrimSpace(v))
+			}
+			if strings.TrimSpace(l) == "" {
+				add()
 			}
 		}
+		add()
 	}
 	return out
+}
+
+func (p pin) general() bool { return len(p.packages) == 1 && p.packages[0] == "*" }
+
+// pinMatch compares with a text, with a pattern such as "ngin*", or with a regular expression between two "/".
+func pinMatch(pattern, s string) bool {
+	if n := len(pattern); n > 2 && pattern[0] == '/' && pattern[n-1] == '/' {
+		re, err := regexp.Compile("(?i)" + pattern[1:n-1])
+		return err == nil && re.MatchString(s)
+	}
+	ok, _ := path.Match(pattern, s)
+	return ok
+}
+
+func (p pin) source(s aptSource) bool {
+	arg := strings.Trim(strings.TrimSpace(p.arg), `"`)
+	switch p.kind {
+	case "origin":
+		return pinMatch(arg, s.site)
+	case "release":
+		for _, x := range strings.Split(arg, ",") {
+			k, v, ok := strings.Cut(strings.TrimSpace(x), "=")
+			if v = strings.Trim(v, `"`); !ok { // Only a name, for example "trixie"
+				if !pinMatch(k, s.head["Suite"]) && !pinMatch(k, s.head["Codename"]) && !pinMatch(k, s.head["Version"]) {
+					return false
+				}
+				continue
+			}
+			if k == "c" && !pinMatch(v, s.component) {
+				return false
+			}
+			if f := map[string]string{"a": "Suite", "n": "Codename", "o": "Origin", "l": "Label", "v": "Version"}[k]; f != "" && !pinMatch(v, s.head[f]) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// sourcePrio uses the first rule for all packages.
+func sourcePrio(pins []pin, s aptSource) int {
+	for _, p := range pins {
+		if p.general() && p.source(s) {
+			return p.prio
+		}
+	}
+	return s.prio
+}
+
+// packagePrio uses the first rule with the name of the package. Such a rule is stronger than a rule for all packages.
+func packagePrio(pins []pin, s aptSource, name, version string, general int) (rule, prio int) {
+	for i, p := range pins {
+		if p.general() || !slices.ContainsFunc(p.packages, func(g string) bool { g, _, _ = strings.Cut(g, ":"); return pinMatch(g, name) }) {
+			continue
+		}
+		if p.kind == "version" && pinMatch(strings.TrimSpace(p.arg), version) || p.source(s) {
+			return i, p.prio
+		}
+	}
+	return len(pins), general
 }
 
 // compareDeb compares two versions with the rules of dpkg.

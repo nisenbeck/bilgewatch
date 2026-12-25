@@ -207,15 +207,16 @@ function fixTimeCard(s) {
 async function dashboard() {
   const [s, { problems }, apt] = await Promise.all([api('summary' + view()), api('status'), api('updates')]), c = s.counts, t = s.targets;
   const security = apt.filter((x) => onHost({ host_id: x.id })).map((x) => waiting(x).filter((u) => u.security).length).filter(Boolean);
+  const unknown = apt.filter((x) => onHost({ host_id: x.id }) && listProblem(x)).length;
   const tile = (l, v, d, href) => h('a', { class: 'card tile', href }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, num(v)), h('div', { class: 'd' }, d));
   return [
     head('Dashboard', scanAll()),
     problems.map((p) => h('div', { class: 'note bad', role: 'alert' }, h('p', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => localStorage.setItem('host', '') }, p.link_text) : null))),
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'grid tiles' },
-      tile('Signs of an attack', c.compromise, c.compromise ? 'Examine these first' : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
+      tile('Signs of an attack', c.compromise, c.compromise ? 'Examine these first' : t.unchecked ? `Not examined: ${count(t.unchecked, 'target')}` : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
       tile('Act now', c.urgent, `${num(c.kev)} CVEs with known attacks`, link('findings', { urgent: '1' })),
-      tile('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : 'No security updates are missing', '#/updates'),
+      tile('Host updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : unknown ? `Not known for ${count(unknown, 'host')}` : 'No security updates are missing', '#/updates'),
       tile('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
       tile('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
       tile('Container settings', c.container, `${count(t.exposed, 'target')} open to the network`, link('findings', { class: 'container', group: 'none' })),
@@ -892,7 +893,7 @@ const restartTag = (x) => x.new_kernel ? tag('Restart needed', 'bad', restartTex
 function updateTable(hosts, one, show) {
   const items = hosts.flatMap((x) => (x.list?.items || []).map((u) => ({ ...u, host: x }))).filter((u) => !show || (show === 'held' ? u.held : !u.held && (show !== 'security' || u.security)));
   return table([
-    { h: 'Package', s: (u) => u.name, f: (u) => [u.name, h('div', {}, u.security ? securityTag() : null, u.held ? tag('On hold', '', 'The package is on hold, or a rule in the preferences of apt has its name') : null)] },
+    { h: 'Package', s: (u) => u.name, f: (u) => [u.name, h('div', {}, u.security ? securityTag() : null, u.held ? tag('On hold', '', 'The package is on hold, or a rule in the preferences of apt prevents this version') : null)] },
     !one && { h: 'Host', s: (u) => u.host.name, f: (u) => u.host.name },
     { h: 'Installed', c: 'mono', f: (u) => u.installed }, { h: 'Available', c: 'mono', f: (u) => u.version },
   ].filter(Boolean), items.sort((a, b) => b.security - a.security || a.name.localeCompare(b.name)), { id: 'updates', empty: show ? 'No package agrees with the filter.' : hosts.some(listProblem) ? 'No missing updates are known, but the data of one or more hosts is old or not available.' : 'No updates are missing.' });
@@ -913,7 +914,7 @@ function programTable(hosts, one) {
 }
 const commandCard = (title, text, cmd) => h('div', { class: 'card cmd-card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, title), h('span', { class: 'sp' }), copyBtn(() => cmd)), h('p', { class: 'm' }, text), h('pre', { class: 'cmdbox mono' }, cmd));
 const updateHelp = (hosts) => [
-  hosts.some((x) => waiting(x).length) ? commandCard('Install the updates', 'Start this command on the host. Read the list of packages before you confirm.', 'sudo apt-get update && sudo apt-get upgrade') : null,
+  hosts.some((x) => waiting(x).length) ? commandCard('Install the updates', 'Start this command on the host. Read the list of packages before you confirm.', 'sudo apt-get update && sudo apt-get upgrade --with-new-pkgs') : null,
   hosts.some((x) => x.list ? x.old_list && !x.list.error : !x.old_agent) ? commandCard('Load the package lists each day', 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists" or "No data". It loads the lists now and then each day, but it installs nothing.',
     `echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic && sudo apt-get update`) : null];
 async function updates() {

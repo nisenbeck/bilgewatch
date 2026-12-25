@@ -294,6 +294,13 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 	if stuck > 0 {
 		add("#/scans", "Show the scans", "The queue is slow: %d of its scans did not finish in 24 hours.", stuck)
 	}
+	var waits int64
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1 AND t.kind IN('image','dir') AND t.sbom_id<>t.image_id AND t.first_seen<?1 AND t.last_scan_at<?1"+scopeSQL(a.setting("scan_scope")), t-(48+hours)*hour).Scan(&waits); err != nil {
+		return nil, err
+	}
+	if hours > 0 && waits > 0 {
+		add("#/inventory", "Show the inventory", "The agents did not send the contents of %d images or directories for more than two days, so these findings are old. See the logs of the agents.", waits)
+	}
 	if failed > 0 {
 		add("#/inventory?show=failed", "Show them", "%s a failed or incomplete scan.", have(failed))
 	}
@@ -302,10 +309,12 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 		add("", "", "The vulnerability data is %d days old. The download possibly fails.", (t-dbUpdated)/86400)
 	}
 	if a.cfg.Feeds {
-		var last int64
-		fmt.Sscan(a.setting("feed_threats"), &last)
-		if msg := a.setting("feeds_error"); msg != "" && t-last > 72*hour {
-			add("", "", "The data about known attacks is not current: %s", msg)
+		for _, f := range [][2]string{{"threats", "known attacks"}, {"lifecycles", "the end of support"}, {"malware", "malicious packages"}} {
+			var last int64
+			fmt.Sscan(a.setting("feed_"+f[0]), &last)
+			if msg := a.setting("feeds_error"); strings.Contains(msg, f[0]+": ") && t-last > 72*hour {
+				add("", "", "The data about %s is not current: %s", f[1], msg)
+			}
 		}
 	}
 	// A scan of a local image needs approximately this space for the export.

@@ -21,7 +21,10 @@ import (
 // This file looks for four things that a correct server almost never has, but that attackers often use to come back.
 // It does not compare with an earlier state, so nobody must confirm a usual change.
 
-const maxSigns = 200
+const (
+	maxSigns = 200
+	unread   = "unread" // Not a sign, but a place that the check could not read.
+)
 
 // sign has only names and paths. A command can contain a password, so it stays on the server.
 type sign struct {
@@ -44,7 +47,7 @@ var (
 // findSigns does the checks for the folders that are below root. The local agent sees /usr, and the Docker proxy sees /etc.
 func findSigns(ctx context.Context, root string) ([]sign, error) {
 	before := dpkgTime(root)
-	if time.Since(before) < dpkgWorks {
+	if dpkgBusy(before) {
 		return nil, errDpkgWorks
 	}
 	out := []sign{}
@@ -55,15 +58,26 @@ func findSigns(ctx context.Context, root string) ([]sign, error) {
 		}
 	}
 
-	b, _ := os.ReadFile(filepath.Join(root, "etc/ld.so.preload"))
+	read := func(name string) string {
+		b, err := os.ReadFile(name)
+		if errors.Is(err, os.ErrPermission) {
+			add(unread, inRoot(root, name), "")
+		}
+		return string(b)
+	}
+
+	b := read(filepath.Join(root, "etc/ld.so.preload"))
 	for _, l := range strings.Split(string(b), "\n") {
 		l, _, _ = strings.Cut(l, "#")
 		for _, p := range strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' || r == ':' || r == '\r' }) {
+			if p[0] == '-' {
+				p = "./" + p // The server refuses names that look like an option.
+			}
 			add("IOC-003", p, "/etc/ld.so.preload")
 		}
 	}
 
-	b, _ = os.ReadFile(filepath.Join(root, "etc/passwd"))
+	b = read(filepath.Join(root, "etc/passwd"))
 	for _, l := range strings.Split(string(b), "\n") {
 		if f := strings.Split(l, ":"); len(f) > 2 && f[0] != "root" {
 			if id, err := strconv.Atoi(f[2]); err == nil && id == 0 {
@@ -82,8 +96,10 @@ func findSigns(ctx context.Context, root string) ([]sign, error) {
 
 	for _, d := range unitDirs {
 		filepath.WalkDir(filepath.Join(root, d), func(p string, e fs.DirEntry, err error) error {
-			if err == nil && !e.IsDir() {
-				for _, l := range commandLines(p) {
+			if errors.Is(err, os.ErrPermission) {
+				add(unread, inRoot(root, p), "")
+			} else if err == nil && !e.IsDir() {
+				for _, l := range commandLines(p, read) {
 					if m := unitCommand.FindStringSubmatch(l); m != nil {
 						if x := tempProgram.FindStringSubmatch(m[1]); x != nil {
 							add("IOC-006", x[1], inRoot(root, p))
@@ -95,10 +111,16 @@ func findSigns(ctx context.Context, root string) ([]sign, error) {
 		})
 	}
 	for _, g := range cronJobs {
+		dirs, _ := filepath.Glob(filepath.Join(root, filepath.Dir(g)))
+		for _, d := range dirs {
+			if _, err := os.ReadDir(d); errors.Is(err, os.ErrPermission) {
+				add(unread, inRoot(root, d), "")
+			}
+		}
 		list, _ := filepath.Glob(filepath.Join(root, g))
 		for _, p := range list {
 			table := g == "etc/crontab" || g == "etc/cron.d/*"
-			for _, l := range commandLines(p) {
+			for _, l := range commandLines(p, read) {
 				if table {
 					l = cronTime.ReplaceAllString(l, "")
 				}
@@ -123,13 +145,12 @@ func inRoot(root, p string) string {
 }
 
 // commandLines returns the lines without comments. A line that ends with \ continues on the next line.
-func commandLines(name string) (out []string) {
+func commandLines(name string, read func(string) string) (out []string) {
 	st, err := os.Stat(name)
 	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
 		return nil
 	}
-	b, _ := os.ReadFile(name)
-	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n") {
+	for _, l := range strings.Split(strings.ReplaceAll(read(name), "\\\n", " "), "\n") {
 		if t := strings.TrimSpace(l); t != "" && t[0] != '#' {
 			out = append(out, l)
 		}
@@ -200,23 +221,33 @@ func serveSigns(w http.ResponseWriter, r *http.Request, root string) {
 
 // hostSigns looks each hour. If a part of the check fails, the last result stays, because a finding must not go away then.
 func (g *agent) hostSigns(ctx context.Context) []sign {
-	if g.state.Signs != nil && !g.again && time.Since(time.Unix(g.state.SignsAt, 0)) < containerCheck {
+	last := func() []sign {
+		if time.Since(time.Unix(g.state.SignsAt, 0)) > maxAge {
+			return nil // The server then shows that the check does not work.
+		}
 		return g.state.Signs
+	}
+	if !g.again && time.Since(time.Unix(g.state.SignsTry, 0)) < containerCheck {
+		return last()
 	}
 	out, err := findSigns(ctx, g.root)
 	if _, missing := os.Stat(filepath.Join(g.root, "etc/passwd")); err == nil && missing != nil {
 		var more []sign
-		if err = NewDocker(g.app.cfg.DockerHost).slow().get(ctx, "/signs", nil, &more); err == nil {
-			out = append(out, more...)
-			out = out[:min(len(out), maxSigns)]
+		if err = NewDocker(g.app.cfg.DockerHost).slow().get(ctx, "/signs", nil, &more); errors.Is(err, errNotFound) {
+			more, err = []sign{{unread, "/etc", ""}}, nil // An old Compose file. The result for /usr is still good.
 		}
+		out = append(more, out...)
+		out = out[:min(len(out), maxSigns)]
 	}
-	if err == nil {
+	if errors.Is(err, errDpkgWorks) {
+		return last() // This takes only some minutes.
+	}
+	if g.state.SignsTry = now(); err == nil {
 		g.state.Signs, g.state.SignsAt = out, now()
-	} else if !errors.Is(err, errDpkgWorks) && !errors.Is(err, errNotFound) {
+	} else {
 		log.Printf("signs of an attack: %v", err)
 	}
-	return g.state.Signs
+	return last()
 }
 
 func checkSigns(l []sign) error {
@@ -224,7 +255,7 @@ func checkSigns(l []sign) error {
 		return errors.New("too many signs of an attack")
 	}
 	for _, s := range l {
-		if hostRules[s.Rule] == "" || !goodDir(s.Name) || s.Where != "" && !goodDir(s.Where) {
+		if s.Rule != unread && hostRules[s.Rule] == "" || !goodDir(s.Name) || s.Where != "" && !goodDir(s.Where) {
 			return errors.New("a sign of an attack is not valid")
 		}
 	}

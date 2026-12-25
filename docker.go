@@ -153,6 +153,9 @@ func (d *Docker) get(ctx context.Context, path string, q url.Values, out any) er
 	if out == nil {
 		return nil
 	}
+	if l, ok := out.(*fileChanges); ok {
+		return l.read(r.Body)
+	}
 	return json.NewDecoder(r.Body).Decode(out)
 }
 
