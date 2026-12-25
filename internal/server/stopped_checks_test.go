@@ -347,3 +347,33 @@ func TestRequestFollowsNoLink(t *testing.T) {
 		t.Error(es)
 	}
 }
+
+// "systemctl enable" makes a link to the unit. The two paths are one finding, but a link without its unit stays.
+func TestSignOfEnabledUnit(t *testing.T) {
+	const etc = "/etc/systemd/system/"
+	for _, c := range []struct {
+		where []string
+		want  string
+	}{
+		{[]string{etc + "fw.service", etc + "multi-user.target.wants/fw.service"}, etc + "fw.service"},
+		{[]string{etc + "a.target.requires/fw.service", "/usr/lib/systemd/system/fw.service"}, "/usr/lib/systemd/system/fw.service"},
+		{[]string{etc + "fw@.service", etc + "multi-user.target.wants/fw@eth0.service"}, etc + "fw@.service"},
+		{[]string{etc + "multi-user.target.wants/fw.service"}, etc + "multi-user.target.wants/fw.service"},
+		{[]string{etc + "fw.service", etc + "multi-user.target.wants/other.service"}, etc + "fw.service " + etc + "multi-user.target.wants/other.service"},
+	} {
+		signs, got := []agent.Sign{}, []string{}
+		for _, w := range c.where {
+			signs = append(signs, agent.Sign{Rule: "IOC-006", Name: "/root/fw.sh", Where: w})
+		}
+		for _, f := range signFindings(signs) {
+			got = append(got, f.Location)
+		}
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("%v: %s", c.where, s)
+		}
+	}
+	// A different program in the link is a different finding.
+	if l := signFindings([]agent.Sign{{Rule: "IOC-006", Name: "/root/a", Where: etc + "x.service"}, {Rule: "IOC-006", Name: "/tmp/b", Where: etc + "m.target.wants/x.service"}}); len(l) != 2 {
+		t.Error(l)
+	}
+}

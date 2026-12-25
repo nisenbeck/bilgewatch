@@ -120,3 +120,22 @@ func TestProgramsDuringUpdate(t *testing.T) {
 		t.Errorf("%+v", list)
 	}
 }
+
+// The administrator must see all that leaves the server.
+func TestShowPrograms(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{"etc/os-release": "ID=debian\n", "etc/debian_version": "13.8\n", DpkgStatus: "Package: a\nStatus: install ok installed\nVersion: 1\n", "usr/local/bin/tool": "\x7fELF..."} {
+		p := filepath.Join(root, name)
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	if err := (&Agent{Root: root, Docker: root + "/none"}).show(t.Context(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Program without a package: /usr/local/bin/tool\n") {
+		t.Error(out.String())
+	}
+}

@@ -390,8 +390,23 @@ var compromiseRules = map[string]Rule{
 		Resolution: "Ask all administrators of the server about this change. Remove the SUID bit with \"chmod u-s\" or the capabilities with \"setcap -r\", and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
 }
 
+// enabledUnit is the link that "systemctl enable" makes. An instance such as a@1.service links to a@.service.
+var enabledUnit = regexp.MustCompile(`\.(wants|requires)/([^/@]+@?)[^/]*(\.[a-z]+)$`)
+
+// isUnitLink tells if s is only the link to a unit that l also has with the same program.
+func isUnitLink(s agent.Sign, l []agent.Sign) bool {
+	m := enabledUnit.FindStringSubmatch(s.Where)
+	return m != nil && slices.ContainsFunc(l, func(o agent.Sign) bool {
+		unit := path.Base(o.Where)
+		return o.Rule == s.Rule && o.Name == s.Name && !enabledUnit.MatchString(o.Where) && (unit == path.Base(s.Where) || unit == m[2]+m[3])
+	})
+}
+
 func signFindings(l []agent.Sign) (out []Finding) {
 	for _, s := range l {
+		if isUnitLink(s, l) {
+			continue
+		}
 		if agent.HostRules[s.Rule] == "" {
 			continue // addHostChecks shows these.
 		}

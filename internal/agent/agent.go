@@ -859,6 +859,11 @@ var notPrintable = regexp.MustCompile(`[^ -~]+`)
 
 func showAgent(ctx context.Context, out io.Writer) error {
 	g := &Agent{Run: scan.Runner{DockerHost: "unix://" + dockerSock}, Root: "/", Docker: dockerSock, Pause: time.Second}
+	return g.show(ctx, out)
+}
+
+func (g *Agent) show(ctx context.Context, out io.Writer) error {
+	g.lookForPrograms()
 	rep, err := g.collect(ctx)
 	if err != nil {
 		return err
