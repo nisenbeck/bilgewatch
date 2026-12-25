@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -20,7 +21,7 @@ import (
 	"bilgewatch/internal/docker"
 )
 
-// This file looks for four things that a correct server almost never has, but that attackers often use to come back.
+// This file looks for things that a correct server almost never has, but that attackers often use to come back.
 // It does not compare with an earlier state, so nobody must confirm a usual change.
 
 const (
@@ -38,13 +39,20 @@ type Sign struct {
 var (
 	errDpkgWorks = errors.New("dpkg changes files at this moment")
 
-	tempProgram = regexp.MustCompile(`(?:^|[;&|(]\s*|\b(?:sh|bash|dash|python3?|perl|nohup|setsid|exec)\s+(?:-\w+\s+)*["']?)((?:/var/tmp|/tmp|/dev/shm)/[^\s"';&|)]+)`)
+	// strangeProgram finds the start of a program in a temporary, hidden or personal folder.
+	strangeProgram = regexp.MustCompile(`(?:^|[;&|(]\s*|\b(?:sh|bash|dash|python3?|perl|nohup|setsid|exec)\s+(?:-\w+\s+)*["']?)((?:(?:/var/tmp|/tmp|/dev/shm|/home|/root)/|(?:/[^\s"';&|)/]+)*/\.[^\s"';&|)/.])[^\s"';&|)]*)`)
+	personal       = regexp.MustCompile(`^/(home|root)/`)
+	// These programs can start each other program or change each file. No package gives them the rights of root.
+	neverRoot   = regexp.MustCompile(`/(ba|da|z|k|c|tc|fi)?sh$|/(python|perl|ruby|php|lua|node|tclsh)[\d.]*$|/(busybox|env|find|xargs|[gmn]?awk|sed|vim?(\.\w+)?|nano|ed|less|more|cat|cp|mv|dd|tar|tee|chmod|chown|setcap|gdb|strace|openssl|curl|wget|socat|nc(\.\w+)?|nmap|rsync|docker)$`)
 	unitCommand = regexp.MustCompile(`^\s*Exec\w+\s*=[-@:+!|\s]*["']?(.*)`)
 	cronTime    = regexp.MustCompile(`^\s*(@\w+|(\S+\s+){5})\s*\S+\s+`)
 
 	unitDirs = []string{"etc/systemd/system", "usr/lib/systemd/system", "usr/local/lib/systemd/system"}
 	cronJobs = []string{"etc/crontab", "etc/cron.d/*", "etc/cron.*ly/*", "etc/rc.local"}
 )
+
+// Severe is false for a program in the folder of a user: often it is a script of the administrator.
+func (s Sign) Severe() bool { return s.Rule != "IOC-006" || !personal.MatchString(s.Name) }
 
 // FindSigns does the checks for the folders that are below root. The local agent sees /usr, and the Docker proxy sees /etc.
 func FindSigns(ctx context.Context, root string) ([]Sign, error) {
@@ -93,7 +101,17 @@ func FindSigns(ctx context.Context, root string) ([]Sign, error) {
 		return nil, err
 	}
 	for _, p := range files {
-		add("IOC-005", p, "")
+		if neverRoot.MatchString(p) {
+			add("IOC-007", p, "")
+		} else {
+			add("IOC-005", p, "")
+		}
+	}
+	// The local agent sees /snap only if the Compose file has it.
+	if _, err := os.Stat(filepath.Join(root, "usr/bin/snap")); err == nil {
+		if _, err := os.Stat(filepath.Join(root, "snap")); err != nil {
+			add(Unread, "/snap", "")
+		}
 	}
 
 	for _, d := range unitDirs {
@@ -103,7 +121,7 @@ func FindSigns(ctx context.Context, root string) ([]Sign, error) {
 			} else if err == nil && !e.IsDir() {
 				for _, l := range commandLines(p, read) {
 					if m := unitCommand.FindStringSubmatch(l); m != nil {
-						if x := tempProgram.FindStringSubmatch(m[1]); x != nil {
+						if x := strangeProgram.FindStringSubmatch(m[1]); x != nil {
 							add("IOC-006", x[1], inRoot(root, p))
 						}
 					}
@@ -126,7 +144,7 @@ func FindSigns(ctx context.Context, root string) ([]Sign, error) {
 				if table {
 					l = cronTime.ReplaceAllString(l, "")
 				}
-				if x := tempProgram.FindStringSubmatch(strings.TrimSpace(l)); x != nil {
+				if x := strangeProgram.FindStringSubmatch(strings.TrimSpace(l)); x != nil {
 					add("IOC-006", x[1], inRoot(root, p))
 				}
 			}
@@ -155,7 +173,20 @@ func commandLines(name string, read func(string) string) (out []string) {
 	return out
 }
 
-// rootPrograms finds programs that run as root for each user, and that are not from a package.
+// strongCaps are the capabilities that are sufficient to get all rights of root: change the owner, ignore the rights of
+// files, change the user or the group, load a kernel module, read the memory of the computer or of other programs,
+// administrate the system, and give capabilities to files.
+const strongCaps = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<7 | 1<<16 | 1<<17 | 1<<19 | 1<<21 | 1<<31
+
+func hasStrongCaps(path string) bool {
+	b := make([]byte, 64)
+	// The first number is the version, the second one has the permitted capabilities. No strong one is above 31.
+	n, err := syscall.Getxattr(path, "security.capability", b)
+	return err == nil && n >= 8 && binary.LittleEndian.Uint32(b[4:])&strongCaps != 0
+}
+
+// rootPrograms finds programs that give each user the rights of root, and that are not from a package or never need
+// these rights.
 func rootPrograms(ctx context.Context, root string) (out []string, err error) {
 	for _, d := range []string{"usr", "opt"} {
 		err := filepath.WalkDir(filepath.Join(root, d), func(p string, e fs.DirEntry, err error) error {
@@ -163,10 +194,10 @@ func rootPrograms(ctx context.Context, root string) (out []string, err error) {
 				return ctx.Err() // The agent cannot read some folders.
 			}
 			st, err := e.Info()
-			if err != nil || st.Mode()&os.ModeSetuid == 0 || st.Mode()&0o111 == 0 {
+			if err != nil || st.Mode()&0o111 == 0 {
 				return ctx.Err()
 			}
-			if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Uid == 0 {
+			if s, ok := st.Sys().(*syscall.Stat_t); ok && st.Mode()&os.ModeSetuid != 0 && s.Uid == 0 || hasStrongCaps(p) {
 				out = append(out, inRoot(root, p))
 			}
 			return ctx.Err()
@@ -197,7 +228,7 @@ func rootPrograms(ctx context.Context, root string) (out []string, err error) {
 			return nil, s.Err()
 		}
 	}
-	return slices.DeleteFunc(out, func(p string) bool { return known[strings.TrimPrefix(p, "/usr")] }), nil
+	return slices.DeleteFunc(out, func(p string) bool { return known[strings.TrimPrefix(p, "/usr")] && !neverRoot.MatchString(p) }), nil
 }
 
 // serveSigns is for the local agent. The agent must not see /etc, because it has password hashes and private keys.
@@ -264,5 +295,6 @@ var HostRules = map[string]string{
 	"IOC-003": "Almost each program on this server loads this library first.",
 	"IOC-004": "This user has the ID 0 and thus all rights of root.",
 	"IOC-005": "Each user can start this program with the rights of root, and no package contains it.",
-	"IOC-006": "This file starts a program from a folder that each user can write to.",
+	"IOC-006": "This file starts a program from a temporary, hidden or personal folder.",
+	"IOC-007": "Each user can use this program to get the rights of root.",
 }

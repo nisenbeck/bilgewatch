@@ -78,6 +78,8 @@ services:
       # Without /usr, the host shows an incomplete check. You can remove /opt.
       - /usr:/host/usr:ro
       - /opt:/host/opt:ro
+      # Snaps, for example on Ubuntu. Use this line only if the folder /snap exists, or Docker makes an empty one.
+      # - /snap:/host/snap:ro,rslave
 
       # Directories: each folder below /scan becomes a target.
       # All users must have the right to read the files, or the files must belong to root.

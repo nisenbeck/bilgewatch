@@ -22,6 +22,13 @@ The dashboard also shows problems of Bilgewatch, often with a link to the cause.
 | The code of the second factor is never correct | Compare the clocks of the server and the phone. The codes depend on the time |
 | No admin can sign in | [Make a new link on the server](administration.md#lost-access) |
 
+## Start after an update
+
+| Message in the log | Cause and solution |
+|---|---|
+| "a newer Bilgewatch used bilgewatch.db" | Use the newer version again, or [go back with the copy](installation.md#go-back-to-an-earlier-version) |
+| "the copy of it failed" | Usually the disk is full. The database did not change. Make free space and start the container again |
+
 ## Scans
 
 | Problem | Cause and solution |
@@ -33,6 +40,7 @@ The dashboard also shows problems of Bilgewatch, often with a link to the cause.
 | A scan stops because of its memory | Increase `MEM_LIMIT` |
 | The host has an incomplete check | One of the mounts `/usr` or `/etc` is missing in `docker-compose.yml` |
 | Bilgewatch shows fewer vulnerabilities than `trivy` | This is normal. See [How Bilgewatch counts](detection.md#how-bilgewatch-counts) |
+| The host shows that the agent must not read `/snap` | [Turn on the mount for snaps](configuration.md#files-of-the-server) |
 | A finding stays after an update | Scan the target again. For an image, also create the container again with the new image |
 
 ## Missing updates

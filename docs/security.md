@@ -41,7 +41,7 @@ The scanners read files from strangers. If a prepared file uses a vulnerability 
 | Bilgewatch, for registry images and candidates | Database, users, registry logins, internet | Docker, files of the server |
 | Agent on a different server | Images, files that all users can read, internet. It can send false reports for this server | Write access to the server |
 
-The local agent runs as root without capabilities. For this reason, it can read files in `/usr` and `/opt` that belong to root. If you store passwords or keys in `/opt`, remove this mount.
+The local agent runs as root without capabilities. For this reason, it can read files in `/usr`, `/opt` and, if you turn it on, `/snap` that belong to root. If you store passwords or keys in `/opt`, remove this mount.
 
 ## Web interface
 
@@ -88,6 +88,7 @@ The installation command runs as root on the new server. It compares the checksu
 | Registry logins | Plain text in the volume `data`, only root can read them |
 | Users, password hashes, secrets of the second factor | Separate file in the volume `data`, only root can read it |
 | Backups | Only root can read them. They have no users and no registry logins |
+| Copies of the databases before an update | In the volume `data`, only root can read them. Bilgewatch deletes them after 30 days |
 
 Only `backup` can write to the backup folder. An attacker in Bilgewatch cannot change or directly delete a backup. But many worthless new backups can replace all good ones in 14 days. Only a copy on a different computer prevents this.
 

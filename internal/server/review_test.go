@@ -187,23 +187,3 @@ func TestAgentsOff(t *testing.T) {
 		t.Error(p)
 	}
 }
-
-func TestOtherSchema(t *testing.T) {
-	path := t.TempDir() + "/t.db"
-	for range 2 { // The second time, the database is already there.
-		db, err := openDB(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec("INSERT INTO packages VALUES(1234,'ssl','1','debian','','','','')"); err == nil {
-			t.Error("the connection between the tables is missing")
-		}
-		db.Close()
-	}
-	db, _ := openDB(path)
-	db.Exec("PRAGMA user_version=5")
-	db.Close()
-	if _, err := openDB(path); err == nil || !strings.Contains(err.Error(), "version 5") {
-		t.Error(err)
-	}
-}

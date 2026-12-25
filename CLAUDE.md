@@ -26,12 +26,24 @@ Bilgewatch knows the weak points of all servers. An attack on it would be a disa
 ## Code
 
 - Write the smallest solution that is correct. Prefer the standard library. A new dependency needs a good reason.
-- No migrations and no code for old versions, if the maintainer does not ask for it. No solutions for only one installation.
+- No solutions for only one installation.
 - Support Debian and Ubuntu as servers. Other distributions get only the checks of Docker.
 - Handle each error. If a check cannot run, show this. An empty result must not look like a safe result.
 - Comments tell why, not what. Write them only if the code does not show it.
 - If the code of the agent changes, `TestAgentRevision` fails. Its comment tells what to do.
 - In commands and instructions for servers, use `apt-get`, not `apt`.
+
+## Updates
+
+Since version 1.0.0, other people use Bilgewatch. If an update loses data or needs manual work, they stop to update. Thus these rules are as important as the security rules:
+
+- An update never loses data. Findings, history, exceptions, ratings, settings, hosts, users and backups stay.
+- Within the first number of the version, `docker compose pull` and `docker compose up -d` are sufficient. The Compose file, the `.env` file and the agents of earlier versions continue to work.
+- The schema of the database changes only with a new step in `dbSteps` or `userSteps`. Do not change the first schema or a step that is in a release. Each step gets a test with data.
+- The format of a report only gets new, optional fields. If an old agent does not send a field, the server shows "not examined" and keeps the findings.
+- Do not remove or rename a setting, a variable, a volume, a mount, a command or a path of the agent. If this is necessary, keep the old one until the next first number, and write it into the release notes.
+
+[docs/development.md](docs/development.md#updates) has the details.
 
 ## Texts
 
@@ -62,4 +74,5 @@ Bilgewatch knows the weak points of all servers. An attack on it would be a disa
   3. Correct the findings, or write down in `docs/security.md` why a risk stays.
   4. Compare `docs/` with the changes.
   5. Run all tests in all three browsers.
+  6. Do the update from the last release with real data, and compare the data before and after it.
 - [docs/development.md](docs/development.md#releases) tells how to make a release and how to select the number.

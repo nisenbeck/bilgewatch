@@ -27,7 +27,12 @@ import (
 )
 
 // The users, their password hashes and their sessions are in a file of their own. Thus they are not in a backup,
-// and a restore cannot bring back a user that an admin deleted.
+// and a restore cannot bring back a user that an admin deleted. Version 1.0.0 made these tables, so they stay as they
+// are. Each later change is a new step at the end of userSteps.
+const firstUsers = 1
+
+var userSteps = []string{}
+
 const usersSchema = `
 CREATE TABLE IF NOT EXISTS users(
 	id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK(role IN('admin','reader')),
@@ -80,7 +85,15 @@ func openUsers(dataDir string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(usersSchema); err != nil {
+	// Version 1.0.0 made this file without a number.
+	var version int
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err == nil && version == 0 {
+		_, err = db.Exec(fmt.Sprintf("BEGIN IMMEDIATE;%sPRAGMA user_version=%d;COMMIT", usersSchema, firstUsers))
+	}
+	if err == nil {
+		err = prepareDB(db, path, firstUsers, "", userSteps)
+	}
+	if err != nil {
 		db.Close()
 		return nil, err
 	}

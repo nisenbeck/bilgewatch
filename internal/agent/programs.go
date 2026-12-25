@@ -30,8 +30,38 @@ var aptDirs = []string{"/usr/bin", "/usr/sbin", "/usr/games"}
 
 const (
 	maxPrograms = 1000
+	maxSnaps    = 100
 	maxWalk     = 300000 // Files and folders in one of the places
 )
+
+// Not each version of a snap has the quotes.
+var snapVersion = regexp.MustCompile(`(?m)^version:[ \t]*['"]?([^\s'"]+)`)
+
+// findSnaps returns the installed snaps. Each of them is also a place with something to scan. snapd keeps older
+// revisions, but only "current" is in use.
+func findSnaps(root string) (list []Program, dirs []string) {
+	links, _ := filepath.Glob(filepath.Join(root, "snap/*/current"))
+	for _, l := range links {
+		x := Program{Path: "/snap/" + filepath.Base(filepath.Dir(l))}
+		st, err := os.Lstat(l)
+		if err != nil || len(list) >= maxSnaps || !common.GoodDir(x.Path) {
+			continue
+		}
+		x.Time = st.ModTime().Unix()
+		if f, err := os.Open(filepath.Join(l, "meta/snap.yaml")); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+			f.Close()
+			if m := snapVersion.FindSubmatch(b); m != nil {
+				x.Version = string(m[1])
+			}
+		}
+		if !x.good() {
+			x.Version = ""
+		}
+		list, dirs = append(list, x), append(dirs, x.Path)
+	}
+	return list, dirs
+}
 
 type Program struct {
 	Path string `json:"path"`
@@ -145,7 +175,10 @@ func (g *Agent) lookForPrograms() {
 		g.programs, g.places = nil, nil
 		// Without the lists of dpkg, each program would look like a program without a package.
 		if st, err := os.Stat(filepath.Join(g.Root, DpkgStatus)); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-			g.programs, g.places = findPrograms(g.Root)
+			g.programs, g.places = findSnaps(g.Root)
+			list, dirs := findPrograms(g.Root)
+			g.programs = append(g.programs, list[:min(len(list), maxPrograms-len(g.programs))]...)
+			g.places = append(g.places, dirs...)
 		}
 		g.looked = time.Now()
 	}

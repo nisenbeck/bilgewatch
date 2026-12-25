@@ -48,6 +48,8 @@ With it, the existing timer `apt-daily` loads the lists one time each day. It do
 
 **Programs without a package** are programs that apt does not update. Bilgewatch looks in `/usr/local`, `/opt`, `/usr/bin`, `/usr/sbin` and `/usr/games`. Examine an unknown program in the last three folders, because only apt should put programs there. If the scanners know the version of a program or library in `/usr/local` or `/opt`, the folder is also a target with its own findings. This works for Go, for Rust with embedded version data, for common language libraries, and for known programs such as nginx or Redis. All other programs are only in the list. Scripts are not in the list.
 
+**Snaps** are also in this list, with their version. Bilgewatch looks for vulnerabilities in their programs and libraries in the same way. A snap can also contain Ubuntu packages. Bilgewatch does not examine these, because the snap does not have sufficient data about them. On the server with Bilgewatch, [turn on the mount for snaps](configuration.md#files-of-the-server) first.
+
 Some limits apply here:
 
 - The local agent does not see rules in the file `/etc/apt/preferences`. It sees only the folder `preferences.d`.
@@ -88,14 +90,15 @@ Vulnerabilities show where somebody could break in. These checks look for traces
 | IOC-002 | A system file is different from its Debian or Ubuntu package | High | Each day, and each hour after a difference |
 | IOC-003 | `/etc/ld.so.preload` loads a library into all programs | High | Approximately each hour |
 | IOC-004 | A second user has the ID 0 | High | Approximately each hour |
-| IOC-005 | A SUID program of root in `/usr` or `/opt` has no package | High | Approximately each hour |
-| IOC-006 | A systemd service or a system cron job starts a program from `/tmp`, `/var/tmp` or `/dev/shm` | High | Approximately each hour |
+| IOC-005 | A program in `/usr` or `/opt` with the SUID bit of root or with strong capabilities has no package | High | Approximately each hour |
+| IOC-006 | A systemd service or a system cron job starts a program from a temporary folder (`/tmp`, `/var/tmp`, `/dev/shm`), a hidden folder, `/home` or `/root` | High, or Medium for `/home` and `/root` | Approximately each hour |
+| IOC-007 | A shell, an interpreter or a similar tool has the SUID bit of root or strong capabilities, also if it is from a package | High | Approximately each hour |
 
 For IOC-001, suspicious means that the file is in a temporary folder, is hidden, or replaces a program of the image.
 
 The comparison with malicious packages runs locally. The names of your packages do not leave the server. The first download has approximately 270 MB. `THREAT_FEEDS=off` stops this check.
 
-A finding is not proof. A container that installs software at its start causes IOC-001. A program that you replaced manually causes IOC-002. For known files, add an exception, if possible only for this one file.
+A finding is not proof. A container that installs software at its start causes IOC-001. A program that you replaced manually causes IOC-002. Your own scripts in `/root` cause IOC-006. For known files, add an exception, if possible only for this one file.
 
 If you think that an attack occurred, do not delete the files. They are evidence.
 
@@ -105,7 +108,7 @@ Bilgewatch is not an EDR system:
 
 - It sees files, with a delay of up to one day. It does not see processes, network connections or attacks that stay in the memory.
 - In containers, it does not see volumes, tmpfs or scripts without the right to execute, for example PHP web shells.
-- On servers, it does not see SSH keys, personal crontabs, snaps, programs in `/home` and `/root`, or scripts without a package.
+- On servers, it does not see SSH keys, personal crontabs, programs in `/home` and `/root`, or scripts without a package.
 - An attacker with root rights can change the checksums or the agent itself.
 - It does not know if a program really uses a vulnerable package.
 - It does not examine programs whose version the scanners cannot read.

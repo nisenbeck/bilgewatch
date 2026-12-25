@@ -65,6 +65,7 @@ docker compose exec bilgewatch bilgewatch restore bilgewatch-20260102-030405.db.
 
 Bilgewatch first makes a backup of the present state. Then it starts again and scans all targets.
 
+- A backup of an earlier version works. A backup of a newer version does not.
 - The audit log and the users stay as they are.
 - The duty for the second factor is on after the restore.
 - You must accept all other servers again on the page Hosts.
@@ -107,3 +108,4 @@ With approximately 100 targets, the volume `data` uses approximately 8 GB. Most 
 | Images that are gone from other servers, and all containers that are gone | 7 days |
 | Audit log | 1 year |
 | Backups | 14 days |
+| Copy of the database before an update | 30 days |

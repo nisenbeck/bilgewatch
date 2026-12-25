@@ -325,7 +325,14 @@ func (g *Agent) listDirs(ctx context.Context) {
 		}
 		rep, err := g.prepare(ctx, 0, func(ctx context.Context, tmp string) (ImageReport, error) {
 			if !slices.Contains(g.dirs, d) {
-				return g.listProgramDir(ctx, tmp, filepath.Join(g.Root, d))
+				dir := filepath.Join(g.Root, d)
+				if strings.HasPrefix(d, "/snap/") {
+					var err error
+					if dir, err = filepath.EvalSymlinks(filepath.Join(dir, "current")); err != nil {
+						return ImageReport{}, err
+					}
+				}
+				return g.listProgramDir(ctx, tmp, dir)
 			}
 			return g.listDir(ctx, tmp, filepath.Join(g.ScanDir, d))
 		})

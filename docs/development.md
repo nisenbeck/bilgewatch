@@ -61,6 +61,18 @@ GitHub runs the unit tests and the Chromium tests for each push to `main` and ea
 - If a change adds an outgoing connection, a stored secret or new data in a report, update [Security](security.md).
 - Do not put real host names, addresses or reports into tests.
 
+## Updates
+
+An update must not lose data, and it must not need manual work within the first number of the version.
+
+`internal/server/db.go` has the schema of version 1.0.0. `TestFirstSchema` prevents a change of it. To change the database, add SQL to the end of `dbSteps`, or to `userSteps` for `users.db`. A new database gets the same steps, so all databases are equal.
+
+At the start, Bilgewatch does the missing steps. First it makes a copy of the database. All steps are one transaction: if one fails, Bilgewatch does not start and the database stays as it was. A backup of an older version gets the same steps during the restore.
+
+Agents can be older than the server. The server accepts their reports, and a missing field means "not examined". Increase `Protocol` only together with the first number of the version.
+
+Before a release, install the last release, add data, and do the update.
+
 ## Dependencies
 
 Dependabot opens pull requests for new versions of Trivy, Syft, Grype, Go, Alpine, the Go modules and the GitHub actions each Monday. After the merge, the image `edge` has the change. Servers with the tag `1` get it with the next release.

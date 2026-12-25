@@ -88,6 +88,7 @@ The token comes from the new server. Bilgewatch stores only its hash. The token 
 
 - The list of the installed packages, the missing updates and the package sources of apt.
 - Programs without a package in `/usr/local`, `/opt`, `/usr/bin`, `/usr/sbin` and `/usr/games`: path, date and version.
+- The installed snaps with their version, and the lists of the programs and libraries in them.
 - With Docker: the images with their package lists, the containers with their settings, and the volumes with name, date and size.
 - The results of the checks for [signs of an attack](detection.md#signs-of-an-attack).
 - The location and the rule of secrets, but not the secret text.

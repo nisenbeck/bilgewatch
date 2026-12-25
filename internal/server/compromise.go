@@ -382,10 +382,12 @@ var compromiseRules = map[string]Rule{
 		Resolution: "Find out which package contains the library: \"dpkg -S\" and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
 	"IOC-004": {Title: "A second user has all rights of root", Description: "A user with the ID 0 is the same as root, but has a different name and password. Attackers add such a user to come back later.",
 		Resolution: "Ask all administrators of the server about this user. If you need the user, use \"sudo\" and a usual ID. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
-	"IOC-005": {Title: "An unknown program runs with root rights", Description: "The program has the SUID bit and belongs to root, but it is not from a package. Attackers put such a program on a server to get root rights again from any user. Software that you installed without apt can also have such a program.",
-		Resolution: "Find out where the program comes from. If it does not need root rights, remove the SUID bit: \"chmod u-s\" and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
-	"IOC-006": {Title: "A service or cron job starts a program from a temporary folder", Description: "Each user can write to this folder, so a program there is not safe. Malicious software often starts again from there after a restart of the server.",
-		Resolution: "Examine the program and the file that starts it. If you know the program, move it to a folder such as /usr/local/bin that only root can write to. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+	"IOC-005": {Title: "An unknown program runs with root rights", Description: "The program has the SUID bit of root or strong capabilities, but it is not from a package. Attackers put such a program on a server to get root rights again from any user. Software that you installed without apt can also have such a program.",
+		Resolution: "Find out where the program comes from. If it does not need root rights, remove the SUID bit with \"chmod u-s\" or the capabilities with \"setcap -r\", and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+	"IOC-006": {Title: "A service or cron job starts a program from an unusual folder", Description: "The program is in a temporary folder, in a hidden folder or in the folder of a user. A person with fewer rights can possibly replace it there. Malicious software often starts again from such a folder after a restart of the server. Your own scripts in /root or /home also cause this finding.",
+		Resolution: "Examine the program and the file that starts it. If you know the program, move it to a folder such as /usr/local/bin that only root can write to, or add an exception. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
+	"IOC-007": {Title: "A usual program gives each user the rights of root", Description: "Somebody gave the SUID bit or strong capabilities to a shell, an interpreter or a different tool that can start programs or change files. No Debian or Ubuntu package does this. Attackers do it to get root rights again from any user.",
+		Resolution: "Ask all administrators of the server about this change. Remove the SUID bit with \"chmod u-s\" or the capabilities with \"setcap -r\", and the path. If you do not know the reason, disconnect the server from the network before you examine it. A new installation is the safe solution."},
 }
 
 func signFindings(l []agent.Sign) (out []Finding) {
@@ -393,7 +395,11 @@ func signFindings(l []agent.Sign) (out []Finding) {
 		if s.Rule == agent.Unread {
 			continue
 		}
-		out = append(out, Finding{Class: "compromise", Rule: s.Rule, Pkg: s.Name, Location: s.Where, Sev: sevHigh, Message: agent.HostRules[s.Rule]})
+		f := Finding{Class: "compromise", Rule: s.Rule, Pkg: s.Name, Location: s.Where, Sev: sevHigh, Message: agent.HostRules[s.Rule]}
+		if !s.Severe() {
+			f.Sev, f.Message = sevMedium, "This file starts a program from the folder of a user."
+		}
+		out = append(out, f)
 	}
 	return out
 }

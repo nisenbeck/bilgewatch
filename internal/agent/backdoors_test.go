@@ -2,25 +2,30 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"bilgewatch/internal/scan"
 )
 
-func TestTempProgram(t *testing.T) {
+func TestStrangeProgram(t *testing.T) {
 	for l, want := range map[string]string{
 		"/tmp/x -a": "/tmp/x", "/bin/sh -c '/var/tmp/.a/b; true'": "/var/tmp/.a/b", "cd / && /dev/shm/k": "/dev/shm/k", "nohup /tmp/m &": "/tmp/m", "bash /tmp/a.sh": "/tmp/a.sh",
+		"/root/backup.sh -q": "/root/backup.sh", "/bin/bash /home/a/.x/run": "/home/a/.x/run", "/usr/lib/.x/m": "/usr/lib/.x/m", "/etc/.m;true": "/etc/.m",
+		"/usr/bin/a --config /root/.a.conf": "", "/usr/lib/a/../b": "", "/usr/lib/a.b/c": "", "/snap/bin/a": "", "/rootfs/a": "", "cd /root && tar c .": "",
 		"/bin/rm -rf /tmp/x": "", "/usr/bin/tool --dir=/tmp/x": "", "find /tmp -delete": "", "/usr/bin/flock /tmp/lock /usr/bin/true": "", "/tmpfiles/x": "", "tool > /tmp/log": "",
 	} {
 		got := ""
-		if m := tempProgram.FindStringSubmatch(l); m != nil {
+		if m := strangeProgram.FindStringSubmatch(l); m != nil {
 			got = m[1]
 		}
 		if got != want {
@@ -71,6 +76,12 @@ func TestFindSigns(t *testing.T) {
 		t.Errorf("%s\nwant\n%s", s, want)
 	}
 
+	for name, severe := range map[string]bool{"/tmp/a": true, "/usr/lib/.x/m": true, "/root/a": false, "/home/a/.x/m": false} {
+		if (Sign{Rule: "IOC-006", Name: name}).Severe() != severe {
+			t.Error(name)
+		}
+	}
+
 	// The proxy gives the agent the result only if it has the folder of the host.
 	for r, code := range map[string]int{root: 200, "": 404, t.TempDir(): 404} {
 		w := httptest.NewRecorder()
@@ -116,5 +127,61 @@ func TestHostSigns(t *testing.T) {
 	g = &Agent{Run: g.Run, Root: t.TempDir()}
 	if g.hostSigns(t.Context()) != nil {
 		t.Error("a check that failed has no result")
+	}
+}
+
+// Only root can give capabilities to a file, and the user namespace of a container is sufficient for the test.
+func TestRootPrograms(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("this test needs root")
+	}
+	root := t.TempDir()
+	for _, p := range []string{"var/lib/dpkg/info", "usr/bin", "usr/local/bin", "opt"} {
+		os.MkdirAll(filepath.Join(root, p), 0o755)
+	}
+	os.WriteFile(filepath.Join(root, "var/lib/dpkg/diversions"), nil, 0o644)
+	os.WriteFile(filepath.Join(root, "var/lib/dpkg/info/a.list"), []byte("/usr/bin/su\n/bin/bash\n/usr/bin/python3.13\n/usr/bin/ping\n/usr/bin/perl\n/usr/bin/snap-confine\n"), 0o644)
+	past := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(root, "var/lib/dpkg/info"), past, past)
+	// The version of the format, the permitted and the inherited capabilities.
+	caps := func(permitted uint32) []byte {
+		b := make([]byte, 20)
+		binary.LittleEndian.PutUint32(b, 0x02000001)
+		binary.LittleEndian.PutUint32(b[4:], permitted)
+		return b
+	}
+	for name, x := range map[string]struct {
+		suid bool
+		caps uint32
+	}{
+		"usr/bin/su": {true, 0}, "usr/bin/bash": {true, 0}, "usr/bin/python3.13": {false, 1 << 7}, "usr/bin/ping": {false, 1 << 13}, "usr/bin/perl": {}, "usr/bin/snap-confine": {false, 1 << 21},
+		"usr/local/bin/caddy": {false, 1 << 10}, "usr/local/bin/tool": {false, 1 << 1}, "opt/su": {true, 0},
+	} {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if x.suid {
+			os.Chmod(p, 0o755|os.ModeSetuid)
+		}
+		if x.caps != 0 {
+			if err := syscall.Setxattr(p, "security.capability", caps(x.caps), 0); err != nil {
+				t.Skip("this file system has no capabilities:", err)
+			}
+		}
+	}
+	l, err := FindSigns(t.Context(), root)
+	want := []Sign{{"IOC-007", "/usr/bin/bash", ""}, {"IOC-007", "/usr/bin/python3.13", ""}, {"IOC-005", "/usr/local/bin/tool", ""}, {"IOC-005", "/opt/su", ""}}
+	if err != nil || !slices.Equal(l, want) {
+		t.Error(l, err)
+	}
+	// The Compose file does not give the snaps to the agent.
+	os.WriteFile(filepath.Join(root, "usr/bin/snap"), nil, 0o755)
+	if l, err = FindSigns(t.Context(), root); err != nil || !slices.Contains(l, Sign{Unread, "/snap", ""}) {
+		t.Error(l, err)
+	}
+	os.Mkdir(filepath.Join(root, "snap"), 0o755)
+	if l, err = FindSigns(t.Context(), root); err != nil || !slices.Equal(l, want) {
+		t.Error(l, err)
 	}
 }

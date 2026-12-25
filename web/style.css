@@ -86,7 +86,7 @@ td.do{width:1px;text-align:right}.acts{display:flex;gap:8px;flex-wrap:wrap}td .a
 button.del{color:var(--bad)}button.del:hover{background:var(--bad);border-color:var(--bad);color:var(--sheet)}
 button.linkbtn{all:unset;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:3px}button.linkbtn:focus-visible{outline:2px solid var(--accent)}
 .mapbtn{display:inline-grid;place-items:center;width:30px;height:28px;border:1px solid var(--line);border-radius:3px;color:var(--ink)}.mapbtn:hover{background:var(--wash)}.mapbtn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}td.mapcell{width:1px;text-align:right}
-.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}.filters input[type=search]{min-width:240px;flex:0 1 320px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}.filters input[type=search]{min-width:240px;flex:0 1 320px}.filters .sp{flex:1}
 .chk{display:inline-flex;gap:8px;align-items:center}.filters .chk{white-space:nowrap}form.chk{max-width:100%}form.chk input{min-width:0;flex:1 1 auto}
 .tabs{display:flex;flex-wrap:wrap;gap:0 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.tabs a{color:var(--ink2);text-decoration:none;padding:8px 0 9px;border-bottom:3px solid transparent;margin-bottom:-1px}.tabs a:hover{color:var(--ink)}.tabs a[aria-current]{color:var(--ink);font-weight:650;border-color:var(--accent)}
 .tabs a[data-n]::after{content:" (" attr(data-n) ")"}.tabs+.card{border-top:0;padding-top:0}
@@ -127,11 +127,28 @@ svg text{fill:var(--ink2);font-size:12px}
 @media(min-width:1100px){td:first-child{min-width:190px}details td:first-child{min-width:0}}
 @media(max-width:1100px){.cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:800px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}main{padding:18px 18px 40px}h1{font-size:25px}
-#rail{position:static;height:auto;padding:0}.top{display:flex;justify-content:space-between;align-items:center;padding:10px 18px}#menu{display:inline-flex;min-height:44px;color:#fff;border-color:var(--rail-m)}#menu:hover{background:var(--rail-on)}
-#side{display:none}#me{position:static}#rail.open #side{display:flex}nav a{padding:11px 22px}#scope button{min-height:44px}
+/* The bar stays at the top. The open menu is above the page and does not move it. */
+#rail{height:auto;padding:0;z-index:5;overflow:visible}.top{display:flex;justify-content:space-between;align-items:center;padding:5px 18px}#menu{display:inline-flex;min-height:44px;min-width:70px;justify-content:center;color:#fff;border-color:var(--rail-m)}#menu:hover{background:var(--rail-on)}
+#side{display:none;position:absolute;top:100%;left:0;right:0;max-height:calc(100dvh - 54px);overflow-y:auto;background:var(--rail);border-top:1px solid var(--rail-on);box-shadow:0 14px 24px rgba(4,20,24,.4)}#rail.open #side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+#side>*{grid-column:1/-1}#side>.scope{grid-column:auto;padding:14px 0 0 18px}#side>.scope+.scope{padding:14px 18px 0}#host:empty+*{margin-top:0}
+nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:6px 0 0}nav a{padding:12px 18px;align-items:center}nav div{grid-column:1/-1;margin:10px 18px 2px}#scope button,#host select{min-height:44px}
+#status{display:flex;flex-wrap:wrap;gap:2px 14px;padding:14px 18px 0}#status p{margin:0}#me{padding:8px 18px;margin-top:12px}#me a{padding:10px 0}
 dialog{padding:18px 18px 40px}.layer,.layer.few{grid-template-columns:24px minmax(0,1fr)}.layer .hide{display:none}.layer>:nth-child(n+3){grid-column:2;text-align:left}dialog button,dialog .btn{min-height:44px}
+/* Safari on a phone zooms into a field with smaller letters. */
+input,select,textarea{font-size:16px}.legend{gap:4px 11px;font-size:13px}.legend .sev{gap:5px}.strip{flex-wrap:wrap;row-gap:2px}.cmd-card .head{flex-wrap:nowrap}.cmd-card .head b{flex:1 1 auto;min-width:0}.cmd-card .head .sp{display:none}
+.tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-right:30px;mask-image:linear-gradient(90deg,#000 calc(100% - 34px),transparent)}.tabs a{flex:none;margin:0;padding:12px 0}
+.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.filters>*{min-width:0;width:100%}.filters>.sp{display:none}.filters input[type=search],.filters>form{grid-column:1/-1}.filters .chk{min-height:40px}.filters button,.filters .btn{justify-content:center}
+td button,.mapbtn{min-height:38px;margin:0}.mapbtn{width:40px}
 /* The buttons of a row stay visible if the table is wider than the screen. */
-td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left:10px}td .acts{flex-direction:column;align-items:flex-end}td .acts button{margin:0}td button,.mapbtn{min-height:36px}}
+td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left:10px}td .acts{flex-direction:column;align-items:flex-end}}
+/* Each row of a table with many columns is a block. The headers are one line above, to sort the rows. */
+@media screen and (max-width:640px){table.stack,.stack :is(thead,tbody){display:block;min-width:0}
+.stack thead tr{display:flex;gap:18px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--ink2)}.stack thead:has(button) tr::before{content:"Sort by";flex:none;padding:10px 0;font-weight:650}
+.stack th{flex:none;width:auto!important;border:0;padding:0}.stack th:not(:has(button)){display:none}.stack thead:not(:has(button)){display:none}.stack button.sort{display:block;padding:10px 0}
+.stack tbody tr{position:relative;display:flex;flex-wrap:wrap;gap:4px 16px;padding:12px 0;border-bottom:1px solid var(--line)}.stack tbody tr:last-child{border:0}
+.stack td{display:block;min-width:0;max-width:100%;width:auto;padding:0;border:0;text-align:left;white-space:normal}.stack td:empty{display:none}.stack td[data-l]::before{content:attr(data-l) " ";color:var(--ink2);font-size:12.5px}
+.stack td.name{flex:1 1 100%;font-size:15px}tr:has(.mapbtn) td.name{padding-right:52px}.stack td.mapcell{position:absolute;top:10px;right:0}.stack td.ai{display:none}.stack td:has(>input[type=checkbox]){width:24px;padding-top:3px}.stack td:has(>input[type=checkbox])+td.name{flex:1 1 calc(100% - 60px)}
+.stack td.keep:not(:empty){position:static;padding:4px 0 0;flex:1 1 100%}.stack td .acts{flex-direction:row;flex-wrap:wrap;justify-content:flex-start}}
 @media(prefers-reduced-motion:no-preference){.strip i{animation:draw .5s ease-out}}@keyframes draw{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
 @media(forced-colors:active){.lad i,.strip i,.tag.flag,.alarm::before{forced-color-adjust:none}}
 .lead{font-size:18px;margin:4px 0 12px}

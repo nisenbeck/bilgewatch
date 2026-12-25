@@ -80,9 +80,19 @@ The agent has no special rights. It cannot examine files that do not belong to r
 
 For a directory on a different server, see [Agents](agents.md#directories).
 
-### Programs without a package
+### Files of the server
 
 The local agent reads `/usr` and `/opt` to find programs that apt does not know. If you do not want this for `/opt`, remove its mount from the service `local-agent`. Do not remove `/usr`, because the check of the system files needs it. Without it, the host shows an incomplete check.
+
+If the server uses snaps, for example with Ubuntu, add this mount. Do not add it if the folder `/snap` does not exist, because Docker then makes an empty one:
+
+```yaml
+# docker-compose.override.yml
+services:
+  local-agent:
+    volumes:
+      - /snap:/host/snap:ro,rslave
+```
 
 ## Less disk space
 

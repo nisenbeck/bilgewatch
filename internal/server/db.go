@@ -2,8 +2,13 @@ package server
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"modernc.org/sqlite"
@@ -43,8 +48,11 @@ func naturalCompare(a, b string) int {
 	return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(a, b))
 }
 
-// schemaVersion is in each database and in each backup.
-const schemaVersion = 10
+// The schema of version 1.0.0 stays as it is, because users have databases with it. Each later change is a new step
+// at the end of dbSteps. A new database gets the same steps, so all databases are equal.
+const firstSchema = 10
+
+var dbSteps = []string{}
 
 const schema = `
 -- host_id 0 is the server on which Bilgewatch runs. An ID must never come back for a different host or target.
@@ -125,7 +133,7 @@ CREATE INDEX audit_at ON audit(at);
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
-// A database from an earlier version does not have these tables. They have only data that the next check finds again.
+// These tables are also a part of the schema of version 1.0.0.
 const notices = "CREATE TABLE IF NOT EXISTS malware(eco TEXT NOT NULL, name TEXT NOT NULL, id TEXT NOT NULL, versions TEXT NOT NULL, PRIMARY KEY(eco,name,id)) WITHOUT ROWID;" +
 	"CREATE INDEX IF NOT EXISTS malware_id ON malware(id);" +
 	"CREATE TABLE IF NOT EXISTS image_notices(target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE, checked INTEGER NOT NULL, text TEXT NOT NULL)" + reachTable + ratingTables + urgentTable
@@ -136,37 +144,100 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(6)
-	if err := prepareDB(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(notices); err != nil {
+	if err := prepareDB(db, path, firstSchema, schema+notices, dbSteps); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
 }
 
-func prepareDB(db *sql.DB) error {
-	var version, tables int
-	if err := db.QueryRow("SELECT (SELECT user_version FROM pragma_user_version),COUNT(*) FROM sqlite_master").Scan(&version, &tables); err != nil {
+// copyOf is the name of the copy that prepareDB makes before it changes a database.
+func copyOf(path string, version int) string { return fmt.Sprintf("%s.schema-%d", path, version) }
+
+// prepareDB makes the tables of a new database, or does the steps that an older database does not have yet.
+// If something fails, the database stays as it was.
+func prepareDB(db *sql.DB, path string, first int, schema string, steps []string) error {
+	ctx, newest := context.Background(), first+len(steps)
+	version, err := dbVersion(db, first)
+	if version > newest {
+		return fmt.Errorf("a newer Bilgewatch used %s (schema %d, but this version knows only %d). Nothing changed. Use the newer version again, or go back with the copy %s, as shown in docs/installation.md", filepath.Base(path), version, newest, filepath.Base(copyOf(path, newest)))
+	}
+	if err != nil || version == newest {
 		return err
 	}
-	switch {
-	case version == schemaVersion:
-		return nil
-	case tables > 0:
-		return fmt.Errorf("the database has the version %d, but this program needs %d", version, schemaVersion)
+	if version > 0 {
+		log.Printf("%s: update from the schema %d to %d", filepath.Base(path), version, newest)
+		if err := copyDB(db, copyOf(path, version)); err != nil {
+			return fmt.Errorf("the update of the database did not start, because the copy of it failed: %w", err)
+		}
 	}
-	tx, err := db.Begin()
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	// If a step replaces a table, the foreign keys would delete the rows of other tables.
+	if _, err := c.ExecContext(ctx, "PRAGMA foreign_keys=0"); err != nil {
+		return err
+	}
+	defer c.ExecContext(ctx, "PRAGMA foreign_keys=1")
+	tx, err := c.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(schema + fmt.Sprintf("PRAGMA user_version=%d;", schemaVersion)); err != nil {
+	// A second process can be faster, for example the command "admin".
+	if version, err = dbVersion(tx, first); err != nil || version >= newest {
+		return err
+	}
+	if version == 0 {
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		version = first
+	}
+	for i, step := range steps[version-first:] {
+		if _, err := tx.Exec(step); err != nil {
+			return fmt.Errorf("the update of the database to the schema %d failed, and nothing changed: %w", version+i+1, err)
+		}
+	}
+	if broken, err := rows(tx, "PRAGMA foreign_key_check"); err != nil || len(broken) > 0 {
+		return errors.Join(err, fmt.Errorf("the update of the database failed, and nothing changed: %d rows have no parent", len(broken)))
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", newest)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// dbVersion returns 0 for a new database.
+func dbVersion(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, first int) (version int, err error) {
+	var tables int
+	if err := db.QueryRow("SELECT (SELECT user_version FROM pragma_user_version),COUNT(*) FROM sqlite_master").Scan(&version, &tables); err != nil {
+		return 0, err
+	}
+	switch {
+	case tables == 0:
+		return 0, nil
+	case version < first:
+		return 0, fmt.Errorf("the database has the schema %d from a time before version 1.0.0. The first schema that can get an update is %d", version, first)
+	}
+	return version, nil
+}
+
+// copyDB makes a complete copy that only this user can read.
+func copyDB(db *sql.DB, path string) error {
+	part := path + ".part"
+	if err := os.WriteFile(part, nil, 0o600); err != nil { // This also makes an old part empty.
+		return err
+	}
+	if _, err := db.Exec("VACUUM INTO ?", part); err != nil {
+		os.Remove(part)
+		return err
+	}
+	return os.Rename(part, path)
 }
 
 type querier interface {

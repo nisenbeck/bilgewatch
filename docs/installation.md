@@ -84,6 +84,8 @@ docker compose up -d
 
 The branch `main` can be newer than the newest release. To use exactly the files of a release, start `git fetch --tags` and then, for example, `git checkout v1.0.0`.
 
+An update keeps all data. If a new version changes the database, it first makes a copy of it. If the change fails, Bilgewatch does not start, and the database stays as it was.
+
 Read the [release notes](https://github.com/nisenbeck/bilgewatch/releases) before an update. The menu shows the installed version at the bottom.
 
 | Image tag | Contents |
@@ -96,6 +98,21 @@ Read the [release notes](https://github.com/nisenbeck/bilgewatch/releases) befor
 The first number increases when an update needs manual work. The tag `1` does not get such a release. You must change the number in `docker-compose.yml`.
 
 The agents on other servers do not update themselves. See [Update an agent](agents.md#update-an-agent).
+
+### Go back to an earlier version
+
+Set the earlier version in `docker-compose.override.yml` for all services, for example `image: ghcr.io/nisenbeck/bilgewatch:1.1.0`, and start `docker compose up -d`.
+
+If the log then shows "a newer Bilgewatch used bilgewatch.db", the newer version changed the database. The message has the name of the copy from the time before the update. Put the copy back. All data since the update is lost:
+
+```sh
+docker compose stop bilgewatch
+docker compose run --rm --entrypoint sh bilgewatch -c \
+  'cd /data && mv bilgewatch.db.schema-10 bilgewatch.db && rm -f bilgewatch.db-wal bilgewatch.db-shm'
+docker compose up -d
+```
+
+If the message shows `users.db`, do the same with this file. Bilgewatch deletes the copies after 30 days.
 
 ## Removal
 

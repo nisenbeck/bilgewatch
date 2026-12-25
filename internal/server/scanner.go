@@ -312,6 +312,12 @@ func (a *App) housekeeping() error {
 			os.Remove(f)
 		}
 	}
+	copies, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "*.db.schema-*"))
+	for _, f := range copies {
+		if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > 30*day*time.Second {
+			os.Remove(f) // The copy also has old password hashes, so it does not stay forever.
+		}
+	}
 	if err := applyIgnores(a.db); err != nil {
 		return err
 	}

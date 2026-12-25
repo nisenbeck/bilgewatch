@@ -166,6 +166,9 @@ def test_page(open_page, name, look):
     assert "did not load" not in text
     assert "undefined" not in text and "NaN" not in text
     assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0, "the page is too wide"
+    if phone:
+        wide = page.evaluate("[...document.querySelectorAll('main .scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.innerText.slice(0, 80))")
+        assert wide == [], "a table is cut off"
     result = Axe().run(page, options={"runOnly": ["wcag2a", "wcag2aa", "best-practice"]}).response
     assert [(v["id"], v["nodes"][0]["html"][:150]) for v in result["violations"]] == []
 
@@ -230,9 +233,28 @@ def test_phone_menu(open_page):
     page = open_page(viewport={"width": 390, "height": 844})
     expect(page.locator("nav")).to_be_hidden()
     page.click("#menu")
+    box = page.locator("#side").bounding_box()
+    assert box["y"] + box["height"] <= 844, "the menu is longer than the screen"
     page.click('nav a:text-is("Findings")')
     expect(page.locator("main h1")).to_have_text("Findings")
     expect(page.locator("nav")).to_be_hidden()
+    page.click("#menu")
+    page.click('nav a:text-is("Findings")')  # The page is already open.
+    expect(page.locator("nav")).to_be_hidden()
+    page.click("#menu")
+    page.keyboard.press("Escape")
+    expect(page.locator("nav")).to_be_hidden()
+    expect(page.locator("#menu")).to_be_focused()
+    expect(page.locator("#menu")).to_have_text("Menu")
+    page.evaluate("scrollTo(0, 2000)")
+    expect(page.locator("#menu")).to_be_in_viewport()
+
+
+def test_phone_table(open_page):
+    page = open_page("#/findings", viewport={"width": 390, "height": 844})
+    expect(page.locator("main tbody tr").first.locator("td[data-l=Package]")).to_be_visible()
+    page.click('main thead button:has-text("Finding")')
+    expect(page.locator("main th[aria-sort] button")).to_contain_text("Finding")
 
 
 def test_details_beside_the_list(open_page):
@@ -994,8 +1016,9 @@ def test_updates_of_one_type(open_page):
 def test_programs_without_a_package(open_page):
     page = open_page("#/updates")
     expect(page.locator("main")).to_contain_text("/usr/local/bin/cup")
-    page.locator('main tr:has(a:text-is("web1"))').get_by_role("link", name="Without a package: 2").click()
-    expect(page.locator("main tbody tr")).to_have_count(2)
+    page.locator('main tr:has(a:text-is("web1"))').get_by_role("link", name="Without a package: 3").click()
+    expect(page.locator("main tbody tr")).to_have_count(3)
+    expect(page.locator('main tbody tr:has-text("/snap/lxd")')).to_contain_text("5.21.4")
     expect(page.locator("main")).to_contain_text("example.org/caddy")
     expect(page.locator("main")).not_to_contain_text("docker-ce")
 

@@ -127,7 +127,9 @@ const sevLegend = (c) => h('div', { class: 'legend' }, KEYS.map((k, i) => (k !==
 // A click on a header sorts: first click, reverse, then the standard order again.
 // Column fields: s = value for a sort in the browser, k = key for a sort on the server (paged tables, opt.q).
 // l = address of the list that a number counts. A zero has no link.
+// On a phone, a table with many columns shows each row as a block, with the header before each value.
 // w = width of the column. With opt.fixed, one long text cannot take the space of the other columns.
+const CLEAR = ['Severity', 'Signals', 'Status', 'State']; // These values need no header before them.
 const sorted = new Map(); // The live update draws tables again. The sort must stay.
 let refocus;
 function sortItems(items, col, dir) {
@@ -146,11 +148,13 @@ function table(cols, items, opt = {}) {
   if (!items.length) return h('div', { class: 'empty' }, opt.empty || 'No entries.');
   const box = h('div', { class: 'scroll' }), id = opt.id && location.hash.split('?')[0] + ' ' + opt.id;
   let state = opt.q ? { key: opt.q.get('sort'), dir: opt.q.get('dir') || 'asc' } : sorted.get(id) || {};
+  const stack = cols.length > 3, role = (r) => stack ? r : null, title = cols.find((c) => c.h);
+  const label = (c) => stack && c.h && c !== title && c.id !== 'marks' && !CLEAR.includes(c.h) ? c.h : null;
   const draw = () => {
     const col = !opt.q && cols.find((c) => (c.id || c.h) === state.key);
     const th = (c) => {
       const key = opt.q ? c.k : c.s && (c.id || c.h), on = key && state.key === key;
-      if (!key) return h('th', { class: c.n ? 'n' : '', scope: 'col', title: c.title, style: opt.fixed && c.w ? 'width:' + c.w : null }, c.h || h('span', { class: 'vh' }, c.label || 'Action'));
+      if (!key) return h('th', { role: role('columnheader'), class: c.n ? 'n' : '', scope: 'col', title: c.title, style: opt.fixed && c.w ? 'width:' + c.w : null }, c.h || h('span', { class: 'vh' }, c.label || 'Action'));
       const click = () => {
         const first = c.n || c.desc ? 'desc' : 'asc';
         state = !on ? { key, dir: first } : state.dir === first ? { key, dir: first === 'asc' ? 'desc' : 'asc' } : {};
@@ -158,12 +162,12 @@ function table(cols, items, opt = {}) {
         if (id) sorted.set(id, state);
         draw(); box.querySelector(`[data-sort="${key}"]`).focus();
       };
-      return h('th', { class: c.n ? 'n' : '', scope: 'col', title: c.title, style: opt.fixed && c.w ? 'width:' + c.w : null, 'aria-sort': on ? (state.dir === 'desc' ? 'descending' : 'ascending') : null },
+      return h('th', { role: role('columnheader'), class: c.n ? 'n' : '', scope: 'col', title: c.title, style: opt.fixed && c.w ? 'width:' + c.w : null, 'aria-sort': on ? (state.dir === 'desc' ? 'descending' : 'ascending') : null },
         h('button', { class: 'sort', 'data-sort': key, onclick: click }, c.n ? null : c.h, h('span', { class: 'arrow', 'aria-hidden': 'true' }, on ? (state.dir === 'desc' ? '▼' : '▲') : ''), c.n ? c.h : null));
     };
-    box.replaceChildren(h('table', { class: opt.fixed ? `fixed ${opt.fixed === true ? '' : opt.fixed}`.trim() : null }, h('thead', {}, h('tr', {}, cols.map(th))),
-      h('tbody', {}, (col ? sortItems(items, col, state.dir) : items).map((it) => h('tr', opt.click ? { class: 'click', onclick: (e) => { if (!e.target.closest('a,button,input,select')) opt.click(it); } } : {},
-        cols.map((c) => h('td', { class: (c.n ? 'n ' : '') + (c.c || '') }, cell(c, it))))))));
+    box.replaceChildren(h('table', { role: role('table'), class: [stack && 'stack', opt.fixed && 'fixed', opt.fixed !== true && opt.fixed].filter(Boolean).join(' ') || null }, h('thead', { role: role('rowgroup') }, h('tr', { role: role('row') }, cols.map(th))),
+      h('tbody', { role: role('rowgroup') }, (col ? sortItems(items, col, state.dir) : items).map((it) => h('tr', opt.click ? { role: role('row'), class: 'click', onclick: (e) => { if (!e.target.closest('a,button,input,select')) opt.click(it); } } : { role: role('row') },
+        cols.map((c) => h('td', { role: role('cell'), 'data-l': label(c), class: (c.n ? 'n ' : '') + (c.c || '') + (stack && c === title && !CLEAR.includes(c.h) ? ' name' : '') }, cell(c, it))))))));
   };
   draw();
   // A keyboard user must be able to scroll a table that is wider than the page.
@@ -866,7 +870,7 @@ function overview(d, x) {
   if (x?.new_kernel) advice.push([true, restartText(x)]);
   if (x && listProblem(x)) advice.push([false, listProblem(x), ' ', h('a', { href: x.old_agent ? '#/hosts' : find({ tab: 'updates' }) }, 'Show the command')]);
   if (x?.list && !x.list.error) advice.push(...hostAdvice(t, x, c.fixable));
-  else if (c.fixable) advice.push([false, h('a', { href: find({ fix: 'yes' }) }, `${count(c.fixable, 'finding')} ${c.fixable === 1 ? 'has' : 'have'} a fixed version.`), t.kind === 'host' ? ' Install the package updates on the host. Packages from an older release get no updates, so remove these.' : t.kind === 'dir' ? ' Update the program or its dependencies.' : ' Pull or rebuild the image to get the fixed packages. For programs and libraries with the label "Fixed upstream", the maker of the image must first use the new version.']);
+  else if (c.fixable) advice.push([false, h('a', { href: find({ fix: 'yes' }) }, `${count(c.fixable, 'finding')} ${c.fixable === 1 ? 'has' : 'have'} a fixed version.`), t.kind === 'host' ? ' Install the package updates on the host. Packages from an older release get no updates, so remove these.' : t.kind === 'dir' ? isSnap(t.name) ? ' Start sudo snap refresh on the host. If the fix is still missing, only the maker of the snap can add it.' : ' Update the program or its dependencies.' : ' Pull or rebuild the image to get the fixed packages. For programs and libraries with the label "Fixed upstream", the maker of the image must first use the new version.']);
   if (c.secrets) advice.push([true, h('a', { href: find({ class: 'secret' }) }, `${num(c.secrets)} possible secrets are in the files.`), ' Examine them.']);
   for (const n of (t.note || '').split('\n\n').filter(Boolean)) advice.push([false, noteText(n)]);
   const layers = d.layers.filter((l) => l.total).sort((a, b) => b.total - a.total).slice(0, 4), unit = marksOf(layers, 36), way = d.reach[0];
@@ -944,7 +948,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       q.get('pkg') ? h('button', { onclick: () => setQuery({ pkg: '', eco: '' }) }, `Package ${q.get('pkg')}${q.get('eco') ? ` (${q.get('eco')})` : ''} ✕`) : null,
       q.get('rule') ? h('button', { onclick: () => setQuery({ rule: '', group: '' }) }, `${q.get('rule')} ✕`) : null,
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
-      h('span', { style: 'flex:1' }),
+      h('span', { class: 'sp' }),
       fixed.target ? null : h('select', { 'aria-label': 'Grouping', onchange: (e) => setQuery({ group: e.target.value, sort: '', dir: '' }) }, h('option', { value: '' }, 'Group by CVE'), h('option', { value: 'none', selected: !grouped }, 'One row per finding')),
       h('a', { class: 'btn', href: 'api/findings.csv?' + csv, download: true }, 'CSV')),
     h('div', { class: 'card' }, table([
@@ -956,7 +960,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       { h: 'EPSS', n: 1, k: 'epss', w: '58px', title: 'Probability of an attack in the next 30 days', f: (f) => pct(f.epss) },
       ...(fixed.target ? [] : [grouped ? { h: 'Targets', n: 1, k: 'targets', w: '76px', l: (f) => link('findings', { ...Object.fromEntries(q), page: '0', sort: '', dir: '', group: 'none', rule: f.rule }), f: (f) => num(f.targets) } : { h: 'Target', k: 'target', w: '14%', f: (f) => [h('a', { href: '#/target/' + f.target_id }, f.target), h('div', {}, hostTag(f))] }]),
       { h: q.get('state') === 'resolved' && !grouped ? 'Resolved' : 'First seen', k: q.get('state') === 'resolved' && !grouped ? 'resolved_at' : 'first_seen', w: '96px', desc: 1, c: 'nw', f: (f) => day(q.get('state') === 'resolved' && !grouped ? f.resolved_at : f.first_seen) },
-      ...(['resolved', 'ignored'].includes(q.get('state')) ? [] : [{ h: '', c: 'do', w: '101px', f: (f) => aiBtn(f.rule, grouped ? null : f) }]),
+      ...(['resolved', 'ignored'].includes(q.get('state')) ? [] : [{ h: '', c: 'do ai', w: '101px', f: (f) => aiBtn(f.rule, grouped ? null : f) }]),
       ...(!onMap || ['resolved', 'ignored'].includes(q.get('state')) ? [] : [mapCol((f) => [{ cve: f.rule }, f.rule])]),
     ], r.items, { q, fixed: true, click: (f) => openRule(f.rule, f), empty: 'No finding agrees with the filter.' }), pager(r, q)),
   ];
@@ -1089,19 +1093,21 @@ function ruleSteps(r, list) {
   if (r.resolution) out.push(h('div', { class: 'desc' }, r.resolution));
   if (r.class !== 'vuln' || !list.length) return out;
   const system = list.filter((f) => f.fixed && (!f.location || f.kind === 'dir')), pull = system.filter((f) => f.kind === 'image' && f.update_state === 'available' && shellSafe(f.target));
-  const build = system.filter((f) => f.kind === 'image' && f.origin === 'local'), hosts = system.filter((f) => f.kind === 'host'), dirs = system.filter((f) => f.kind === 'dir'), wait = system.filter((f) => ['image', 'registry'].includes(f.kind) && !pull.includes(f) && !build.includes(f));
+  const build = system.filter((f) => f.kind === 'image' && f.origin === 'local'), hosts = system.filter((f) => f.kind === 'host'), dirs = system.filter((f) => f.kind === 'dir' && !isSnap(f.target)), snaps = system.filter((f) => f.kind === 'dir' && isSnap(f.target)), wait = system.filter((f) => ['image', 'registry'].includes(f.kind) && !pull.includes(f) && !build.includes(f));
   const upstream = list.filter((f) => f.fixed && !system.includes(f)), source = list.filter((f) => !f.fixed && f.status.startsWith('fixed in ')), none = list.filter((f) => !f.fixed && !source.includes(f));
   if (pull.length) out.push(h('p', {}, 'The registry has a newer image. Pull it and create the container again. The next scan shows if it has the fix.'), hostCommands('Command', perHost(one(pull), (xs) => xs.map((f) => 'docker pull ' + f.target).join('\n'))));
   if (hosts.length) out.push(h('p', {}, `Install the package updates on ${names(hosts)}. The command does not install packages on hold.`), hostCommand('sudo apt-get update && sudo apt-get upgrade --with-new-pkgs'),
     hosts.some((f) => /^linux(-|$)/.test(f.pkg)) ? h('p', {}, 'Restart the host after a kernel update. If the new kernel is already installed, only the restart is missing.') : null);
   if (build.length) out.push(h('p', {}, `Build ${names(build)} again with a current base image.`));
   if (dirs.length) out.push(h('p', {}, `Update the program in ${names(dirs)}.`));
+  if (snaps.length) out.push(h('p', {}, `Update ${names(snaps)}. If the fix is still missing, only the maker of the snap can add it.`), hostCommand('sudo snap refresh'));
   if (wait.length) out.push(h('p', {}, `The package has a fix, but Bilgewatch knows no newer image of ${names(wait)}. Wait for a new image, or use a different tag.`));
   if (upstream.length) out.push(h('p', {}, `The fix is only in a newer version of the program or library. Wait for a new image of ${names(upstream)}, or update your project.`));
   if (source.length) out.push(h('p', {}, `The package sources of ${names(source)} do not have the fix. Usually, a change to a newer release series is necessary.`));
   if (none.length) out.push(h('p', {}, `There is no fix for ${names(none)}. Wait, remove the package, or permit access only from your own network.`));
   return out;
 }
+const isSnap = (name) => name.startsWith('/snap/');
 const hostCommand = (cmd) => [h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Command'), h('span', { class: 'sp' }), copyBtn(() => cmd)), h('pre', { class: 'cmdbox mono' }, cmd)];
 async function openRule(id, ctx = {}) {
   let r;
@@ -1253,7 +1259,7 @@ const ofPrograms = (hosts) => hosts.flatMap((x) => (x.programs || []).map((p) =>
 function programTable(hosts, one) {
   const items = ofPrograms(hosts);
   return items.length ? h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', {}, 'Programs without a package'),
-    h('p', { class: 'm' }, 'No package has these programs. In /usr/bin, /usr/sbin or /usr/games, only apt should put programs. If you do not know a program there, examine it: an attacker could have copied it. apt does not update them, so you must do it. If Bilgewatch can read the versions in /usr/local or /opt, the folder is also a ', h('a', { href: link('inventory', { kind: 'dir' }) }, 'directory in the inventory'), ' with its vulnerabilities. For the other programs, Bilgewatch cannot find vulnerabilities.'),
+    h('p', { class: 'm' }, 'No package of apt has these programs, so apt does not update them. In /usr/bin, /usr/sbin or /usr/games, only apt should put programs. If you do not know a program there, examine it: an attacker could have copied it. Usually, snapd updates the snaps in /snap by itself. You must update all other programs. If Bilgewatch can read the versions in a snap, in /usr/local or in /opt, the folder is also a ', h('a', { href: link('inventory', { kind: 'dir' }) }, 'directory in the inventory'), ' with its vulnerabilities. For the other programs, Bilgewatch cannot find vulnerabilities.'),
     table([{ h: 'Program', s: (p) => p.path, f: (p) => [p.path, p.module ? h('div', { class: 'm' }, p.module) : null] }, !one && { h: 'Host', s: (p) => p.host.name, f: (p) => p.host.name },
       { h: 'Version', c: 'mono', f: (p) => p.version || '–' }, { h: 'File date', c: 'nw', desc: 1, s: (p) => p.time, f: (p) => day(p.time) }].filter(Boolean), items, { id: 'programs' })) : null;
 }
@@ -1273,7 +1279,7 @@ async function updates() {
       { h: 'Security', n: 1, s: (x) => x.list ? waiting(x).filter((u) => u.security).length : null, l: (x) => ofList(x, 'security'), f: (x) => x.list && !x.list.error ? num(waiting(x).filter((u) => u.security).length) : '–' },
       { h: 'On hold', n: 1, s: (x) => x.list ? x.list.items.length - waiting(x).length : null, l: (x) => ofList(x, 'held'), f: (x) => x.list && !x.list.error ? num(x.list.items.length - waiting(x).length) : '–' },
       { h: 'Without a source', n: 1, s: (x) => x.list ? (x.list.orphans || []).length : null, l: (x) => ofList(x, 'orphans'), f: (x) => x.list && !x.list.error ? num(x.list.orphans?.length) : '–' },
-      { h: 'Without a package', n: 1, title: 'Programs in /usr and /opt that no package has', s: (x) => ofPrograms([x]).length, l: (x) => ofList(x, 'programs'), f: (x) => num(ofPrograms([x]).length) },
+      { h: 'Without a package', n: 1, title: 'Programs in /usr and /opt that no package has, and snaps', s: (x) => ofPrograms([x]).length, l: (x) => ofList(x, 'programs'), f: (x) => num(ofPrograms([x]).length) },
       { h: 'Package lists', c: 'nw', desc: 1, s: (x) => x.list?.time || null, f: (x) => x.list ? ago(x.list.time) : '–' },
     ], hosts, { id: 'update-hosts' })),
     updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), sourceTable(hosts), orphanTable(hosts), programTable(hosts)];
@@ -1560,10 +1566,13 @@ async function render() {
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
   mark();
   menuNumbers();
+  // On a phone, the tabs are one line that scrolls.
+  const tab = $('main').querySelector('.tabs a[aria-current]');
+  if (tab) tab.parentElement.scrollLeft = tab.offsetLeft - tab.parentElement.offsetLeft - 40;
   document.title = [...$('main').querySelectorAll('h1,.tabs a[data-page][aria-current]')].map((x) => x.textContent + ' · ').join('') + 'Bilgewatch';
   if (path !== lastPath) {
     if (!modal()) closeDrawer(); // The details beside the list belong to the page before.
-    $('rail').classList.remove('open'); $('menu').setAttribute('aria-expanded', 'false');
+    openMenu(false);
     scrollTo(0, 0);
     if (lastPath && !$('drawer').open && !$('host').contains(document.activeElement)) $('main').focus({ preventScroll: true }); // The next Tab goes into the new page.
     lastPath = path;
@@ -1613,7 +1622,16 @@ async function poll() {
 addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else poll(); });
 $('drawer').addEventListener('click', (e) => { if (e.target === $('drawer') && e.clientX < $('drawer').getBoundingClientRect().left) $('drawer').close(); });
 $('drawer').addEventListener('close', () => { document.body.append(toastBox); mark(); });
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal()) closeDrawer(); });
-$('menu').addEventListener('click', () => $('menu').setAttribute('aria-expanded', String($('rail').classList.toggle('open'))));
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || modal()) return;
+  if ($('rail').classList.contains('open')) { openMenu(false); $('menu').focus(); } else closeDrawer();
+});
+function openMenu(open) {
+  $('rail').classList.toggle('open', open);
+  $('menu').setAttribute('aria-expanded', String(open));
+  $('menu').textContent = open ? 'Close' : 'Menu';
+}
+$('menu').addEventListener('click', () => openMenu(!$('rail').classList.contains('open')));
+document.addEventListener('click', (e) => { if (!$('rail').contains(e.target) || e.target.closest('#rail a')) openMenu(false); });
 addEventListener('hashchange', render);
 poll().then(render); // The first page needs the role of the user.

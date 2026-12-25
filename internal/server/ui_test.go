@@ -206,7 +206,7 @@ func uiData(a *App) error {
 	} {
 		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
 		add(a.keepUpdates(int64(id), agent.Report{Token: []string{"", "t1"}[id], Updates: l, Inventory: &docker.Inventory{Volumes: volumes[id]}, Kernel: "6.12.1-amd64",
-			Programs: [][]agent.Program{{{Path: "/usr/local/bin/cup", Time: n - 30*day}}, {{Path: "/usr/local/bin/caddy", Time: n - 90*day, Module: "example.org/caddy", Version: "v2.9.1"}, {Path: "/opt/tool/tool", Time: n}}}[id],
+			Programs: [][]agent.Program{{{Path: "/usr/local/bin/cup", Time: n - 30*day}}, {{Path: "/usr/local/bin/caddy", Time: n - 90*day, Module: "example.org/caddy", Version: "v2.9.1"}, {Path: "/opt/tool/tool", Time: n}, {Path: "/snap/lxd", Time: n, Version: "5.21.4"}}}[id],
 			Files:    map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
 	}
 	add(exec("INSERT INTO reach VALUES(8,2,''),(9,1,''),(34,1,'')"))

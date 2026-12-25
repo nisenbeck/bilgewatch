@@ -82,3 +82,26 @@ func TestProgramPlaces(t *testing.T) {
 		t.Error("a new version of a program has the same hash")
 	}
 }
+
+func TestFindSnaps(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{"lxd/38": "name: lxd\nversion: 5.21.4-9eb1368\n", "lxd/37": "version: '5.0'\n", "core22/3177": "version: '20261106'\n", "broken/1": ""} {
+		d := filepath.Join(root, "snap", name, "meta")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(d, "snap.yaml"), []byte(text), 0o644)
+	}
+	for name, revision := range map[string]string{"lxd": "38", "core22": "3177", "broken": "1"} {
+		os.Symlink(revision, filepath.Join(root, "snap", name, "current"))
+	}
+	os.MkdirAll(filepath.Join(root, "snap/bin"), 0o755)
+	list, dirs := findSnaps(root)
+	got := ""
+	for _, x := range list {
+		got += x.Path + " " + x.Version + ","
+	}
+	if got != "/snap/broken ,/snap/core22 20261106,/snap/lxd 5.21.4-9eb1368," || len(dirs) != 3 || checkPrograms(list) != nil {
+		t.Error(got, dirs)
+	}
+}

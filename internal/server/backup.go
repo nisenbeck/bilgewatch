@@ -212,8 +212,10 @@ func checkBackup(path string) error {
 	switch {
 	case tables != 4 || code != 0:
 		return errors.New("it is not a Bilgewatch database")
-	case version != schemaVersion:
-		return errors.New("it is from a different version of Bilgewatch")
+	case version > firstSchema+len(dbSteps):
+		return errors.New("it is from a newer version of Bilgewatch")
+	case version < firstSchema:
+		return errors.New("it is from a time before version 1.0.0")
 	}
 	return nil
 }
