@@ -129,7 +129,9 @@ func manyValues(b []byte, limit int) bool {
 }
 
 // agentFiles are the only files that a report can have, with their maximum size.
-var agentFiles = map[string]int64{"etc/os-release": 64 << 10, "etc/debian_version": 1 << 10, "var/lib/dpkg/status": 32 << 20}
+var agentFiles = map[string]int64{"etc/os-release": 64 << 10, "etc/debian_version": 1 << 10, dpkgStatus: 32 << 20}
+
+const dpkgStatus = "var/lib/dpkg/status"
 
 const (
 	maxUpload      = 16 << 20 // Compressed
@@ -555,11 +557,14 @@ func checkFiles(files map[string][]byte) error {
 			return fmt.Errorf("the file %.60q is not permitted", n)
 		}
 	}
-	if len(files["etc/os-release"]) == 0 || len(files["var/lib/dpkg/status"]) == 0 {
+	if len(files["etc/os-release"]) == 0 {
 		return errors.New("a file is missing")
 	}
 	return nil
 }
+
+// hasPackages is false for a system without dpkg. Bilgewatch then examines only its images and containers.
+func (r *agentReport) hasPackages() bool { return len(r.Files[dpkgStatus]) > 0 }
 
 func plain(s string) string {
 	s = notPlain.ReplaceAllString(s, "-")

@@ -50,10 +50,7 @@ func findPrograms(root string) (list []program, dirs []string) {
 			}
 			rel, _ := filepath.Rel(root, p)
 			name := "/" + rel
-			if name == agentLib {
-				return filepath.SkipDir
-			}
-			if !d.Type().IsRegular() || owned[name] {
+			if !d.Type().IsRegular() || owned[name] || name == agentBinary {
 				return nil
 			}
 			found = found || appFile.MatchString(name)
@@ -132,7 +129,11 @@ func packageFiles(root string) map[string]bool {
 // lookForPrograms reads the disk not more than one time in an hour: the local agent works each minute.
 func (g *agent) lookForPrograms() {
 	if g.again || time.Since(g.looked) > time.Hour {
-		g.programs, g.places = findPrograms(g.root)
+		g.programs, g.places = nil, nil
+		// Without the lists of dpkg, each program would look like a program without a package.
+		if st, err := os.Stat(filepath.Join(g.root, dpkgStatus)); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			g.programs, g.places = findPrograms(g.root)
+		}
 		g.looked = time.Now()
 	}
 }
@@ -140,8 +141,8 @@ func (g *agent) lookForPrograms() {
 // listProgramDir reads one of the places. It looks for programs and libraries, but not for secrets.
 func (a *App) listProgramDir(ctx context.Context, tmp, dir string) (rep imageReport, err error) {
 	list, full, programs := filepath.Join(tmp, "list.json"), filepath.Join(tmp, "syft.json"), filepath.Join(tmp, "programs.json")
-	own, _ := filepath.Rel("/usr/local", agentLib) // The agent and its scanners are not a part of the result.
-	if err := a.runTrivy(ctx, tmp, []string{"rootfs", "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m", "--pkg-types", "library", "--skip-dirs", filepath.Join(dir, own), "--format", "cyclonedx", "--output", list, dir}); err != nil {
+	own, _ := filepath.Rel("/usr/local", agentBinary) // The agent is not a part of the result.
+	if err := a.runTrivy(ctx, tmp, []string{"rootfs", "--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "30m", "--pkg-types", "library", "--skip-files", filepath.Join(dir, own), "--format", "cyclonedx", "--output", list, dir}); err != nil {
 		return rep, err
 	}
 	if err := a.runTool(ctx, tmp, "syft", "scan", "dir:"+dir, "--exclude", "./"+own, "--override-default-catalogers", syftCatalogers, "--select-catalogers", "-file", "--output", "json="+full); err != nil {

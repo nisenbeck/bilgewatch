@@ -109,3 +109,4 @@ Bilgewatch is not an EDR system:
 - An attacker with root rights can change the checksums or the agent itself.
 - It does not know if a program really uses a vulnerable package.
 - It does not examine programs whose version the scanners cannot read.
+- On servers without dpkg, it examines only Docker and directories, not the server itself. See [Distributions](agents.md#distributions).

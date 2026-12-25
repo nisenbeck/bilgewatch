@@ -145,7 +145,7 @@ func newerKernel(rep agentReport) string {
 		return ""
 	}
 	newest, version := "", runs[1]
-	stanzas(bytes.NewReader(rep.Files["var/lib/dpkg/status"]), func(f map[string]string) {
+	stanzas(bytes.NewReader(rep.Files[dpkgStatus]), func(f map[string]string) {
 		name, ok := strings.CutPrefix(f["Package"], "linux-image-")
 		m := kernelName.FindStringSubmatch(strings.TrimPrefix(name, "unsigned-"))
 		if ok && m != nil && m[2] == runs[2] && strings.HasSuffix(f["Status"], " installed") && compareDeb(m[1], version) > 0 {
@@ -164,6 +164,8 @@ type hostUpdates struct {
 	NewKernel string      `json:"new_kernel"`
 	List      *updateList `json:"list"`
 	Programs  []program   `json:"programs"`
+	// The host sent a report, but it has no dpkg.
+	NoPackages bool `json:"no_packages"`
 
 	Volumes *unusedVolumes `json:"volumes"`
 }
@@ -171,7 +173,7 @@ type hostUpdates struct {
 func (a *App) updatesFile(id int64) string { return filepath.Join(a.hostDir(id), "updates.json") }
 
 func (a *App) keepUpdates(id int64, rep agentReport) error {
-	u := hostUpdates{Token: rep.Token, Kernel: rep.Kernel, NewKernel: newerKernel(rep), List: rep.Updates, Programs: rep.Programs}
+	u := hostUpdates{Token: rep.Token, Kernel: rep.Kernel, NewKernel: newerKernel(rep), List: rep.Updates, Programs: rep.Programs, NoPackages: !rep.hasPackages()}
 	if rep.Inventory != nil {
 		u.Volumes = rep.Inventory.Volumes
 	}
@@ -187,7 +189,7 @@ func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
 	for _, h := range hs {
 		u := a.readUpdates(h["id"].(int64))
 		h["silent"] = isSilent(h["version"].(string), h["last_report"].(int64))
-		h["list"], h["kernel"], h["new_kernel"], h["programs"] = u.List, u.Kernel, u.NewKernel, u.Programs
+		h["list"], h["kernel"], h["new_kernel"], h["programs"], h["no_packages"] = u.List, u.Kernel, u.NewKernel, u.Programs, u.NoPackages
 		h["old_list"] = u.List != nil && time.Since(time.Unix(u.List.Time, 0)) > oldLists
 	}
 	return hs, nil

@@ -711,6 +711,32 @@ def test_accept_new_host_after_copy(open_page):
     expect(page.locator('main tbody a:text-is("new1")')).to_have_count(1)
 
 
+def test_host_without_packages(open_page):
+    """A server without dpkg must not look like a server without problems."""
+    page = open_page("#/")
+
+    def change(route):
+        answer = route.fetch()
+        data = answer.json()
+        for x in data["items"] if isinstance(data, dict) else data:
+            if x["name"] == "web1":
+                x.update(no_packages=True, target_id=None, pkg_count=None, list=None, programs=None, new_kernel="")
+        route.fulfill(response=answer, json=data)
+
+    page.route("**/api/hosts", change)
+    page.route("**/api/updates", change)
+    page.goto(page.url.split("#")[0] + "#/hosts")
+    expect(page.locator("main h1")).to_have_text("Hosts")
+    row = page.locator('main tbody tr:has-text("web1")')
+    expect(row).to_contain_text("Host not examined")
+    expect(row.locator("td").nth(2)).to_have_text("–")
+    page.click('.tabs a:text-is("Missing updates")')
+    expect(page).to_have_title("Hosts · Missing updates · Bilgewatch")
+    expect(page.locator('main tbody tr:has-text("web1")').first).to_contain_text("Host not examined")
+    page.goto(page.url.split("#")[0] + "#/report")
+    expect(page.locator("main")).to_contain_text("did not examine the packages of these hosts, only their images and containers: web1.")
+
+
 def test_host_updates(open_page):
     page = open_page("#/updates")
     hosts, items = page.locator("main .card").nth(0), page.locator("main .card").nth(3)

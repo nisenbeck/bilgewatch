@@ -67,8 +67,7 @@ func agentNumber(version string) (n int) {
 
 const (
 	agentUser   = "bilgewatch-agent"
-	agentLib    = "/usr/local/lib/bilgewatch-agent"
-	agentBinary = agentLib + "/bilgewatch-agent"
+	agentBinary = "/usr/local/sbin/bilgewatch-agent" // In a different folder, SELinux gives the services no access to Docker.
 	agentEtc    = "/etc/bilgewatch-agent"
 	agentState  = "/var/lib/bilgewatch-agent"
 	agentUnit   = "/etc/systemd/system/bilgewatch-agent"
@@ -394,10 +393,12 @@ func (g *agent) save() error {
 func (g *agent) collect(ctx context.Context) (agentReport, error) {
 	rep := agentReport{Hostname: hostname(), Kernel: runningKernel(), Version: agentVersion(), Files: map[string][]byte{}, Programs: g.programs}
 	for name, limit := range agentFiles {
-		f, err := os.Open(filepath.Join(g.root, name))
-		if errors.Is(err, os.ErrNotExist) {
+		// Docker makes a folder for each path of the Compose file that does not exist on the server.
+		if st, err := os.Stat(filepath.Join(g.root, name)); errors.Is(err, os.ErrNotExist) || err == nil && !st.Mode().IsRegular() {
 			continue // checkFiles knows which files are necessary.
-		} else if err != nil {
+		}
+		f, err := os.Open(filepath.Join(g.root, name))
+		if err != nil {
 			return rep, err
 		}
 		b, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -408,12 +409,12 @@ func (g *agent) collect(ctx context.Context) (agentReport, error) {
 		rep.Files[name] = b
 	}
 	if err := checkFiles(rep.Files); err != nil && g.spool != "" {
-		rep.Files = nil // The Compose file does not give these files to the agent, or the system has no dpkg.
+		rep.Files = nil // The Compose file does not give these files to the agent.
 	} else if err != nil {
-		return rep, fmt.Errorf("only Debian, Ubuntu and systems with dpkg are possible: %w", err)
+		return rep, err
 	}
-	if rep.Files != nil {
-		rep.Updates = g.updates(rep.Files["var/lib/dpkg/status"])
+	if rep.hasPackages() {
+		rep.Updates = g.updates(rep.Files[dpkgStatus])
 		rep.System = g.systemFiles(ctx)
 		rep.Signs = g.hostSigns(ctx)
 	}
@@ -855,6 +856,9 @@ func showAgent(ctx context.Context, out io.Writer) error {
 	for n, b := range rep.Files {
 		fmt.Fprintf(out, "  File: /%s (%d bytes)\n", n, len(b))
 	}
+	if !rep.hasPackages() {
+		fmt.Fprintln(out, "This server has no dpkg. The agent examines only images and containers.")
+	}
 	if rep.Updates != nil {
 		fmt.Fprintf(out, "  %d packages with an available update, and %d packages without a source\n", len(rep.Updates.Items), len(rep.Updates.Orphans))
 	}
@@ -902,7 +906,7 @@ func needRoot() error {
 	}
 	var v int
 	if fmt.Sscanf(string(b), "systemd %d", &v); v < 247 {
-		return fmt.Errorf("systemd 247 or newer is necessary, for example Debian 11 or Ubuntu 22.04. This server has version %d", v)
+		return fmt.Errorf("systemd 247 or newer is necessary, for example Debian 11, Ubuntu 22.04 or Rocky Linux 9. This server has version %d", v)
 	}
 	return nil
 }
@@ -921,9 +925,9 @@ func installAgent(ctx context.Context, url, code string) (err error) {
 	if command("getent", "passwd", agentUser) == nil || command("getent", "group", agentUser) == nil {
 		return errors.New("the user or the group " + agentUser + " already exists. Remove it first")
 	}
-	for _, d := range []string{agentLib, agentState} {
+	for _, d := range []string{agentBinary, agentState} {
 		if _, err := os.Lstat(d); err == nil {
-			return errors.New("the folder " + d + " already exists. Remove it first")
+			return errors.New("the path " + d + " already exists. Remove it first")
 		}
 	}
 	secret := make([]byte, 32)
@@ -932,6 +936,12 @@ func installAgent(ctx context.Context, url, code string) (err error) {
 	rep, err := g.collect(ctx)
 	if err != nil {
 		return err
+	}
+	if !rep.hasPackages() {
+		if _, err := os.Stat(dockerSock); err != nil {
+			return errors.New("this server has no dpkg and no Docker, so there is nothing to examine. Without dpkg, only images and containers are possible")
+		}
+		fmt.Println("This server has no dpkg. Bilgewatch examines only its images and containers, but not the packages of the server.")
 	}
 	body, err := json.Marshal(rep)
 	if err != nil {
@@ -1016,7 +1026,7 @@ func removeAgent() error {
 		}
 	}
 	err := command("systemctl", "daemon-reload")
-	for _, d := range []string{agentEtc, agentLib, agentState} {
+	for _, d := range []string{agentEtc, agentBinary, agentState} {
 		err = errors.Join(err, os.RemoveAll(d))
 	}
 	err = errors.Join(err, os.RemoveAll(agentUnit+".service.d")) // For example the list of directories
@@ -1031,9 +1041,6 @@ func writeAgentFiles(url string) error {
 	if err := os.WriteFile(agentEtc+"/url", []byte(url+"\n"), 0o600); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(agentLib, 0o755); err != nil {
-		return err
-	}
 	src, err := os.Open("/proc/self/exe")
 	if err != nil {
 		return err
@@ -1046,7 +1053,7 @@ func writeAgentFiles(url string) error {
 	}
 	_, err = io.Copy(w, src)
 	// The umask must not make the files unreadable for the user of the agent.
-	if err := errors.Join(err, w.Chmod(0o755), w.Close(), os.Chmod(agentLib, 0o755), os.Rename(agentBinary+".part", agentBinary)); err != nil {
+	if err := errors.Join(err, w.Chmod(0o755), w.Close(), os.Rename(agentBinary+".part", agentBinary)); err != nil {
 		return err
 	}
 	for name, text := range agentUnits(url) {

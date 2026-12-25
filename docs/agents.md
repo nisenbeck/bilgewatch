@@ -6,9 +6,24 @@ The container `local-agent` is the same program. It examines the server on which
 
 ## Requirements
 
-- Debian 11 or newer, or Ubuntu 22.04 or newer, on amd64 with systemd.
+- Linux on amd64 with systemd 247 or newer. [Distributions](#distributions) shows what the agent examines.
 - An outgoing HTTPS connection to Bilgewatch.
 - For servers with Docker: approximately 260 MB for Trivy and Syft. During the scan of an image, the agent also needs the size of this image. For images with Java, it loads a database of approximately 1.6 GB one time.
+
+## Distributions
+
+| System | Packages, updates and system files | Images and containers |
+|---|---|---|
+| Debian 11 or newer, Ubuntu 22.04 or newer | Yes | Yes |
+| Other distributions, for example Rocky Linux 9 | No | Yes |
+
+Bilgewatch focuses on Debian and Ubuntu, because the checks of a server use the data of dpkg and apt.
+
+Without dpkg, the agent examines only Docker and the [directories](#directories) that you add. The page Hosts shows the label "Host not examined" for such a server. Bilgewatch then does not find vulnerabilities, missing updates or signs of an attack on the server itself. It continues to look for new programs in the containers.
+
+The distribution of the images is not important. Bilgewatch also examines images with Alpine, Red Hat, Rocky Linux or SUSE on a Debian server.
+
+If a server sent its packages before and then stops to send them, the dashboard shows this for some days.
 
 ## Turn on the agents
 
@@ -66,10 +81,10 @@ If you install Docker later, the agent finds it without a change of the configur
 ## Commands on the server
 
 ```sh
-/usr/local/lib/bilgewatch-agent/bilgewatch-agent show              # Show what the agent sends
-sudo systemctl start bilgewatch-agent                              # Examine now, send only changes
-journalctl -u bilgewatch-agent                                     # Show the log
-systemctl list-timers bilgewatch-agent.timer                       # Show the next run
+/usr/local/sbin/bilgewatch-agent show              # Show what the agent sends
+sudo systemctl start bilgewatch-agent              # Examine now, send only changes
+journalctl -u bilgewatch-agent                     # Show the log
+systemctl list-timers bilgewatch-agent.timer       # Show the next run
 ```
 
 Start `show` with `sudo` to include the Docker data.
@@ -99,7 +114,7 @@ An agent does not update itself. The page Hosts shows one of two labels, and the
 1. Remove the agent on the server:
 
    ```sh
-   sudo /usr/local/lib/bilgewatch-agent/bilgewatch-agent uninstall
+   sudo /usr/local/sbin/bilgewatch-agent uninstall
    ```
 
 2. Delete the server on the page Hosts. This also deletes all its results.

@@ -312,7 +312,7 @@ func contentOf(rep agentReport) string {
 	if len(rep.Signs) > 0 {
 		updates += fmt.Sprint(rep.Signs)
 	}
-	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files["var/lib/dpkg/status"]) + updates)
+	return hashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files[dpkgStatus]) + updates)
 }
 
 func (a *App) keepReport(id int64, rep agentReport) error {
@@ -362,19 +362,24 @@ func (a *App) applyHost(id int64, rep agentReport) error {
 	}
 	defer tx.Rollback()
 	t := now()
-	if id == 0 { // The name can change with HOST_LABEL, and the files of the server are optional.
-		if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0 WHERE kind='host' AND host_id=0"); err != nil {
+	if id == 0 || !rep.hasPackages() { // The name of this server can change with HOST_LABEL. Without packages, a host is not a target.
+		if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0,last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END WHERE kind='host' AND host_id=?", t, id); err != nil {
+			return err
+		}
+	}
+	if id != 0 {
+		var x int
+		if err := tx.QueryRow("SELECT 1 FROM hosts WHERE id=? AND state='active'", id).Scan(&x); errors.Is(err, sql.ErrNoRows) {
+			return nil // An admin deleted the host at this moment.
+		} else if err != nil {
 			return err
 		}
 	}
 	// The packages of the host have no image ID. A hash of the report has the same function.
-	r, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2 FROM (SELECT id,name FROM hosts WHERE state='active' UNION ALL SELECT 0,?4 WHERE ?5) WHERE id=?3
-		ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,last_seen=excluded.last_seen,present=1,in_use=1`, contentOf(rep), t, id, a.cfg.HostLabel, len(rep.Files) > 0)
+	_, err = tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2 FROM (SELECT id,name FROM hosts UNION ALL SELECT 0,?4) WHERE id=?3 AND ?5
+		ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,last_seen=excluded.last_seen,present=1,in_use=1`, contentOf(rep), t, id, a.cfg.HostLabel, rep.hasPackages())
 	if err != nil {
 		return err
-	}
-	if n, _ := r.RowsAffected(); n == 0 && id != 0 {
-		return nil // An admin deleted the host at this moment.
 	}
 	if !rep.Docker || rep.Inventory != nil {
 		if err := saveInventory(tx, id, rep.Inventory, t); err != nil {
@@ -543,8 +548,8 @@ func (a *App) hostRoot(id int64, tmp string) (root string, rep agentReport, err 
 	if err != nil {
 		return "", rep, err
 	}
-	if s := rep.Files["var/lib/dpkg/status"]; s != nil {
-		rep.Files["var/lib/dpkg/status"] = kernelSourceName(s, rep.Kernel)
+	if s := rep.Files[dpkgStatus]; s != nil {
+		rep.Files[dpkgStatus] = kernelSourceName(s, rep.Kernel)
 	}
 	root = filepath.Join(tmp, "root")
 	for name := range agentFiles { // The names are from this program, not from the report.
@@ -593,7 +598,7 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 		}
 		return nil
 	}
-	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error,version FROM hosts ORDER BY name")
+	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error,version,EXISTS(SELECT 1 FROM targets t WHERE t.host_id=hosts.id AND t.kind='host' AND t.present=0) lost FROM hosts ORDER BY name")
 	if err != nil {
 		return err
 	}
@@ -606,6 +611,8 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 			add("#/hosts", "Hosts", "The host %s sent a report from the new address %s. Bilgewatch refused it.", name, h["refused_ip"])
 		case isSilent(h["version"].(string), last):
 			add("#/hosts", "Hosts", "The host %s sent no report since %s.", name, time.Unix(last, 0).Format("2006-01-02 at 15:04"))
+		case h["lost"] == int64(1): // For example if an attacker deletes the package list to hide.
+			add("#/hosts", "Hosts", "The host %s does not send its packages anymore, so Bilgewatch does not examine them.", name)
 		case h["docker_error"] != "":
 			add("#/hosts", "Hosts", "Docker on the host %s does not answer to the agent: %s", name, h["docker_error"])
 		}
@@ -617,8 +624,9 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 
 func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
 	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,COALESCE(hr.exposure,'') exposure,COALESCE(hr.weight,'') weight,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
-		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' LEFT JOIN host_ratings hr ON hr.host_id=h.id ORDER BY h.state DESC,h.name`, agentProtocol)
+		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 LEFT JOIN host_ratings hr ON hr.host_id=h.id ORDER BY h.state DESC,h.name`, agentProtocol)
 	for _, h := range hs {
+		h["no_packages"] = a.readUpdates(h["id"].(int64)).NoPackages
 		h["behind"], h["silent"] = agentBehind(h["version"].(string)), isSilent(h["version"].(string), h["last_report"].(int64))
 	}
 	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
@@ -642,6 +650,7 @@ func (a *App) localHost() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	h["no_packages"] = err == nil && !rep.hasPackages() && rep.Kernel != ""
 	h["name"], h["kernel"], h["docker"], h["docker_error"], h["os"], h["last_report"] = a.cfg.HostLabel, rep.Kernel, b2i(rep.Docker), rep.DockerError, systemName(rep), 0
 	if st, err := os.Stat(a.hostFile(0)); err == nil {
 		h["last_report"] = st.ModTime().Unix()
@@ -790,7 +799,9 @@ func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 		// Without automatic scans, the admin still sees a result for the host. The images stay for a manual scan.
 		if a.setting("auto_scan") != "1" {
 			var target int64
-			if err := a.db.QueryRow("SELECT id FROM targets WHERE host_id=? AND kind='host'", id).Scan(&target); err != nil {
+			if err := a.db.QueryRow("SELECT id FROM targets WHERE host_id=? AND kind='host' AND present=1", id).Scan(&target); errors.Is(err, sql.ErrNoRows) {
+				return okay, nil // A host without packages
+			} else if err != nil {
 				return nil, err
 			}
 			return okay, a.queueOne(target, "new target", a.user(r))

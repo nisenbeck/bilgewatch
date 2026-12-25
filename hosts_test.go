@@ -234,7 +234,7 @@ func TestReportIsChecked(t *testing.T) {
 		"path":            func(r *agentReport) { r.Files["../../etc/passwd"] = nil },
 		"other file":      func(r *agentReport) { r.Files["etc/shadow"] = nil },
 		"large file":      func(r *agentReport) { r.Files["etc/debian_version"] = make([]byte, 2000) },
-		"no packages":     func(r *agentReport) { delete(r.Files, "var/lib/dpkg/status") },
+		"no system":       func(r *agentReport) { delete(r.Files, "etc/os-release") },
 		"image name":      func(r *agentReport) { r.Inventory.Images[0].Name = "a;reboot" },
 		"image option":    func(r *agentReport) { r.Inventory.Images[0].Name = "--privileged" },
 		"image ID":        func(r *agentReport) { r.Inventory.Images[0].ImageID = "sha256:../../../x" },
@@ -580,6 +580,82 @@ func TestSameAddress(t *testing.T) {
 	}{{"192.0.2.1", "192.0.2.1", true}, {"192.0.2.1", "192.0.2.2", false}, {"2001:db8::1", "2001:db8::2", true}, {"2001:db8::1", "2001:db8:0:1::1", false}, {"192.0.2.1", "2001:db8::1", false}, {"192.0.2.1", "", false}} {
 		if sameAddress(c.a, c.b) != c.want {
 			t.Error(c)
+		}
+	}
+}
+
+// A system without dpkg, for example Rocky Linux, sends only its Docker data. This must be visible.
+func TestHostWithoutPackages(t *testing.T) {
+	x := hostsApp(t)
+	x.a.setSetting("auto_scan", "0")
+	auth := []string{"Authorization", "Bearer " + tokenA, "X-Real-IP", "192.0.2.7"}
+	rep := dockerReport(imageTarget{Name: "app:1", ImageID: idA})
+	rep.Files = map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Rocky Linux 9.7"`)}
+	report := func(r agentReport) {
+		t.Helper()
+		x.ingest.last = map[string]time.Time{}
+		x.send("/v1/report", packed(r), 200, auth...)
+	}
+	x.send("/v1/enroll", packed(rep), 200, "Authorization", auth[1], "X-Enroll-Code", x.code(), "X-Real-IP", "192.0.2.7")
+	x.admin("PATCH", "/api/hosts/1", `{"accept":true}`, 200)
+	report(rep)
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND kind='host'"); n != 0 {
+		t.Error("a host without packages must not look like an examined target")
+	}
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND present=1 AND kind IN('image','container')"); n != 2 {
+		t.Error("the Docker data is missing:", n)
+	}
+	for _, p := range []string{"/api/hosts", "/api/updates"} {
+		if s := x.admin("GET", p, "", 200); !strings.Contains(s, `"no_packages":true`) {
+			t.Error(p, s)
+		}
+	}
+	if s := x.admin("GET", "/api/hosts", "", 200); !strings.Contains(s, "Rocky Linux 9.7") {
+		t.Error(s)
+	}
+	lost := func() bool {
+		p, err := x.a.problems(0)
+		return err != nil || slices.ContainsFunc(p, func(p problem) bool { return strings.Contains(p.Text, "does not send its packages anymore") })
+	}
+	if lost() {
+		t.Error("the host never had packages, so nothing is lost")
+	}
+	// The host gets packages, and then they are gone. An attacker could do this to hide.
+	report(dockerReport(imageTarget{Name: "app:1", ImageID: idA}))
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND kind='host' AND present=1"); n != 1 || lost() {
+		t.Error("the host has packages now:", n)
+	}
+	report(rep)
+	if n := x.count("SELECT COUNT(*) FROM targets WHERE host_id=1 AND kind='host' AND present=1"); n != 0 || !lost() {
+		t.Error("the packages are gone, but there is no message:", n)
+	}
+	if s := x.admin("GET", "/api/hosts", "", 200); !strings.Contains(s, `"target_id":null`) {
+		t.Error("the page still has a link to the old target:", s)
+	}
+	rep.Files = nil
+	x.ingest.last = map[string]time.Time{}
+	x.send("/v1/report", packed(rep), 400, auth...)
+}
+
+// Docker makes empty folders for the paths of the Compose file that a system without dpkg does not have.
+func TestCollectWithoutPackages(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/debian_version", "var/lib/dpkg", "usr/local/bin", "opt/tool"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(root+"/etc/os-release", []byte("ID=rocky"), 0o644)
+	os.WriteFile(root+"/opt/tool/tool", []byte("\x7fELF of an rpm package"), 0o755)
+	for _, spool := range []string{"", "x"} {
+		g := &agent{app: &App{cfg: Config{DockerHost: "tcp://127.0.0.1:1"}}, root: root, spool: spool, docker: "/none", pause: time.Millisecond}
+		g.lookForPrograms()
+		rep, err := g.collect(t.Context())
+		if err != nil || rep.hasPackages() || string(rep.Files["etc/os-release"]) != "ID=rocky" {
+			t.Error(err, rep.Files)
+		}
+		if rep.Programs != nil || g.places != nil || rep.System != nil || rep.Signs != nil || rep.Updates != nil {
+			t.Errorf("without dpkg, these checks are wrong: %+v %v", rep, g.places)
 		}
 	}
 }

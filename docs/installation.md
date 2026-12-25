@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- A server with Debian or Ubuntu on amd64. Other distributions are not tested.
+- A server on amd64. On Debian and Ubuntu, Bilgewatch also examines the server itself. See [Other distributions](#other-distributions).
 - Docker with the Compose plugin.
 - Approximately 10 GB of free disk space. The vulnerability databases use most of it.
 - Memory for the scans. By default, Bilgewatch and the local agent can each use a maximum of 6 GB. You can change this limit with [`MEM_LIMIT`](configuration.md#environment-variables).
@@ -56,6 +56,12 @@ Then open <http://127.0.0.1:8088> on your computer. If `ALLOWED_HOSTS` has a val
 3. Bilgewatch scans the images in use, the directories and the host. The results come in one after the other.
 
 By default, Bilgewatch does not scan images without a container. To include them, open the tab "Scans" in the settings and set "Automatic scans include" to "All targets".
+
+## Other distributions
+
+On a server without dpkg, Bilgewatch examines only the images, the containers and the directories. The page Hosts shows the label "Host not examined".
+
+Before the first start, remove the mounts below `/host` from the service `local-agent` in `docker-compose.yml`. Keep only `/etc/os-release`. If you do not do this, Docker makes empty folders on the server for the paths that do not exist.
 
 ## Next steps
 

@@ -62,6 +62,7 @@ journalctl -u bilgewatch-agent -n 50
 | Status 413 from the proxy | The proxy must accept uploads of 16 MB |
 | "this Bilgewatch has a different version" | The agent is older than Bilgewatch. [Update the agent](agents.md#update-an-agent) |
 | "the user or the group ... already exists" | Parts of an earlier installation are on the server. Remove them first |
+| "this server has no dpkg and no Docker" | Without dpkg, the agent can examine only Docker. See [Distributions](agents.md#distributions) |
 | "systemd 247 or newer is necessary" | The server is too old. See [Requirements](agents.md#requirements) |
 
 If the page Hosts shows "Late report", the server sent nothing for more than 12 hours. Check the timer with `systemctl list-timers bilgewatch-agent.timer`.

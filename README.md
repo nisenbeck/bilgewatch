@@ -14,7 +14,7 @@ Bilgewatch is a self-hosted web portal that finds security problems on Docker ho
 - **Issues:** combinations of problems that give an attacker a way in, for example an open port, an exploited CVE and a mounted Docker socket.
 - **Actions:** newer images, missing package updates, software without support and unused images and volumes, often with the command to use.
 - **Map:** the path from a host through its containers and images to a package or a CVE.
-- **Other servers:** a small agent sends reports from Debian and Ubuntu servers, with or without Docker. Bilgewatch never connects to these servers.
+- **Other servers:** a small agent sends reports from Debian and Ubuntu servers, with or without Docker. On other distributions, it examines the images and containers. Bilgewatch never connects to these servers.
 - **Accounts:** a login with roles, a second factor and an audit log.
 
 ![The map shows the paths from the hosts through projects and containers to the images](docs/images/map.png)
@@ -23,9 +23,15 @@ The screenshots show test data.
 
 Bilgewatch only reads. It does not install updates and does not change containers.
 
+## Supported systems
+
+Bilgewatch focuses on Debian and Ubuntu. Only there does it examine the server itself: its packages, its missing updates and signs of an attack. On other distributions, it examines only Docker and the directories that you add.
+
+This applies to the servers, not to the images. Bilgewatch examines images of all distributions that Trivy knows, for example Alpine, Red Hat, Rocky Linux and SUSE. [Distributions](docs/agents.md#distributions) has the details.
+
 ## Quick start
 
-You need Docker with the Compose plugin on an amd64 server with Debian or Ubuntu, and approximately 10 GB of free disk space.
+You need Docker with the Compose plugin on an amd64 server, and approximately 10 GB of free disk space. The steps are for Debian and Ubuntu. For a different distribution, read [Installation](docs/installation.md#other-distributions) first.
 
 ```sh
 git clone https://github.com/nisenbeck/bilgewatch.git

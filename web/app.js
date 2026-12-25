@@ -341,6 +341,7 @@ async function report({ q }) {
   const part = project ? [...ts, ...mine.filter((t) => t.kind === 'image' && images.has(t.host_id + ' ' + t.name))] : ts, sum = (k) => part.reduce((n, t) => n + t[k], 0);
   const list = found.filter((x) => !project || x.project === project), ids = new Set(ts.map((t) => t.id)), p = passRate(bench.controls.map((c) => project ? { failed: c.failed.filter((i) => ids.has(i)), passed: ts.filter((t) => bench.containers.some((b) => b.id === t.id) && !c.failed.includes(t.id) && !c.unknown.includes(t.id)).length } : c));
   const waits = apt.filter((x) => onHost({ host_id: x.id })).map((x) => [hostName(x.id), waiting(x).filter((u) => u.security).length]).filter(([, n]) => n);
+  const blind = project ? [] : apt.filter((x) => x.no_packages && onHost({ host_id: x.id })).map((x) => hostName(x.id));
   const serious = list.filter((x) => x.sev === 4).length, what = project ? `Project ${project}` : me.hosts?.length && host.value ? `Host ${hostName(+host.value)}` : 'All hosts';
   const fact = (l, v, d) => h('li', {}, h('div', { class: 'led' }, h('span', {}, l), h('b', {}, v)), h('div', { class: 'm' }, d));
   return [head('Security report', h('button', { class: 'p noprint', onclick: () => print() }, 'Print or save as PDF')),
@@ -350,6 +351,7 @@ async function report({ q }) {
       h('ul', { class: 'list facts' }, fact('Open issues', num(list.length), 'Combinations of problems that give an attacker a way in'), fact('Critical and high findings', num(sum('critical') + sum('high')), `${num(sum('critical'))} critical, ${num(sum('high'))} high`),
         fact('Findings with a fix', num(sum('fixable')), 'An update or a changed setting corrects them'), fact('Container benchmark', p.all ? p.pct + '%' : '–', `${num(p.ok)} of ${num(p.all)} checks passed`),
         project ? null : fact('Security updates', num(waits.reduce((n, [, x]) => n + x, 0)), waits.length ? waits.map(([a, n]) => `${a}: ${n}`).join(', ') : 'No known security update is missing on the hosts')),
+      blind.length ? h('p', {}, `Bilgewatch did not examine the packages of these hosts, only their images and containers: ${blind.join(', ')}.`) : null,
       h('p', { class: 'm' }, 'Bilgewatch compares installed software with public databases. It does not find all problems, and not each finding is a risk in practice.')),
     section('Most important issues', null, list.length ? h('ul', { class: 'list' }, list.slice(0, 10).map(issueItem)) : h('p', { class: 'm' }, 'No combination of the open findings gives an attacker a known way in.'), list.length > 10 ? h('p', { class: 'm' }, `${num(list.length - 10)} more issues are in Bilgewatch.`) : null),
     project ? null : section('Critical and high, by day', null, trend(s.trend)), project ? null : fixTimeCard(s),
@@ -1187,16 +1189,16 @@ async function hosts() {
   const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => { localStorage.setItem('host', x.id); poll(); } }, count(n, kind)) : count(n, kind);
   const wait = d.items.filter((x) => x.state === 'pending'), active = d.items.filter((x) => x.state === 'active');
   return [hostsHead('hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
-    h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
+    h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Servers with a different distribution send only their images and containers. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
     d.on ? null : h('div', { class: 'note' }, 'Agents are off. The file docs/agents.md tells how to turn them on.'),
     wait.map((x) => h('div', { class: 'card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, x.name || 'No name'), tag('Waits for your decision', 'acc'), h('span', { class: 'sp' }),
       me.admin && [remove(x), h('button', { class: 'p', onclick: () => acceptHost(x) }, 'Accept')]),
-      h('dl', {}, [...(x.hostname === x.name ? [] : [['Host name', x.hostname]]), ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)], ['Registered', time(x.enrolled_at) + (x.code_by ? ', with a code of ' + x.code_by : '')]].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])))),
+      h('dl', {}, [...(x.hostname === x.name ? [] : [['Host name', x.hostname]]), ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)], ...packagesFact(x), ['Registered', time(x.enrolled_at) + (x.code_by ? ', with a code of ' + x.code_by : '')]].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])))),
     active.filter((x) => x.refused_ip).map((x) => h('div', { class: 'note bad' }, h('p', {}, `${x.name} sent a report from the address ${x.refused_ip} on ${time(x.refused_at)}. Bilgewatch refused it, because only ${x.ip} is permitted. If you do not know the new address, delete the host. `),
       me.admin && h('div', { class: 'acts' }, h('button', { onclick: change(x, { refused_ip: x.refused_ip }) }, 'Permit the new address'), h('button', { onclick: change(x, { forget: true }) }, 'Hide this message')))),
     h('div', { class: 'card' }, table([
-      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null)] },
-      { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => num(x.pkg_count) },
+      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null, x.no_packages ? tag('Host not examined', 'acc', NO_PACKAGES) : null)] },
+      { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => x.no_packages ? '–' : num(x.pkg_count) },
       { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, ofHost(x, 'image', x.images)), h('div', { class: 'nw' }, ofHost(x, 'container', x.containers)), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
       { h: 'Your rating', s: (x) => (x.exposure === 'internet' ? 2 : x.exposure === 'internal' ? 0 : 1) + (x.weight === 'high' ? 10 : x.weight === 'low' ? 0 : 5), desc: 1, title: 'It changes the severity of the issues on the host', f: ratingCell },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
@@ -1211,10 +1213,10 @@ const securityTag = () => tag('Security', 'bad', 'A security source of the distr
 const waiting = (x) => (x.list?.items || []).filter((u) => !u.held);
 const lateSources = (x) => (x.list?.sources || []).filter((s) => s.late);
 // The reason if the list of updates is not good. It is a sentence, because a phone does not show tooltips.
-const listProblem = (x) => !x.list ? x.old_agent ? 'The agent on this host is old and sends no updates. Update the agent.' : 'The agent found no package lists of apt. Load them on the host.'
+const listProblem = (x) => x.no_packages ? 'Bilgewatch gets no package list of dpkg from this host, so it does not know the missing updates.' : !x.list ? x.old_agent ? 'The agent on this host is old and sends no updates. Update the agent.' : 'The agent found no package lists of apt. Load them on the host.'
   : x.list.error ? 'The agent cannot read the package lists: ' + x.list.error : x.old_list ? `The host loaded its package lists ${ago(x.list.time)}, so updates can be missing here.`
   : lateSources(x).length ? `${count(lateSources(x).length, 'package source')} did not answer the last time, so updates can be missing here.` : null;
-const updateState = (x) => listProblem(x) ? tag(!x.list ? 'No data' : x.list.error ? 'Error' : x.old_list ? 'Old lists' : 'No answer', x.list ? 'bad' : '', listProblem(x)) : null;
+const updateState = (x) => listProblem(x) ? tag(x.no_packages ? 'Host not examined' : !x.list ? 'No data' : x.list.error ? 'Error' : x.old_list ? 'Old lists' : 'No answer', x.list ? 'bad' : '', listProblem(x)) : null;
 const restartText = (x) => `The kernel ${x.new_kernel} is installed, but ${x.kernel} still runs. The host uses the new kernel only after a restart.`;
 const restartTag = (x) => x.new_kernel ? tag('Restart needed', 'bad', restartText(x)) : null;
 function updateTable(hosts, one, show) {
@@ -1252,7 +1254,7 @@ function programTable(hosts, one) {
 const commandCard = (title, text, cmd) => h('div', { class: 'card cmd-card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, title), h('span', { class: 'sp' }), copyBtn(() => cmd)), h('p', { class: 'm' }, text), h('pre', { class: 'cmdbox mono' }, cmd));
 const updateHelp = (hosts) => [
   hosts.some((x) => waiting(x).length) ? commandCard('Install the updates', 'Start this command on the host. Read the list of packages before you confirm.', 'sudo apt-get update && sudo apt-get upgrade --with-new-pkgs') : null,
-  hosts.some((x) => x.list ? x.old_list && !x.list.error : !x.old_agent) ? commandCard('Load the package lists each day', 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists" or "No data". It loads the lists now and then each day, but it installs nothing.',
+  hosts.some((x) => x.list ? x.old_list && !x.list.error : !x.old_agent && !x.no_packages) ? commandCard('Load the package lists each day', 'Debian does not load the lists automatically. Start this command on each host with the label "Old lists" or "No data". It loads the lists now and then each day, but it installs nothing.',
     `echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic && sudo apt-get update`) : null];
 async function updates() {
   const ofList = (x, show) => x.target_id && link('target/' + x.target_id, { tab: 'updates', show });
@@ -1287,6 +1289,8 @@ async function hostUpdates(id, q) {
     updateHelp([x]), x.list || x.programs ? h('div', { class: 'filters' }, select('Show', 'show', q, [['missing', 'Missing updates'], ['security', 'Security updates'], ['held', 'On hold'], ['orphans', 'Without a source'], ['programs', 'Without a package'], ['sources', 'Package sources']])) : null,
     x.list && !['orphans', 'programs', 'sources'].includes(show) ? h('div', { class: 'card' }, updateTable([x], true, show)) : null, !show || show === 'sources' ? sourceTable([x], true) : null, !show || show === 'orphans' ? orphanTable([x], true) : null, !show || show === 'programs' ? programTable([x], true) || (show ? h('div', { class: 'card empty' }, 'No program without a package is known.') : null) : null];
 }
+const NO_PACKAGES = 'Bilgewatch gets no package list of dpkg from this host. It examines the images and containers, but not the packages and files of the host.';
+const packagesFact = (x) => x.no_packages ? [['Packages', NO_PACKAGES]] : [];
 const dockerText = (x) => !x.docker ? 'No' : x.docker_error ? 'Does not answer' : 'Yes';
 function dialog(title, ...content) {
   const dlg = $('drawer');
@@ -1314,7 +1318,7 @@ async function addHost() {
 function acceptHost(x) {
   const name = h('input', { value: x.name, required: true, maxlength: 64, pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]*', autocomplete: 'off' }), pin = h('input', { type: 'checkbox', checked: !!x.pin_ip });
   const submit = act(async () => { await api('hosts/' + x.id, 'PATCH', { accept: true, name: name.value, ...(pin.checked === !!x.pin_ip ? {} : { pin_ip: pin.checked }) }); dlg.close(); toast('The host is accepted. The first scan is in the queue.'); await poll(); render(); });
-  const dlg = dialog('Accept a host', h('dl', {}, [['Host name', x.hostname], ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)]].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])),
+  const dlg = dialog('Accept a host', h('dl', {}, [['Host name', x.hostname], ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)], ...packagesFact(x)].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])),
     h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } }, h('p', { class: 'm', style: 'margin:0' }, 'Accept this host only if you know its address and started the installation yourself.'),
       h('label', { class: 'f' }, 'Name in Bilgewatch', name), h('label', { class: 'chk' }, pin, 'Permit reports only from this address'), h('div', {}, h('button', { class: 'p' }, 'Accept the host'))));
 }
