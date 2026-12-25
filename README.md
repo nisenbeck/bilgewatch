@@ -12,11 +12,16 @@ Wie die Teile zusammenspielen, zeigt [So funktioniert Bilgewatch](docs/funktions
 cp .env.example .env      # optional
 docker compose pull
 docker compose up -d
+docker compose exec bilgewatch bilgewatch admin anna     # ersten Admin anlegen
 ```
+
+Der letzte Befehl gibt einen Link aus, über den man das Passwort setzt. Er gilt 24 Stunden und nur einmal.
 
 Das Image kommt von `ghcr.io/nisenbeck/bilgewatch`. Ist es privat, braucht der Server vorher einmalig `docker login ghcr.io` mit einem Token (classic), der `read:packages` darf. Selbst bauen geht mit `docker compose up -d --build`.
 
-Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der lokale Agent alle Images ein, die mit einem Container zuerst. Bilgewatch scannt davon die Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 10 GB auf der Platte frei sein.
+Die Oberfläche läuft auf <http://127.0.0.1:8088>. Für den Zugriff von anderen Rechnern braucht es einen Reverse Proxy mit HTTPS, siehe [nginx](#nginx).
+
+Beim ersten Start liest der lokale Agent alle Images ein, die mit einem Container zuerst. Bilgewatch scannt davon die Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 10 GB auf der Platte frei sein.
 
 ## Seiten
 
@@ -36,7 +41,8 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
 | Exceptions | Akzeptierte Risiken und ausgeschlossene Ziele mit Begründung und Ablaufdatum |
 | Third-party tools | Version, Lizenz und Stand von Trivy, Syft, Grype und den Datenquellen |
-| Audit log | Wer hat wann was geändert? |
+| Audit log | Wer hat sich wann angemeldet und was geändert? |
+| Users | Benutzer anlegen, Rollen vergeben, Passwörter zurücksetzen, nur für Admins |
 
 Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM zum Herunterladen, wahlweise als CycloneDX oder SPDX. Sie enthält die Pakete von Trivy und die Programme, die nur Syft findet. Schwachstellen stehen nicht darin, dafür gibt es die Findings und ihren CSV-Export.
 
@@ -171,30 +177,14 @@ Ein Agent prüft stündlich, ob sich auf seinem Server etwas geändert hat, und 
 
 Derselbe Agent läuft im Container `local-agent` auch für den Server, auf dem Bilgewatch selbst installiert ist. Alle Server werden damit auf die gleiche Weise geprüft. Der lokale Agent schaut jede Minute nach neuen Containern und braucht keine Freigabe.
 
-Die Berichte nimmt der Dienst `agents` entgegen. Er braucht einen eigenen Hostnamen ohne SSO. In `.env` eintragen und danach `docker compose up -d` ausführen:
+Die Berichte nimmt der Dienst `agents` entgegen. Er hat einen eigenen Port und braucht einen eigenen Hostnamen. In `.env` eintragen und danach `docker compose up -d` ausführen:
 
 ```sh
 COMPOSE_PROFILES=agents
 AGENT_URL=https://agents.example.org
 ```
 
-```nginx
-limit_req_zone $binary_remote_addr zone=agents:10m rate=5r/s;
-
-server {
-    listen 443 ssl;
-    server_name agents.example.org;
-    # ssl_certificate und ssl_certificate_key wie gewohnt
-
-    client_max_body_size 16m;
-    location / {
-        limit_req zone=agents burst=20 nodelay;
-        proxy_pass http://127.0.0.1:8089;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_read_timeout 300s;
-    }
-}
-```
+Die Vorlage für nginx ist [docs/nginx/bilgewatch-agents.conf](docs/nginx/bilgewatch-agents.conf).
 
 Neue Server brauchen keine Änderung an nginx. Unter Hosts auf "Add host" klicken und den angezeigten Befehl auf dem Server ausführen. Er lädt den Agenten, vergleicht die Prüfsumme und installiert ihn. Danach erscheint der Server auf der Seite und wartet auf die Freigabe. Der Code im Befehl gilt 15 Minuten und nur einmal. Er taucht weder in der Prozessliste noch im Protokoll von sudo auf.
 
@@ -232,40 +222,53 @@ Die Zugangsdaten liegen unverschlüsselt im Volume, nur für root lesbar. Deshal
 
 Vorhandene Docker-Logins lassen sich übernehmen, indem man die beiden Stellen zu `DOCKER_CONFIG` in `docker-compose.yml` aktiviert. Die `config.json` muss die Zugangsdaten selbst enthalten, ein Credential Helper funktioniert im Container nicht.
 
-## nginx mit SSO
+## nginx
 
-Bilgewatch hat keinen eigenen Login. Den Hostnamen und die Admins in `.env` eintragen:
+Bilgewatch verschlüsselt seine Verbindungen nicht selbst, das übernimmt ein Reverse Proxy. Oberfläche und Agenten haben getrennte Ports und damit getrennte Vorlagen:
+
+| Port | Zweck | Vorlage |
+|---|---|---|
+| 8088 (`PORT`) | Oberfläche. Ohne Anmeldung gibt es nur die Login-Seite | [bilgewatch.conf](docs/nginx/bilgewatch.conf) |
+| 8089 (`AGENT_PORT`) | Annahme der Agenten, nur mit `COMPOSE_PROFILES=agents` | [bilgewatch-agents.conf](docs/nginx/bilgewatch-agents.conf) |
+
+Durch die Trennung lässt sich die Oberfläche auf bestimmte Netze beschränken, ohne dass die Agenten davon betroffen sind. In der Vorlage stehen dafür `allow` und `deny`.
+
+Den Hostnamen der Oberfläche in `.env` eintragen:
 
 ```sh
 ALLOWED_HOSTS=bilgewatch.example.org
-ADMINS=anna
 ```
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8088;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-User $sso_user;   # Variable des SSO-Setups
-}
+Bei einem anderen Reverse Proxy ist wichtig:
+
+- `Host` muss unverändert ankommen.
+- An `X-Forwarded-For` muss der Proxy die Adresse des Browsers selbst setzen oder hinten anhängen. Danach zählt Bilgewatch Fehlversuche. Fehlt der Header, teilen sich alle Benutzer ein Limit.
+- Die Anmeldung funktioniert nur über HTTPS, außer auf `localhost` und `127.0.0.1`.
+
+Beide Ports sind nur auf 127.0.0.1 gebunden. Läuft der Reverse Proxy auf einem anderen Rechner, muss die Strecke dorthin geschützt sein, denn Passwörter gehen dort im Klartext durch.
+
+Ein Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`. Das Limit für die Anmeldung braucht dafür eine eigene `location`. Besser ist ein eigener Hostname, denn andere Anwendungen auf demselben Hostnamen bekommen das Sitzungs-Cookie mitgeschickt.
+
+Ein SSO kann zusätzlich davor stehen. Bilgewatch wertet dessen Benutzernamen nicht aus, man meldet sich also zweimal an.
+
+## Benutzer, Rollen und Protokoll
+
+Admins dürfen alles. Benutzer mit der Rolle "Read only" sehen alle Seiten außer der Benutzerverwaltung, können aber nichts ändern und auch keinen Scan starten.
+
+Neue Benutzer legt ein Admin unter Users an und schickt ihnen den angezeigten Link. Damit setzen sie ihr Passwort selbst. Genauso funktioniert "Reset", das alte Passwort und alle Sitzungen enden dabei sofort. Das eigene Passwort ändert man unter Settings.
+
+Kommt kein Admin mehr hinein, hilft auf dem Server derselbe Befehl wie bei der Einrichtung. Er legt den Benutzer an oder setzt sein Passwort zurück und macht ihn zum Admin:
+
+```sh
+docker compose exec bilgewatch bilgewatch admin anna
 ```
 
-Der Benutzername entscheidet über die Rolle. nginx muss den Header immer selbst setzen, sonst kann ihn der Browser mitschicken und sich damit zum Admin machen. Der Betrieb unter einem Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`.
+- Passwörter brauchen mindestens 15 Zeichen. Gespeichert wird nur ein Hash mit Argon2id.
+- Eine Sitzung endet nach zwölf Stunden ohne Klick, spätestens nach sieben Tagen.
+- Nach 20 Fehlversuchen von einer Adresse oder 50 für einen Benutzernamen ist die Anmeldung für höchstens 15 Minuten gesperrt. Bestehende Sitzungen laufen weiter. Ein Fremder kann einen Benutzer auf diese Weise aussperren, dagegen hilft die Beschränkung auf eigene Netze in nginx.
+- Einen zweiten Faktor gibt es nicht. Wer ihn braucht, stellt ein SSO davor.
 
-Mit `auth_request` fragt nginx bei jedem Aufruf das SSO. Hat das SSO ein Limit pro Stunde, sollte die Prüfung der Sitzung davon ausgenommen sein. Eine offene Seite fragt einmal pro Minute den Status ab, während eines Scans alle 10 Sekunden.
-
-Der Port ist nur auf 127.0.0.1 gebunden. Andere Benutzer und Dienste auf dem Host erreichen ihn trotzdem am SSO vorbei und können dabei jeden Benutzernamen angeben. Dagegen hilft ein gemeinsames Geheimnis: `PROXY_SECRET` in `.env` setzen und in nginx mitschicken.
-
-```nginx
-proxy_set_header X-Proxy-Secret "<Wert aus .env>";
-```
-
-Beide Dateien dürfen dann nur für root lesbar sein. Der direkte Aufruf über Port 8088 funktioniert danach nicht mehr.
-
-## Rollen und Protokoll
-
-Wer in `ADMINS` steht, darf alles. Mehrere Namen trennt ein Komma, und sie müssen genau so geschrieben sein wie im SSO. Alle anderen Benutzer sehen sämtliche Seiten, können aber nichts ändern und auch keinen Scan starten. Ist `ADMINS` leer, gibt es keine Rollen und jeder darf alles.
-
-Das Protokoll unter "Audit log" hält jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche:
+Das Protokoll unter "Audit log" hält jede Anmeldung und jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche:
 
 ```sh
 docker compose logs bilgewatch | grep audit:
@@ -280,12 +283,14 @@ docker compose logs bilgewatch | grep audit:
 - Alle Container laufen mit schreibgeschütztem Dateisystem. Bis auf `backup`, der eine Capability zum Schreiben braucht, haben sie keine. Bilgewatch und der lokale Agent haben je ein Speicherlimit (`MEM_LIMIT`) und brechen ab, wenn weniger als 1 GB Plattenplatz frei ist.
 - Scanner verarbeiten fremde Dateien. Sollte ein präpariertes lokales Image eine Lücke in Trivy oder Syft ausnutzen, käme es im lokalen Agenten an den Inhalt aller lokalen Images und Verzeichnisse und ins Internet, aber nicht an die Datenbank und die Registry-Zugänge. Registry-Images und Kandidaten liest Bilgewatch selbst ein. Eine Lücke dort beträfe die Zugänge und die Datenbank, aber nicht Docker. Der lokale Agent läuft als root ohne Capabilities. Er sieht deshalb unter `/usr`, `/opt` und `/scan` auch Dateien, die nur root lesen darf. Wer in `/opt` Passwörter oder Schlüssel ablegt, kann diesen Ordner in der Compose-Datei entfernen. Dort findet Bilgewatch dann keine Programme mehr.
 - Auf anderen Servern hat ein ausgenutzter Scanner die Rechte des Agenten: Er kann lokale Images und alle Dateien lesen, die jeder Benutzer des Servers lesen darf. Er kann falsche Berichte schicken und ins Internet, den Server aber nicht verändern. Zugangsdaten sollten deshalb nie für alle lesbar sein.
-- Der Dienst `agents` ist als einziger ohne SSO erreichbar. Er hat keine Datenbank, keinen Zugriff auf Docker und kein gemeinsames Netz mit Bilgewatch. Er prüft die Berichte und legt sie in einem Ordner ab. Bilgewatch prüft sie dort noch einmal, weil es auch diesem Dienst nicht traut. Wer den Dienst übernimmt, kann trotzdem Berichte aller anderen Server fälschen. Der eigene Server ist davon nicht betroffen, weil dessen Berichte in einem anderen Ordner liegen.
+- Ohne Anmeldung liefert die Oberfläche nur die Login-Seite aus. Alle anderen Seiten, Dateien und Abfragen brauchen eine Sitzung. Eine Seite zur Ersteinrichtung gibt es nicht, damit dort niemand schneller sein kann als der Betreiber.
+- Benutzer, Passwort-Hashes und Sitzungen liegen in einer eigenen Datei im Volume. Von Sitzungen und Einmalcodes ist nur der Hash gespeichert. In Sicherungen sind sie nicht enthalten.
+- Der Dienst `agents` nimmt Verbindungen fremder Server an. Er hat keine Datenbank, keinen Zugriff auf Docker und kein gemeinsames Netz mit Bilgewatch. Er prüft die Berichte und legt sie in einem Ordner ab. Bilgewatch prüft sie dort noch einmal, weil es auch diesem Dienst nicht traut. Wer den Dienst übernimmt, kann trotzdem Berichte aller anderen Server fälschen. Der eigene Server ist davon nicht betroffen, weil dessen Berichte in einem anderen Ordner liegen.
 - Jeder Server hat ein eigenes Token, von dem Bilgewatch nur den Hash speichert. Es gilt nur von der Adresse, mit der sich der Server angemeldet hat. Meldet er sich von einer anderen, steht das auf dem Dashboard. Die Adresse kommt aus dem Header `X-Real-IP`, den Programme auf dem Bilgewatch-Host fälschen können.
 - Ein übernommener Server kann seine eigenen Daten verfälschen, also zum Beispiel Schwachstellen verschweigen. Findings anderer Server, Regeltexte von Bilgewatch und Ausnahmen kann er nicht ändern. Nur bei Einstellungen in Images und Dateien stammt der Text einer Regel, die Bilgewatch noch nicht kennt, vom ersten Server, der sie meldet. Berichte mit ungewöhnlich vielen Einträgen lehnt Bilgewatch ab. Befehle, die Bilgewatch für ihn anzeigt, sollten auch nur dort ausgeführt werden.
 - Den Installationsbefehl zeigt Bilgewatch an, und er läuft auf dem anderen Server als root. Wer Bilgewatch übernimmt, könnte dort einen veränderten Befehl anzeigen. Bestehende Agenten holen sich nichts, was nicht zu den eingebauten Prüfsummen passt.
 - Der Agent läuft unter einem eigenen Benutzer ohne Rechte. Den Docker-Socket sieht nur ein zweiter Dienst, der als root läuft, aber weder Netzwerk noch Capabilities hat und ausschließlich lesende Abfragen durchlässt. Von Programmen ohne Paket überträgt der Agent Pfad, Datum und Version. Übertragen werden weder Umgebungsvariablen noch Dateien aus Images. Build-Befehle stehen im Bericht, aber ohne die Werte von Variablen und Build-Argumenten. Erkannte Passwörter darin sind geschwärzt. Eine Garantie ist das nicht, deshalb gehören Passwörter nicht in Build-Befehle.
-- Unbekannte Hostnamen und seitenübergreifende Schreibzugriffe werden abgelehnt.
+- Unbekannte Hostnamen und Anfragen, die eine andere Webseite auslöst, werden abgelehnt.
 
 Ausgehende Verbindungen:
 
@@ -308,7 +313,7 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 ## Betrieb
 
 - **Daten** liegen im Volume `bilgewatch_data`. Mit rund 100 Zielen sind das etwa 8 GB, fast alles davon Schwachstellendatenbanken. Der lokale Agent hat ein eigenes Volume für seine Listen und Trivys Java-Datenbank. Während er ein Image einliest, braucht er zusätzlich etwa dessen Größe.
-- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lässt sich zusätzlich von Hand eine anlegen. Registry-Zugänge sind nicht enthalten. Die Dateien sind nur für root lesbar und liegen auf demselben Rechner. Für den Ernstfall sollte sie das normale Server-Backup mitnehmen.
+- **Sicherung:** Bilgewatch schreibt täglich einen vollständigen Stand der Datenbank nach `backup/` neben der `docker-compose.yml` und behält die letzten 14 Tage. Unter Settings lässt sich zusätzlich von Hand eine anlegen. Registry-Zugänge und Benutzer sind nicht enthalten. Die Dateien sind nur für root lesbar und liegen auf demselben Rechner. Für den Ernstfall sollte sie das normale Server-Backup mitnehmen.
 - **Wiederherstellen** geht nur auf dem Server, im Ordner der `docker-compose.yml`. Der erste Befehl zeigt die vorhandenen Sicherungen:
 
   ```sh
@@ -316,8 +321,8 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
   docker compose exec bilgewatch bilgewatch restore bilgewatch-20260102-030405.db.gz
   ```
 
-  Bilgewatch sichert vorher den aktuellen Stand, startet neu und scannt alle Ziele. Das Protokoll bleibt dabei erhalten. Andere Server müssen danach unter Hosts neu freigegeben werden.
-- **Umzug auf einen anderen Host:** Bilgewatch dort starten, die Sicherungsdatei mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und wie oben wiederherstellen.
+  Bilgewatch sichert vorher den aktuellen Stand, startet neu und scannt alle Ziele. Protokoll und Benutzer bleiben dabei erhalten. Andere Server müssen danach unter Hosts neu freigegeben werden.
+- **Umzug auf einen anderen Host:** Bilgewatch dort starten, die Sicherungsdatei mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und wie oben wiederherstellen. Benutzer und Registry-Zugänge dort neu anlegen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, eine Prüfung nicht möglich war, ein Server zwölf Stunden lang nichts schickt, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
 - **Scanner aktualisieren:** Dependabot öffnet jeden Montag Pull Requests für neue Versionen von Trivy, Syft, Grype, Go, Alpine, den Go-Modulen und den GitHub-Actions. Nach dem Merge entsteht ein neues Image, das der Server mit `docker compose pull && docker compose up -d` holt. Von Hand geht es über die `FROM`-Zeilen im `Dockerfile`. Die Schwachstellendaten holen sich die Scanner selbst.

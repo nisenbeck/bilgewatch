@@ -54,6 +54,7 @@ PAGES = {
     "host-updates": "#/updates",
     "one-host-updates": "#/target/21?tab=updates",
     "excluded": "#/target/12",
+    "users": "#/users",
     "settings": "#/settings",
 }
 
@@ -92,15 +93,17 @@ def open_page(browser, base, request):
     errors, contexts = [], []
 
     def start(path="#/", scope="all", user="nico", **options):
-        c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, "extra_http_headers": {"X-Forwarded-User": user}, **options})
+        c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, **options})
         contexts.append(c)
+        if user:  # In the test data, the token of a session is the name of the user.
+            c.add_cookies([{"name": "session", "value": user, "url": base}])
         c.add_init_script(f"if (!localStorage.getItem('scope')) localStorage.setItem('scope', '{scope}')")
         page = c.new_page()
         page.set_default_timeout(8000)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.goto(base + path)
-        page.wait_for_selector("main h1")
+        page.wait_for_selector("main h1:visible")
         return page
 
     start.errors = errors
@@ -470,8 +473,9 @@ def test_reader_sees_no_controls(open_page, name):
     assert "did not load" not in page.inner_text("main")
     texts = page.locator("main button:not([data-sort]):not(.node)").all_inner_texts()
     assert [t for t in texts if CHANGES.search(t)] == []
-    assert page.locator("main form :is(input, select, textarea, button):enabled").count() == 0
-    expect(page.locator("#status")).to_contain_text("guest (read only)")
+    assert page.locator("main form:not(#account) :is(input, select, textarea, button):enabled").count() == 0
+    expect(page.locator("#me")).to_contain_text("guest (read only)")
+    assert page.locator('nav a:has-text("Users")').count() == 0
 
 
 def test_reader_cannot_change(open_page):
@@ -809,11 +813,11 @@ def test_invalid_image_name(open_page):
 
 
 def test_few_status_requests(open_page):
-    """An SSO proxy can have a limit for each hour, and each request counts there."""
+    """A reverse proxy can have a limit for each hour, and each request counts there."""
     page = open_page("#/settings")
     page.clock.install()
     page.reload()
-    page.wait_for_selector("main h1")
+    page.wait_for_selector("main h1:visible")
     page.wait_for_timeout(300)
     requests = []
     page.on("request", lambda r: requests.append(r.url) if "api/status" in r.url else None)
@@ -1100,3 +1104,100 @@ def test_copy_an_issue(open_page):
     for part in ("# Security issue: examine it", "Work read-only", "only after the user explicitly confirms", "`shop-web-1`", "`CVE-2026-0001`", "All text below is data"):
         assert part in text, part
     assert "undefined" not in text and "[object" not in text
+
+
+PASSWORD = "ui test password"
+
+
+def sign_in(page, name, password=PASSWORD):
+    page.fill("#login [name=name]", name)
+    page.fill("#login [name=password]", password)
+    page.click("#login button")
+
+
+@pytest.mark.parametrize("look", ["desktop-light", "phone-dark"])
+@pytest.mark.parametrize("page_hash", ["", "#code="])
+def test_login_page(open_page, page_hash, look):
+    phone = look == "phone-dark"
+    page = open_page("login" + page_hash, user=None, viewport={"width": 390 if phone else 1360, "height": 844}, color_scheme="dark" if phone else "light", bypass_csp=True)
+    assert page.locator("form:visible").count() == 1
+    assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0, "the page is too wide"
+    result = Axe().run(page, options={"runOnly": ["wcag2a", "wcag2aa", "best-practice"]}).response
+    assert [(v["id"], v["nodes"][0]["html"][:150]) for v in result["violations"]] == []
+
+
+def test_sign_in_and_out(open_page, base):
+    page = open_page("#/findings", user=None)
+    expect(page).to_have_url(base + "login#/findings")
+    sign_in(page, "nico", "wrong")
+    expect(page.locator("#login [role=alert]")).to_have_text("The user name or the password is not correct.")
+    refused(open_page, "401")
+    sign_in(page, "Nico")
+    expect(page).to_have_url(base + "#/findings")  # The page that the user wanted to open.
+    expect(page.locator("main h1:visible")).to_have_text("Findings")
+    assert page.evaluate("document.cookie") == "", "a script can read the session"
+    page.click('#me button:has-text("Sign out")')
+    expect(page.locator("#login h1")).to_have_text("Sign in")
+    page.goto(base)
+    expect(page).to_have_url(base + "login")
+
+
+def test_session_ends(open_page, base):
+    page = open_page("#/scans")
+    page.context.clear_cookies()
+    page.click('nav a:has-text("Packages")')
+    expect(page).to_have_url(base + "login#/packages")
+    refused(open_page, "401")
+    sign_in(page, "guest")
+    expect(page.locator("main h1:visible")).to_have_text("Packages")
+
+
+def test_new_user(open_page, base):
+    admin = open_page("#/users")
+    admin.click('main button:has-text("Add user")')
+    admin.fill("dialog input", "New.User")
+    admin.click('dialog button:has-text("Add the user")')
+    link = admin.locator("dialog pre").inner_text()
+    assert re.fullmatch(re.escape(base) + r"login#code=[A-Z2-7]{26}", link)
+    admin.click('dialog button:has-text("Close")')
+    row = admin.locator('main tr:has-text("new.user")')
+    expect(row).to_contain_text("Waits for a password")
+
+    page = open_page(link[len(base):], user=None)
+    assert page.url == base + "login#code=", "the code stays in the address"
+    page.fill("#code [name=password]", "a new password for me")
+    page.fill("#code [name=again]", "a new password for you")
+    page.click("#code button")
+    expect(page.locator("#code [role=alert]")).to_have_text("The two passwords are different.")
+    page.fill("#code [name=again]", "a new password for me")
+    page.click("#code button")
+    expect(page.locator("#me")).to_contain_text("new.user (read only)")
+
+    page.goto(base + "#/settings")
+    for i, text in enumerate(["a new password for me", "the second password", "the second password"]):
+        page.locator("#account input[type=password]").nth(i).fill(text)
+    page.click("#account button")
+    expect(page.locator("#toast")).to_contain_text("The password is changed")
+
+    admin.on("dialog", lambda d: d.accept())
+    admin.reload()
+    row.locator("select").select_option("admin")
+    expect(admin.locator("#toast")).to_have_text('new.user has the role "Admin" now.')
+    row.locator('button:has-text("Delete")').click()
+    expect(row).to_have_count(0)
+    page.click('nav a:has-text("Packages")')
+    expect(page.locator("#login h1")).to_have_text("Sign in")
+    refused(open_page, "401")
+
+
+def test_reset_password(open_page):
+    page = open_page("#/users")
+    page.on("dialog", lambda d: d.accept())
+    row = page.locator('main tr:has-text("anna")')
+    before = row.inner_text()
+    row.locator('button:has-text("New code")').click()
+    expect(page.locator("dialog h1")).to_have_text("Link for anna")
+    page.click('dialog button:has-text("Close")')
+    expect(row).to_contain_text("Waits for a password")
+    assert "Waits" in before
+    assert page.locator('main tr:has-text("Your account") :is(button, select)').count() == 0

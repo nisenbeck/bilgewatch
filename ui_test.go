@@ -20,7 +20,7 @@ func TestUIServer(t *testing.T) {
 	}
 	a, _ := testApp(t)
 	a.cfg.AgentURL, a.cfg.AgentIn, a.cfg.AgentAuth, a.cfg.HostLabel = "https://agents.example.org", t.TempDir(), t.TempDir(), "docker-host"
-	a.cfg.Roles, a.cfg.Admins, a.cfg.BackupDir = true, []string{"nico"}, t.TempDir()
+	a.cfg.BackupDir = t.TempDir()
 	if err := os.WriteFile(a.cfg.BackupDir+time.Now().Format("/bilgewatch-20060102-150405.db.gz"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +33,9 @@ func TestUIServer(t *testing.T) {
 	}
 	t.Fatal(http.ListenAndServe(addr, a.routes(static)))
 }
+
+// The users "nico" and "guest" have this password. The one-time code of the user "anna" is TESTCODE.
+const uiPassword = "ui test password"
 
 // The data has fixed numbers. If you change them, change the tests in ui/test_ui.py too.
 func uiData(a *App) error {
@@ -215,6 +218,10 @@ func uiData(a *App) error {
 	add(exec("UPDATE packages SET location=? WHERE location LIKE '%redis-server'", long))
 	add(exec("UPDATE targets SET note=? WHERE id=1", "3 CVEs of kernel packages that do not run are not in the findings. This command removes old kernels:\n$ apt-get autoremove --purge\n\nBilgewatch has no vulnerability data for these packages.\n- check-mk-agent 2.4.0p44-1\n- caddy 2.9.1"))
 	add(exec("INSERT INTO targets(id,kind,name,present,first_seen,last_seen,last_scan_at,sources) VALUES(13,'container','gone-1',0,?1,?2,?2,'runtime')", n-9*day, n-2*day))
+	_, e := a.users.Exec("UPDATE users SET password=?,last_login=?,created_at=?", hashPassword(uiPassword), n-3600, n-60*day)
+	add(e)
+	_, e = a.users.Exec("INSERT INTO users(name,role,code,code_until,created_at,created_by) VALUES('anna','reader',?,?,?,'nico'),('old','admin','x',?,?,'nico')", hashOf("TESTCODE"), n+day, n, n-day, n-9*day)
+	add(e)
 	add(applyIgnores(a.db))
 	add(exec("UPDATE urgent_since SET at=? WHERE finding_id IN(SELECT id FROM findings WHERE rule='CVE-2026-0002')", n-day)) // It became urgent yesterday.
 	add(exec(`INSERT INTO settings VALUES('tool_trivy','0.77.0'),('tool_syft','1.58.0'),('latest_trivy','{"tag_name":"0.77.0","published_at":"2026-12-01T00:00:00Z"}'),('latest_syft','{"tag_name":"1.59.0","published_at":"2026-12-20T00:00:00Z"}')`))

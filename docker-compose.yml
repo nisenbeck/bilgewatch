@@ -93,7 +93,7 @@ services:
     restart: unless-stopped
 
   # Annahme für die Agenten anderer Server. Läuft nur mit COMPOSE_PROFILES=agents.
-  # Nur dieser Dienst ist ohne SSO erreichbar. Er hat keine Datenbank, keinen Zugriff
+  # Der eigene Port trennt die Agenten von der Oberfläche. Der Dienst hat keine Datenbank, keinen Zugriff
   # auf Docker und kein gemeinsames Netz mit Bilgewatch. Er legt nur Dateien ab.
   agents:
     image: ghcr.io/nisenbeck/bilgewatch:latest
@@ -115,6 +115,8 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
+  # Die Oberfläche. Ohne Anmeldung gibt es hier nur die Login-Seite.
+  # TLS übernimmt ein Reverse Proxy, Vorlagen für nginx liegen in docs/nginx.
   bilgewatch:
     image: ghcr.io/nisenbeck/bilgewatch:latest
     build: .
@@ -125,11 +127,8 @@ services:
       - "127.0.0.1:${PORT:-8088}:8080"
     environment:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
-      USER_HEADER: ${USER_HEADER:-X-Forwarded-User}
-      ADMINS: ${ADMINS:-}
       HOST_LABEL: ${HOST_LABEL:-docker-host}
       THREAT_FEEDS: ${THREAT_FEEDS:-on}
-      PROXY_SECRET: ${PROXY_SECRET:-}
       AGENT_URL: ${AGENT_URL:-}
       TZ: ${TZ:-Europe/Berlin}
       # Nur nötig, wenn vorhandene Docker-Logins übernommen werden sollen.

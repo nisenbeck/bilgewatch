@@ -90,7 +90,7 @@ func (x *agentTest) send(path string, list []byte, code int, hdr ...string) {
 
 func (x *agentTest) admin(method, path, body string, code int) string {
 	x.Helper()
-	w := call(x.h, method, path, body, "X-Forwarded-User", "nico")
+	w := call(x.h, method, path, body)
 	if w.Code != code {
 		x.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
 	}

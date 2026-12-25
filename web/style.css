@@ -30,6 +30,7 @@ nav div{margin:14px 22px 4px;font-size:12px;color:var(--rail-m)}
 #scope button{flex:1;border:0;border-radius:0;background:none;color:var(--rail-t);min-height:28px;padding:0 6px;justify-content:center;font-weight:400}#scope button[aria-pressed=true]{background:var(--rail-t);color:#0b2a30;font-weight:650}
 #host select{width:100%;margin-top:4px;background:var(--rail);color:var(--rail-t);border-color:var(--rail-m);min-height:30px}#host.on select{background:var(--rail-t);color:#0b2a30;font-weight:650}#host:empty{display:none}
 #status{margin-top:auto;padding:22px 22px 0;font-size:12.5px;color:var(--rail-m);overflow-wrap:anywhere}#status p{margin:6px 0 0}#status a{color:#fff}
+#me{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:0 22px 14px;overflow-wrap:anywhere}#me button{min-height:28px;padding:0 9px;font-size:12.5px;color:var(--rail-t);border-color:var(--rail-m);white-space:nowrap}#me button:hover{background:var(--rail-on)}
 
 /* Page */
 .head{display:flex;gap:10px 8px;align-items:center;margin-bottom:22px;flex-wrap:wrap}.head>:not(button,.btn,.sp){margin-right:8px}.head .sp,.sech .sp{flex:1}
@@ -133,3 +134,9 @@ td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left
 .lead{font-size:18px;margin:4px 0 12px}
 @media print{#rail,#toast,#tip,.noprint,.note.filter,details{display:none!important}body{display:block;background:#fff}main{margin:0;padding:0;max-width:none}.card,.issue,tr{break-inside:avoid}h2,h3{break-after:avoid}.card:has(.issue){break-inside:auto}@page{margin:16mm}}
 table.fixed.slim{min-width:0}
+
+/* Login page */
+body.login{grid-template-columns:minmax(0,1fr);background:var(--rail)}.login main{max-width:420px;margin:auto;padding:30px 34px 24px;background:var(--sheet)}
+.login .brand{color:var(--ink);margin-bottom:26px}.login .brand .lad i{background:var(--accent)}.login h1{font-size:25px;margin-bottom:4px}.login p{margin:0}.login .bad:empty{display:none}.login [hidden]{display:none}
+.login input,.login button{min-height:42px}
+@media(max-width:800px){body.login{grid-template-rows:1fr}.login main{padding:24px 20px}#me button{min-height:44px}}

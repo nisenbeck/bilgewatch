@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -141,21 +142,43 @@ func testApp(t *testing.T) (*App, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	users, err := openUsers(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(); users.Close() })
+	if err := testUsers(users); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(dir+"/sbom", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	a := &App{cfg: Config{DataDir: dir, ScanDir: dir + "/none", HostRoot: dir + "/none", LocalIn: dir + "/local", UserHeader: "X-Forwarded-User"}, db: db, wake: make(chan struct{}, 1)}
+	a := &App{cfg: Config{DataDir: dir, ScanDir: dir + "/none", HostRoot: dir + "/none", LocalIn: dir + "/local"}, db: db, users: users, wake: make(chan struct{}, 1)}
 	return a, a.routes(fstest.MapFS{"index.html": {Data: []byte("hi")}})
 }
 
+// testUsers makes an admin and a reader. The token of each session is the name of the user.
+func testUsers(db *sql.DB) error {
+	_, err := db.Exec("INSERT INTO users(id,name,role,created_at,created_by) VALUES(1,'nico','admin',?1,''),(2,'guest','reader',?1,'nico');INSERT INTO sessions VALUES(?2,1,?1,?1),(?3,2,?1,?1)", now(), hashOf("nico"), hashOf("guest"))
+	return err
+}
+
+// call sends a request as the admin "nico". The header "User" selects a different session, and "" is no session.
 func call(h http.Handler, method, path, body string, hdr ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("User", "nico")
 	for i := 0; i+1 < len(hdr); i += 2 {
-		if hdr[i] == "Host" {
+		switch hdr[i] {
+		case "Host":
 			r.Host = hdr[i+1]
+		case "RemoteAddr":
+			r.RemoteAddr = hdr[i+1]
 		}
 		r.Header.Set(hdr[i], hdr[i+1])
+	}
+	if u := r.Header.Get("User"); u != "" {
+		r.AddCookie(&http.Cookie{Name: sessionCookie(r, "", 0).Name, Value: u})
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -240,10 +263,10 @@ func TestLifecycle(t *testing.T) {
 	has("/api/findings?state=new", `"total":{"n":2}`)
 	has("/api/findings?group=rule&q=openssl", `"total":{"n":2}`)
 	has("/api/findings?q=%25", `"total":{"n":0}`)
-	if w := call(h, "POST", "/api/ignores", `{"rule":"CVE-1","reason":"not used"}`, "X-Forwarded-User", "nn"); w.Code != 200 {
+	if w := call(h, "POST", "/api/ignores", `{"rule":"CVE-1","reason":"not used"}`, "User", "nico"); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
-	has("/api/ignores", `"created_by":"nn"`)
+	has("/api/ignores", `"created_by":"nico"`)
 	has("/api/findings", `"total":{"n":2}`)
 	has("/api/findings?state=ignored", `"total":{"n":1}`)
 	if w := call(h, "DELETE", "/api/ignores/1", ""); w.Code != 200 {
@@ -610,19 +633,18 @@ func TestCSVSafe(t *testing.T) {
 	}
 }
 
-func TestProxySecretAndCrossSite(t *testing.T) {
-	a, h := testApp(t)
-	if w := call(h, "GET", "/api/settings", "", "Sec-Fetch-Site", "cross-site"); w.Code != 403 {
-		t.Error("cross-site GET", w.Code)
-	}
-	a.cfg.ProxySecret = "s3"
-	for v, code := range map[string]int{"": 403, "x": 403, "s3": 200} {
-		if w := call(h, "GET", "/api/settings", "", "X-Proxy-Secret", v); w.Code != code {
-			t.Errorf("%q: %d", v, w.Code)
+func TestCrossSiteAndHealth(t *testing.T) {
+	_, h := testApp(t)
+	for site, code := range map[string]int{"cross-site": 403, "same-site": 403, "same-origin": 200, "none": 200, "": 200} {
+		if w := call(h, "GET", "/api/settings", "", "Sec-Fetch-Site", site); w.Code != code {
+			t.Errorf("%q: %d", site, w.Code)
 		}
 	}
-	if w := call(h, "GET", "/healthz", ""); w.Code != 200 {
+	if w := call(h, "GET", "/healthz", "", "User", "", "Host", "anything"); w.Code != 200 {
 		t.Error("healthz", w.Code)
+	}
+	if w := call(h, "GET", "/healthz", "", "RemoteAddr", "172.18.0.1:4000"); w.Code != 404 {
+		t.Error("healthz from outside", w.Code)
 	}
 }
 

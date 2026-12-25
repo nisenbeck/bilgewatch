@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
@@ -12,8 +11,8 @@ import (
 	"io/fs"
 	"log"
 	"maps"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -102,18 +101,31 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("GET /api/audit", handle(a.getAudit))
 	api.HandleFunc("GET /api/settings", handle(a.getSettings))
 	api.HandleFunc("PUT /api/settings", a.change("Settings changed", a.putSettings))
+	api.HandleFunc("GET /api/users", a.adminOnly(a.getUsers))
+	api.HandleFunc("POST /api/users", a.change("User added", a.postUser))
+	api.HandleFunc("PATCH /api/users/{id}", a.change("Role changed", a.patchUser))
+	api.HandleFunc("POST /api/users/{id}/code", a.change("Password reset", a.postUserCode))
+	api.HandleFunc("DELETE /api/users/{id}", a.change("User deleted", a.deleteUser))
+	// Each user can use these two, but only for the own session and the own password.
+	api.HandleFunc("POST /api/logout", handle(a.postLogout))
+	api.HandleFunc("POST /api/password", handle(a.postPassword))
 	api.Handle("GET /", http.FileServerFS(static))
 
 	csrf := http.NewCrossOriginProtection()
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		// Only the health check in the container uses this address.
+		if ip, err := netip.ParseAddrPort(r.RemoteAddr); err != nil || !ip.Addr().Unmap().IsLoopback() {
+			http.NotFound(w, r)
+			return
+		}
 		if err := a.db.Ping(); err != nil {
 			http.Error(w, "database", 503)
 			return
 		}
 		io.WriteString(w, "ok")
 	})
-	root.Handle("/", a.hostCheck(csrf.Handler(api)))
+	root.Handle("/", a.hostCheck(csrf.Handler(a.login(static, api))))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -130,36 +142,20 @@ func (a *App) routes(static fs.FS) http.Handler {
 	})
 }
 
-// hostCheck stops DNS rebinding. Without a login, a web page could otherwise
-// read this service through the browser of a user.
+// hostCheck stops DNS rebinding, and it refuses requests that a different web page starts.
 func (a *App) hostCheck(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := strings.ToLower(r.Host)
-		if hh, _, err := net.SplitHostPort(h); err == nil {
-			h = hh
-		}
-		h = strings.Trim(h, "[]")
-		if h != "localhost" && h != "127.0.0.1" && h != "::1" && !slices.Contains(a.cfg.AllowedHosts, h) && !slices.Contains(a.cfg.AllowedHosts, "*") {
+		if h := hostOf(r); !isLocal(h) && !slices.Contains(a.cfg.AllowedHosts, h) && !slices.Contains(a.cfg.AllowedHosts, "*") {
 			http.Error(w, "The host name "+strconv.Quote(h)+" is not permitted. Add it to ALLOWED_HOSTS in the .env file.", http.StatusMisdirectedRequest)
 			return
 		}
-		// With this setting, a local user cannot go around the login of the reverse proxy.
-		if s := a.cfg.ProxySecret; s != "" && subtle.ConstantTimeCompare([]byte(s), []byte(r.Header.Get("X-Proxy-Secret"))) != 1 {
-			http.Error(w, "Open this page through the reverse proxy.", http.StatusForbidden)
-			return
-		}
-		// A different web page must not start work here, also not with a GET request.
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		// Some GET requests start work, for example at a registry. Only this page can start them.
+		if s := r.Header.Get("Sec-Fetch-Site"); strings.HasPrefix(r.URL.Path, "/api/") && s != "" && s != "same-origin" && s != "none" {
 			http.Error(w, "A request from a different site is not permitted.", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (a *App) user(r *http.Request) string {
-	u := r.Header.Get(a.cfg.UserHeader)
-	return u[:min(len(u), 200)]
 }
 
 func pathID(r *http.Request) (int64, error) {
@@ -204,8 +200,6 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	queue["running"] = cur
 	queue["user"] = a.user(r)
 	queue["admin"] = a.isAdmin(r)
-	queue["roles"] = a.cfg.Roles
-	queue["proxy_secret"] = a.cfg.ProxySecret != ""
 	if queue["hosts"], err = rows(a.db, "SELECT id,name FROM hosts WHERE accepted_at>0 ORDER BY name"); err != nil {
 		return nil, err
 	}

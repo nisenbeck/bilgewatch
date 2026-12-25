@@ -23,8 +23,8 @@ import (
 	"time"
 )
 
-// The ingest is a separate container. It is the only part of Bilgewatch that computers without the SSO
-// can reach. It has no database, no Docker and no logins. It examines each package list and puts it into
+// The ingest is a separate container with its own port. Other computers can reach it, but not the web interface.
+// It has no database, no Docker and no logins. It examines each package list and puts it into
 // a folder. Bilgewatch reads the folder and does not trust it. In the other direction, Bilgewatch writes
 // one file with the hashes of the tokens, and the ingest can only read this file.
 

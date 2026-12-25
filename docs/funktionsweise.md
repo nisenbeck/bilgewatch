@@ -10,9 +10,8 @@ flowchart LR
 
     subgraph host["Server mit Bilgewatch"]
         nginx["nginx"]
-        sso["SSO"]
         subgraph compose["Docker Compose"]
-            bw["bilgewatch<br/>Oberfläche, Scans, Datenbank"]
+            bw["bilgewatch<br/>Login, Oberfläche, Scans, Datenbank"]
             agents["agents<br/>Annahme der Berichte"]
             local["local-agent"]
             proxy["docker-proxy<br/>nur lesende Abfragen"]
@@ -32,9 +31,8 @@ flowchart LR
 
     internet(["Schwachstellendaten,<br/>Registries"])
 
-    nginx -- "fragt bei jedem Aufruf" --> sso
-    nginx -- "Oberfläche, mit SSO" --> bw
-    nginx -- "Adresse der Agenten, ohne SSO" --> agents
+    nginx -- "Port 8088, eigener Login" --> bw
+    nginx -- "Port 8089, Token je Server" --> agents
     agents -- "Dateien im gemeinsamen Ordner" --> bw
     local -- "Dateien im gemeinsamen Ordner" --> bw
     local --> proxy --> docker
@@ -50,11 +48,32 @@ Die Pfeile zeigen, wer die Verbindung aufbaut oder die Daten weitergibt. Von Bil
 
 | Dienst | Aufgabe | Zugriff |
 |---|---|---|
-| `bilgewatch` | Oberfläche, Vergleich mit den Schwachstellendaten, Datenbank | Internet, eigene Daten. Kein Docker, keine Dateien des Servers |
+| `bilgewatch` | Anmeldung, Oberfläche, Vergleich mit den Schwachstellendaten, Datenbank | Internet, eigene Daten. Kein Docker, keine Dateien des Servers |
 | `local-agent` | Liest den eigenen Server ein | Docker nur über den Proxy, Paketdaten, `/usr/local` und `/opt` nur lesend |
 | `docker-proxy` | Lässt lesende Abfragen an Docker durch und entfernt Umgebungsvariablen | Docker-Socket, kein Netzwerk |
-| `agents` | Nimmt Berichte anderer Server an, prüft sie und legt sie ab | Als einziger ohne SSO erreichbar, keine Datenbank |
+| `agents` | Nimmt Berichte anderer Server an, prüft sie und legt sie ab | Eigener Port und eigenes Netz, keine Datenbank |
 | `backup` | Schreibt die Sicherungen | Ordner `backup/`, kein Netzwerk |
+
+## Anmeldung
+
+```mermaid
+sequenceDiagram
+    actor Admin
+    actor Neu as Neuer Benutzer
+    participant B as Bilgewatch
+
+    Admin->>B: Benutzer anlegen, auf der Seite Users oder mit dem Befehl "admin"
+    B-->>Admin: Link mit Einmalcode, 24 Stunden gültig
+    Admin->>Neu: Link weitergeben
+    Neu->>B: Code und eigenes Passwort
+    B-->>Neu: Sitzungs-Cookie
+    loop jede Anfrage
+        Neu->>B: Cookie
+        B->>B: Sitzung und Rolle prüfen
+    end
+```
+
+Den ersten Admin legt der Befehl auf dem Server an, denn eine Seite zur Ersteinrichtung gibt es nicht. Ein vergessenes Passwort ersetzt man auf demselben Weg. Rollen gelten ab der nächsten Anfrage, eine neue Anmeldung ist nicht nötig.
 
 ## Vom Paket zum Finding
 
@@ -133,7 +152,7 @@ Die Prüfung der Paketquellen setzt aktuelle Paketlisten voraus. Fehlen sie oder
 
 | Ort | Inhalt |
 |---|---|
-| Volume `data` | Datenbank mit Findings, Einstellungen und Protokoll, letzte Berichte aller Server, Registry-Zugänge, Schwachstellendaten |
+| Volume `data` | Datenbank mit Findings, Einstellungen und Protokoll, letzte Berichte aller Server, Registry-Zugänge, Benutzer und Sitzungen in einer eigenen Datei, Schwachstellendaten |
 | Volume `local-in` | Berichte des lokalen Agenten, bis Bilgewatch sie abholt |
 | Volume `agent-in` | Berichte anderer Server, bis Bilgewatch sie abholt |
 | Volume `agent-auth` | Prüfsummen der gültigen Codes und Tokens |

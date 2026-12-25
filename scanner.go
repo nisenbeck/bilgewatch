@@ -28,6 +28,9 @@ type App struct {
 	db   *sql.DB
 	wake chan struct{}
 
+	users *sql.DB // The users and their sessions.
+	tries limiter
+
 	mu            sync.Mutex
 	currentID     int64
 	cancelCurrent context.CancelFunc

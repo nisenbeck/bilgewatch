@@ -23,10 +23,9 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, UserHeader, DockerConfig, ProxySecret, BackupDir, BackupSocket, AgentURL, AgentIn, AgentAuth, LocalIn string
-	AllowedHosts                                                                                                                                                     []string
-	Admins                                                                                                                                                           []string
-	Feeds, Roles                                                                                                                                                     bool
+	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, DockerConfig, BackupDir, BackupSocket, AgentURL, AgentIn, AgentAuth, LocalIn string
+	AllowedHosts                                                                                                                            []string
+	Feeds                                                                                                                                   bool
 }
 
 func env(k, def string) string {
@@ -44,9 +43,7 @@ func loadConfig() Config {
 		HostRoot:     env("HOST_ROOT", "/host"),
 		HostLabel:    env("HOST_LABEL", "docker-host"),
 		DockerHost:   env("DOCKER_HOST", "unix:///var/run/docker.sock"),
-		UserHeader:   env("USER_HEADER", "X-Forwarded-User"),
 		DockerConfig: os.Getenv("DOCKER_CONFIG"),
-		ProxySecret:  env("PROXY_SECRET", ""),
 		BackupDir:    env("BACKUP_DIR", "/backup"),
 		BackupSocket: env("BACKUP_SOCKET", "/run/backup/backup.sock"),
 		AgentURL:     strings.TrimRight(env("AGENT_URL", ""), "/"),
@@ -60,13 +57,6 @@ func loadConfig() Config {
 			c.AllowedHosts = append(c.AllowedHosts, h)
 		}
 	}
-	// ADMINS="," has no name in it. Then nobody is an admin, because the roles are on.
-	for _, u := range strings.Split(env("ADMINS", ""), ",") {
-		if u = strings.TrimSpace(u); u != "" {
-			c.Admins = append(c.Admins, u)
-		}
-	}
-	c.Roles = env("ADMINS", "") != ""
 	return c
 }
 
@@ -101,6 +91,8 @@ func main() {
 		err = runLocal(ctx, c, c.LocalIn)
 	case "restore":
 		err = restoreCommand(loadConfig(), os.Args[2:], os.Stdout, stopMain)
+	case "admin":
+		err = adminCommand(loadConfig(), os.Args[2:], os.Stdout)
 	case "healthcheck":
 		err = healthcheck(loadConfig())
 	default:
@@ -159,10 +151,15 @@ func serve(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer db.Close()
+	users, err := openUsers(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer users.Close()
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	app := &App{cfg: cfg, db: db, wake: make(chan struct{}, 1)}
+	app := &App{cfg: cfg, db: db, users: users, wake: make(chan struct{}, 1)}
 	app.cleanGrype()
 	if err := app.recoverScans(); err != nil {
 		return err
@@ -211,19 +208,14 @@ func serve(ctx context.Context, cfg Config) error {
 	}
 
 	static, _ := fs.Sub(webFS, "web")
-	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(static), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(static), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(sctx)
 	}()
-	switch {
-	case !cfg.Roles:
-		log.Print("ADMINS is not set: each user can change everything")
-	case cfg.ProxySecret == "":
-		log.Print("PROXY_SECRET is not set: local programs can send the name of an admin")
-	}
+	app.warnWithoutAdmin()
 	log.Printf("bilgewatch listens on %s", cfg.Listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"slices"
 )
 
 // The audit log shows who changed what. The web interface can only read it.
@@ -62,11 +61,6 @@ func (a *App) adminOnly(f handler) http.HandlerFunc {
 		}
 		return f(w, r)
 	})
-}
-
-// isAdmin is true for all users if ADMINS is not set.
-func (a *App) isAdmin(r *http.Request) bool {
-	return !a.cfg.Roles || slices.Contains(a.cfg.Admins, a.user(r))
 }
 
 // audit also writes to the container log. A person who can change the database cannot change that copy.

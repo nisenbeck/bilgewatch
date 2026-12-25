@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Bilgewatch</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="login.js" type="module"></script>
+</head>
+<body class="login">
+<main>
+  <div class="brand"><span class="lad" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Bilgewatch</div>
+  <form id="login" class="form">
+    <h1>Sign in</h1>
+    <label class="f">User name<input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required autofocus></label>
+    <label class="f">Password<input name="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+    <p class="bad" role="alert"></p>
+    <div><button class="p">Sign in</button></div>
+    <p class="m">Do you have a one-time code? <a href="#code=">Set your password</a>. An admin can make a new code for you.</p>
+  </form>
+  <form id="code" class="form" hidden>
+    <h1>Set your password</h1>
+    <label class="f">One-time code<input name="code" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" required></label>
+    <label class="f">New password, at least 15 characters<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="200" required></label>
+    <label class="f">New password again<input name="again" type="password" autocomplete="new-password" maxlength="200" required></label>
+    <p class="bad" role="alert"></p>
+    <div><button class="p">Save and sign in</button></div>
+    <p class="m"><a href="#">Back to the sign-in</a></p>
+  </form>
+  <noscript><p>This page needs JavaScript.</p></noscript>
+</main>
+</body>
+</html>

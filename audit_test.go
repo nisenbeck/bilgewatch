@@ -22,12 +22,13 @@ func TestEachWriteRouteNeedsAnAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, h := testApp(t)
-	a.cfg.Roles, a.cfg.Admins = true, []string{"nico"}
+	_, h := testApp(t)
+	// These are for the own account of each user.
+	own := map[string]bool{"/api/logout": true, "/api/password": true}
 	n := 0
 	for _, m := range regexp.MustCompile(`(?m)api\.Handle(?:Func)?\("([A-Z]+ )?(/[^"]*)", (.*)$`).FindAllStringSubmatch(string(src), -1) {
 		method := strings.TrimSpace(m[1])
-		if method == "GET" {
+		if method == "GET" || own[m[2]] {
 			continue
 		}
 		n++
@@ -35,23 +36,23 @@ func TestEachWriteRouteNeedsAnAdmin(t *testing.T) {
 			t.Errorf("%s does not use a.change", m[0])
 		}
 		path := strings.NewReplacer("{id}", "1", "{host}", "ghcr.io").Replace(m[2])
-		for _, user := range []string{"", "guest", "Nico", "nico,guest", "nico2"} {
-			if w := call(h, method, path, "{}", "X-Forwarded-User", user); w.Code != 403 {
+		for user, code := range map[string]int{"": 401, "guest": 403, "Nico": 401, "nico2": 401} {
+			if w := call(h, method, path, "{}", "User", user); w.Code != code {
 				t.Errorf("%s %s as %q: %d", method, path, user, w.Code)
 			}
 		}
-		if w := call(h, method, path, "{}", "X-Forwarded-User", "nico"); w.Code == 403 {
+		if w := call(h, method, path, "{}"); w.Code == 403 {
 			t.Errorf("%s %s refuses the admin", method, path)
 		}
 	}
-	if n != 16 {
+	if n != 20 {
 		t.Errorf("%d write routes", n)
 	}
-	if w := call(h, "GET", "/api/tags?ref=x", "", "X-Forwarded-User", "guest"); w.Code != 403 {
+	if w := call(h, "GET", "/api/tags?ref=x", "", "User", "guest"); w.Code != 403 {
 		t.Error("tags:", w.Code)
 	}
 	for _, p := range []string{"targets", "ignores", "audit", "settings", "exclusions"} {
-		if w := call(h, "GET", "/api/"+p, "", "X-Forwarded-User", "guest"); w.Code != 200 {
+		if w := call(h, "GET", "/api/"+p, "", "User", "guest"); w.Code != 200 {
 			t.Errorf("a reader cannot read %s: %d", p, w.Code)
 		}
 	}
@@ -67,29 +68,12 @@ func TestRemovedRoutes(t *testing.T) {
 	}
 }
 
-func TestAdminsSetting(t *testing.T) {
-	for v, want := range map[string]struct {
-		roles bool
-		n     int
-	}{"": {false, 0}, "  ": {false, 0}, ",": {true, 0}, "nico, anna ,": {true, 2}} {
-		t.Setenv("ADMINS", v)
-		if c := loadConfig(); c.Roles != want.roles || len(c.Admins) != want.n {
-			t.Errorf("%q: %v %q", v, c.Roles, c.Admins)
-		}
-	}
-	// ADMINS="," must not make each user an admin, and also not a request without a name.
-	a := &App{cfg: Config{Roles: true, UserHeader: "X-Forwarded-User"}, db: nil}
-	if w := call(a.change("x", nil), "POST", "/", ""); w.Code != 403 {
-		t.Error(w.Code)
-	}
-}
-
 func TestAuditLog(t *testing.T) {
 	a, h := testApp(t)
 	a.db.Exec("INSERT INTO targets(id,kind,name,first_seen,last_seen,enabled) VALUES(1,'image','app:1',1,1,1),(2,'image','old:1',1,1,1)")
 	do := func(method, path, body string, code int) {
 		t.Helper()
-		if w := call(h, method, path, body, "X-Forwarded-User", "nico"); w.Code != code {
+		if w := call(h, method, path, body); w.Code != code {
 			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
 		}
 	}

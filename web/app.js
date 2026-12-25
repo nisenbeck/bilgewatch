@@ -13,18 +13,21 @@ function h(tag, props, ...kids) {
   return e;
 }
 
+// After the sign-in, the login page opens the same page again.
+const toLogin = (page) => location.replace('login' + page);
 async function api(path, method = 'GET', body) {
   const down = () => Object.assign(new Error('Bilgewatch does not answer now. Try again in some seconds.'), { down: true });
   const r = await fetch('api/' + path, { method, body: body && JSON.stringify(body) }).catch(() => { throw down(); });
   if ([502, 503, 504].includes(r.status) && !(r.headers.get('content-type') || '').includes('json')) throw down(); // The answer is from the reverse proxy.
   const type = r.headers.get('content-type') || '';
+  if (r.status === 401 && type.includes('json')) { toLogin(location.hash); throw new Error('The session is too old. Sign in again.'); }
   if (!type.includes('json')) throw new Error(r.redirected || r.ok ? 'The session is not valid. Load the page again.' : (await r.text()).slice(0, 300) || r.statusText);
   const j = await r.json();
   if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status });
   return j;
 }
 // The server refuses each change from a user who is not an admin. The interface only hides the controls.
-let me = { admin: false, roles: true };
+let me = { admin: false };
 // A dialog with new content removes this element from the page, so $('toast') does not always find it.
 const toastBox = $('toast'), modal = () => $('drawer').matches(':modal');
 let toastTimer;
@@ -75,10 +78,10 @@ const usage = (t) => [hostTag(t), t.running ? tag('Running', 'good') : t.kind ==
   t.exposed ? tag('Open to network', 'bad', 'Other computers can open a port of a running container, or you marked the container as public') : null];
 // A button that deletes something always looks the same, and it asks first.
 const deleteBtn = (question, f) => h('button', { class: 'del', onclick: act(async () => { if (confirm(question)) await f(); }) }, 'Delete');
-const copyBtn = (get) => h('button', { onclick: act(async () => {
+const copyBtn = (get, done = 'The command is in the clipboard.') => h('button', { onclick: act(async () => {
   const text = get();
   if (!text) { toast('Select one or more entries first.'); return; }
-  try { await navigator.clipboard.writeText(text); toast('The command is in the clipboard.'); } catch { toast('The browser does not permit the copy. Select the text and copy it.'); }
+  try { await navigator.clipboard.writeText(text); toast(done); } catch { toast('The browser does not permit the copy. Select the text and copy it.'); }
 }) }, 'Copy');
 // The scope applies to all pages. Findings of images without a container are usually not urgent.
 const scope = { get value() { return localStorage.getItem('scope') === 'all' ? 'all' : 'in_use'; }, set value(v) { localStorage.setItem('scope', v); render(); poll(); } };
@@ -1295,7 +1298,7 @@ async function addHost() {
   const dlg = dialog('Add a host', h('p', {}, 'Start this command on the other server. It loads the agent, examines its checksum and installs it. The agent finds Docker automatically. If you are root and there is no sudo, remove the word "sudo".'),
     h('div', { class: 'card cmd-card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Command'), h('span', { class: 'sp' }), copyBtn(() => c.command)), h('pre', { class: 'cmdbox mono' }, c.command)),
     h('p', { class: 'm' }, `The code is valid one time, until ${new Date(c.until * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. After the installation, you must accept the host here.`), state);
-  for (let last = false; !last;) { // Each request counts for the limit of the SSO.
+  for (let last = false; !last;) {
     last = Date.now() / 1000 > c.until + 6; // A registration in the last second also counts.
     await new Promise((r) => setTimeout(r, 6000));
     if (!dlg.open || !state.isConnected) return;
@@ -1363,6 +1366,36 @@ async function audit() {
     ], items, { id: 'audit', empty: 'No entries.' }))];
 }
 
+// ---- Users ----
+const ROLE = { admin: 'Admin', reader: 'Read only' };
+async function users() {
+  if (!me.admin) return [head('Users'), h('p', {}, 'Only an admin can see the users.')];
+  const items = await api('users');
+  const role = (x) => h('select', { 'aria-label': 'Role of ' + x.name, onchange: act(async (e) => { try { await api('users/' + x.id, 'PATCH', { role: e.target.value }); toast(`${x.name} has the role "${ROLE[e.target.value]}" now.`); } finally { render(); } }) }, Object.entries(ROLE).map(([v, l]) => h('option', { value: v, selected: x.role === v }, l)));
+  const reset = act(async (e) => { const x = e.currentTarget.user; if (confirm(`Reset the password of ${x.name}? The old password and all sessions end immediately.`)) showCode(await api(`users/${x.id}/code`, 'POST')); });
+  return [head('Users', h('button', { class: 'p', onclick: addUser }, 'Add user')), h('p', { class: 'sub' }, 'An admin can change everything. A user with the role "Read only" sees all pages, but cannot make changes.'),
+    h('div', { class: 'card' }, table([
+      { h: 'User', s: (x) => x.name, f: (x) => [h('b', {}, x.name), h('div', { class: 'm' }, x.name === me.user ? 'Your account' : x.ready ? null : x.code_until * 1000 > Date.now() ? 'Waits for a password. The code is valid until ' + time(x.code_until) : 'No password. The code is too old')] },
+      { h: 'Role', s: (x) => x.role, f: (x) => x.name === me.user ? ROLE[x.role] : role(x) },
+      { h: 'Last sign-in', desc: 1, s: (x) => x.last_login || null, f: (x) => ago(x.last_login) },
+      { h: 'Added', s: (x) => x.created_at, f: (x) => [day(x.created_at), h('div', { class: 'm' }, x.created_by)] },
+      { h: '', c: 'do keep', f: (x) => { if (x.name === me.user) return null; const b = h('button', { onclick: reset }, x.ready ? 'Reset' : 'New code'); b.user = x; if (x.ready) b.title = 'Reset the password'; return h('div', { class: 'acts' }, b, deleteBtn(`Delete the user ${x.name}? All sessions of this user end immediately.`, async () => { await api('users/' + x.id, 'DELETE'); toast('The user is deleted.'); render(); })); } },
+    ], items, { id: 'users' }))];
+}
+function addUser() {
+  const name = h('input', { required: true, maxlength: 64, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }), role = h('select', {}, h('option', { value: 'reader' }, ROLE.reader), h('option', { value: 'admin' }, ROLE.admin));
+  const save = act(async () => showCode(await api('users', 'POST', { name: name.value, role: role.value })));
+  dialog('Add a user', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); save(); } }, h('label', { class: 'f' }, 'User name', name), h('label', { class: 'f' }, 'Role', role),
+    h('p', { class: 'm', style: 'margin:0' }, 'Bilgewatch makes a link for the user. The user sets the password there.'), h('div', {}, h('button', { class: 'p' }, 'Add the user'))));
+}
+function showCode(c) {
+  const link = new URL('login#code=' + c.code, location.href.split('#')[0]).href;
+  dialog('Link for ' + c.name, h('p', {}, `Send this link to ${c.name} on a safe way. Each person with the link can set the password and sign in as this user.`),
+    h('div', { class: 'card cmd-card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Link'), h('span', { class: 'sp' }), copyBtn(() => link, 'The link is in the clipboard.')), h('pre', { class: 'cmdbox mono' }, link)),
+    h('p', { class: 'm' }, `The link is valid one time, until ${time(c.until)}. Bilgewatch cannot show it again.`));
+  render();
+}
+
 // ---- Settings ----
 // ---- Third-party tools ----
 async function tools() {
@@ -1399,18 +1432,22 @@ async function settings() {
     chk('check_updates', 'Look for newer images and versions'), chk('scan_upgrades', 'Scan the newer versions of images that are in use and end of life'),
     me.admin && h('div', {}, h('button', { class: 'p' }, 'Save')));
   if (!me.admin) for (const e of form.elements) e.disabled = true;
-  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), h('div', { class: 'grid', style: 'margin:0;align-content:start' }, accessCard(), await registryCard(), await backupCard()))];
+  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), h('div', { class: 'grid', style: 'margin:0;align-content:start' }, accountCard(), await registryCard(), await backupCard()))];
 }
-function accessCard() {
-  return h('div', { class: 'card' }, h('h2', {}, 'Access'), h('p', {}, !me.roles ? 'Roles are off: each user can change everything. To change this, set ADMINS in the .env file.'
-    : me.admin ? 'You are an admin and can change everything. All other users can only read.' : 'You can read everything, but only an admin can make changes.'),
-  me.roles && !me.proxy_secret ? h('div', { class: 'note bad' }, 'PROXY_SECRET is not set. A program on this server can send the name of an admin.') : null,
-  h('a', { href: '#/audit' }, 'Show the audit log'));
+function accountCard() {
+  const old = h('input', { type: 'password', required: true, autocomplete: 'current-password', maxlength: 200 }), pass = h('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: 15, maxlength: 200 }), again = h('input', { type: 'password', required: true, autocomplete: 'new-password', maxlength: 200 });
+  const save = act(async () => {
+    if (pass.value !== again.value) throw new Error('The two passwords are different.');
+    await api('password', 'POST', { old: old.value, new: pass.value }); form.reset(); toast('The password is changed. All your other sessions are closed.');
+  });
+  const form = h('form', { class: 'form', id: 'account', onsubmit: (e) => { e.preventDefault(); save(); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }),
+    h('label', { class: 'f' }, 'Present password', old), h('label', { class: 'f' }, 'New password, at least 15 characters', pass), h('label', { class: 'f' }, 'New password again', again), h('div', {}, h('button', {}, 'Change the password')));
+  return h('div', { class: 'card' }, h('h2', {}, 'Your account'), h('p', {}, h('b', {}, me.user), me.admin ? '. You are an admin and can change everything.' : '. You can read everything, but only an admin can make changes.'), form);
 }
 async function backupCard() {
   const b = await api('backups');
   return h('div', { class: 'card' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, 'Backup'), h('span', { class: 'sp' }), me.admin && b.on && b.ready ? h('button', { onclick: act(async () => { await api('backups', 'POST'); toast('The backup is ready.'); render(); }) }, 'Back up now') : null),
-    h('p', { class: 'm' }, !b.on ? 'Backups are off (BACKUP_DIR=off).' : !b.ready ? 'The backup folder is not available. Examine the volumes in docker-compose.yml.' : `Bilgewatch makes one backup each day and keeps the last ${b.keep} days. A backup contains exceptions, settings, findings and history, but no registry logins.`),
+    h('p', { class: 'm' }, !b.on ? 'Backups are off (BACKUP_DIR=off).' : !b.ready ? 'The backup folder is not available. Examine the volumes in docker-compose.yml.' : `Bilgewatch makes one backup each day and keeps the last ${b.keep} days. A backup contains exceptions, settings, findings and history, but no registry logins and no users.`),
     b.on && b.ready ? table([{ h: 'Date', f: (x) => time(x.time) }, { h: 'Size', n: 1, f: (x) => size(x.size) }], b.items, { id: 'backup', empty: 'No backup yet.' }) : null,
     b.on && b.ready && b.items.length ? [h('p', { class: 'm', style: 'margin:12px 0 4px' }, 'You can restore a backup only on the server, in the folder of docker-compose.yml:'), h('pre', { class: 'cmdbox mono' }, `docker compose exec bilgewatch bilgewatch restore ${b.items[0].name}`)] : null);
 }
@@ -1438,9 +1475,10 @@ async function registryCard() {
 }
 
 // ---- Shell ----
+// The third value is true for the pages that only an admin can open.
 const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['packages', 'Packages'], ['cis', 'Benchmark']]],
-  ['Records', [['report', 'Report'], ['scans', 'Scans'], ['compare', 'Compare'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['tools', 'Third-party tools'], ['settings', 'Settings']]]];
-const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, tools, settings };
+  ['Records', [['report', 'Report'], ['scans', 'Scans'], ['compare', 'Compare'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['tools', 'Third-party tools'], ['users', 'Users', true], ['settings', 'Settings']]]];
+const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, tools, users, settings };
 // The pages that use the host filter
 const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
 const menuNumbers = () => { for (const a of $('nav').querySelectorAll('a')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; } };
@@ -1449,7 +1487,7 @@ async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
   // New elements would lose the focus of the keyboard.
   if (!$('nav').firstChild) {
-    $('nav').append(...NAV.flatMap(([g, items]) => [g && h('div', {}, g), ...items.map(([k, l]) => h('a', { href: k === 'dashboard' ? '#/' : '#/' + k, 'data-page': k }, l))]).filter(Boolean));
+    $('nav').append(...NAV.flatMap(([g, items]) => [g && h('div', {}, g), ...items.filter(([, , admin]) => !admin || me.admin).map(([k, l]) => h('a', { href: k === 'dashboard' ? '#/' : '#/' + k, 'data-page': k }, l))]).filter(Boolean));
     $('scope').append(...[['in_use', 'In use'], ['all', 'All']].map(([v, l]) => h('button', { value: v, onclick: () => { scope.value = v; } }, l)));
     menuNumbers();
   }
@@ -1486,7 +1524,7 @@ async function render() {
 }
 
 let lastFinished, wasBusy, timer;
-// Behind an SSO proxy, each request is also a request to the SSO, and this can have a limit for each
+// A reverse proxy can have a limit for each
 // hour. For this reason a page asks rarely when no scan runs, and a hidden page does not ask.
 async function poll() {
   clearTimeout(timer);
@@ -1503,8 +1541,9 @@ async function poll() {
       s.next_run && !cur ? h('p', {}, 'Next rescan: ' + time(s.next_run)) : null,
       s.db_updated ? h('p', {}, 'Vulnerability data: ' + ago(s.db_updated)) : null,
       s.problems.length ? h('p', {}, h('a', { href: '#/', class: 'link' }, `${count(s.problems.length, 'problem')} to check`)) : null,
-      s.feeds_error ? h('p', { title: s.feeds_error }, 'The threat data update failed.') : null,
-      s.user ? h('p', {}, s.user, s.roles && !s.admin ? ' (read only)' : '') : null].filter(Boolean));
+      s.feeds_error ? h('p', { title: s.feeds_error }, 'The threat data update failed.') : null].filter(Boolean));
+    if ($('me').dataset.key !== s.user + s.admin) $('me').replaceChildren(h('span', {}, s.user, s.admin ? '' : ' (read only)'), h('button', { onclick: act(async () => { await api('logout', 'POST'); toLogin(''); }) }, 'Sign out'));
+    $('me').dataset.key = s.user + s.admin;
     const changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== cur?.id);
     lastFinished = s.last_finished; wasBusy = cur?.id;
     const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
