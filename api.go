@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -99,6 +98,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("PATCH /api/hosts/{id}", a.change("Host changed", a.patchHost))
 	api.HandleFunc("PUT /api/hosts/{id}/rating", a.change("Host rated", a.putRating))
 	api.HandleFunc("DELETE /api/hosts/{id}", a.change("Host deleted", a.deleteHost))
+	api.HandleFunc("GET /api/tools", handle(a.getTools))
 	api.HandleFunc("GET /api/audit", handle(a.getAudit))
 	api.HandleFunc("GET /api/settings", handle(a.getSettings))
 	api.HandleFunc("PUT /api/settings", a.change("Settings changed", a.putSettings))
@@ -215,9 +215,8 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if n := a.nextFullRun(); !n.IsZero() {
 		queue["next_run"] = n.Unix()
 	}
-	var meta struct{ UpdatedAt time.Time }
-	if b, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "cache/db/metadata.json")); err == nil && json.Unmarshal(b, &meta) == nil {
-		queue["db_updated"] = meta.UpdatedAt.Unix()
+	if t := a.trivyData(); t > 0 {
+		queue["db_updated"] = t
 	}
 	updated, _ := queue["db_updated"].(int64)
 	if queue["problems"], err = a.problems(updated); err != nil {
@@ -301,7 +300,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	many("split", "SELECT CASE WHEN f.fixed='' AND f.class='vuln' THEN 'no' WHEN "+upstream+" THEN 'upstream' ELSE 'can' END fix,"+sevCount+fromOpen+open+scope+" GROUP BY 1 ORDER BY 1")
 	one("resolved", "SELECT COUNT(*) n"+fromOpen+"AND f.resolved_at>=unixepoch()-7*86400"+scope)
 	one("targets", "SELECT COUNT(*) total,COUNT(CASE WHEN last_scan_at>0 THEN 1 END) scanned,COUNT(CASE WHEN "+eolPast+" THEN 1 END) eol,COUNT(CASE WHEN "+eolSoon+" THEN 1 END) eol_soon,COUNT(CASE WHEN t.update_state='available' THEN 1 END) updates,COUNT(CASE WHEN "+abandoned+" THEN 1 END) abandoned,COUNT(CASE WHEN t.wanted_image<>'' THEN 1 END) stale,COUNT(CASE WHEN t.exposed=1 THEN 1 END) exposed,COUNT(CASE WHEN last_error<>'' THEN 1 END) failed,COUNT(CASE WHEN "+unchecked+" THEN 1 END) unchecked,COUNT(CASE WHEN running>0 THEN 1 END) running FROM targets t WHERE present=1 AND enabled=1"+scope)
-	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,NOT MAX("+remote+") local,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
+	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,NOT MAX("+remote+") local,MAX("+newlyUrgent+") newly,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,local,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
 	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
@@ -497,6 +496,8 @@ func filter(q url.Values) (string, []any, error) {
 		w += open + "AND " + isNew
 	case "resolved":
 		w += " AND f.resolved_at>0"
+	case "urgent":
+		w += open + "AND " + newlyUrgent
 	case "ignored":
 		w += " AND f.resolved_at=0 AND f.ignore_id<>0"
 	default:
@@ -697,7 +698,7 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	v["refs"] = json.RawMessage(v["refs"].(string))
-	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.os,t.image_name,t.containers,t.project,t.service,t.workdir,t.origin,t.update_state,l.idx layer_idx,l.command layer_command
+	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,(SELECT u.at FROM urgent_since u WHERE u.finding_id=f.id) urgent_at,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.os,t.image_name,t.containers,t.project,t.service,t.workdir,t.origin,t.update_state,l.idx layer_idx,l.command layer_command
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
 		GROUP BY f.id ORDER BY t.exposed DESC,t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
 	if err != nil {

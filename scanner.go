@@ -206,7 +206,7 @@ func (a *App) recoverScans() error {
 }
 
 // engine changes when a new version of this program finds more. All targets then get a new scan.
-const engine = "4"
+const engine = "5"
 
 func (a *App) scheduler(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
@@ -315,7 +315,10 @@ func applyIgnores(x execer) error {
 	_, err := x.Exec(`UPDATE findings SET ignore_id=n.v FROM (SELECT f.id fid, COALESCE((SELECT i.id FROM ignores i WHERE i.rule=f.rule
 		AND (i.pkg='' OR i.pkg=f.pkg) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND (i.expires_at=0 OR i.expires_at>?) LIMIT 1),0) v
 		FROM findings f WHERE f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores)) n WHERE findings.id=n.fid AND findings.ignore_id<>n.v`, now())
-	return err
+	if err != nil {
+		return err
+	}
+	return noteUrgent(x)
 }
 
 func (a *App) snapshot() error {

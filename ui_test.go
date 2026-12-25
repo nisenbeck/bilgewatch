@@ -216,6 +216,8 @@ func uiData(a *App) error {
 	add(exec("UPDATE targets SET note=? WHERE id=1", "3 CVEs of kernel packages that do not run are not in the findings. This command removes old kernels:\n$ apt-get autoremove --purge\n\nBilgewatch has no vulnerability data for these packages.\n- check-mk-agent 2.4.0p44-1\n- caddy 2.9.1"))
 	add(exec("INSERT INTO targets(id,kind,name,present,first_seen,last_seen,last_scan_at,sources) VALUES(13,'container','gone-1',0,?1,?2,?2,'runtime')", n-9*day, n-2*day))
 	add(applyIgnores(a.db))
+	add(exec("UPDATE urgent_since SET at=? WHERE finding_id IN(SELECT id FROM findings WHERE rule='CVE-2026-0002')", n-day)) // It became urgent yesterday.
+	add(exec(`INSERT INTO settings VALUES('tool_trivy','0.77.0'),('tool_syft','1.58.0'),('latest_trivy','{"tag_name":"0.77.0","published_at":"2026-12-01T00:00:00Z"}'),('latest_syft','{"tag_name":"1.59.0","published_at":"2026-12-20T00:00:00Z"}')`))
 	add(a.snapshot())
 	add(a.setSetting("last_full_run", fmt.Sprint(n-3600)))
 	return err

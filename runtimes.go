@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -484,20 +482,3 @@ func source(class, eco, rule string) string {
 }
 
 func csvHas(list, x string) bool { return slices.Contains(strings.Split(list, ","), x) }
-
-// syftVersion returns an empty string if Syft does not answer.
-func syftVersion(ctx context.Context) string {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "syft", "version", "--output", "json")
-	cmd.Env = append(os.Environ(), "SYFT_CHECK_FOR_APP_UPDATE=false")
-	b, err := cmd.Output()
-	var v struct{ Version string }
-	if err == nil {
-		err = json.Unmarshal(b, &v)
-	}
-	if err != nil {
-		log.Printf("version of Syft: %v", err)
-	}
-	return v.Version
-}

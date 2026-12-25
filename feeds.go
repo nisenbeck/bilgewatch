@@ -32,7 +32,8 @@ func (a *App) feedLoop(ctx context.Context) {
 		name   string
 		every  int64
 		update func(context.Context) error
-	}{{"threats", 20 * 3600, a.updateFeeds}, {"lifecycles", 20 * 3600, a.updateLifecycles}, {"malware", 3000, a.updateMalware}}
+	}{{"threats", 20 * 3600, a.updateFeeds}, {"lifecycles", 20 * 3600, a.updateLifecycles}, {"malware", 3000, a.updateMalware},
+		{"releases", 20 * 3600, func(ctx context.Context) error { return a.updateReleases(ctx, releasesURL) }}}
 	for {
 		var problems []string
 		for _, f := range feeds {
@@ -175,6 +176,9 @@ func (a *App) updateFeeds(ctx context.Context) error {
 		}
 	}
 	if _, err := tx.Exec("UPDATE rules SET kev=EXISTS(SELECT 1 FROM kev WHERE cve=rules.id),epss=COALESCE((SELECT score FROM epss WHERE cve=rules.id),0) WHERE class='vuln'"); err != nil {
+		return err
+	}
+	if err := noteUrgent(tx); err != nil {
 		return err
 	}
 	return tx.Commit()

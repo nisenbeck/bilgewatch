@@ -171,7 +171,7 @@ func serve(ctx context.Context, cfg Config) error {
 		return err
 	}
 	// A cached SBOM is only good for the Syft version that made it.
-	if v := syftVersion(ctx); v != "" && app.setting("syft_release") != v {
+	if v := toolVersion(ctx, "syft"); v != "" && app.setting("syft_release") != v {
 		if app.setting("syft_release") != "" {
 			old, _ := filepath.Glob(filepath.Join(cfg.DataDir, "sbom", "*.json"))
 			for _, f := range old {
@@ -182,6 +182,7 @@ func serve(ctx context.Context, cfg Config) error {
 			return err
 		}
 	}
+	go app.noteTools(ctx)
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); app.worker(ctx) }()
 	if err := app.startLocal(); err != nil {

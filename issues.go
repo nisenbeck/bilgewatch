@@ -42,8 +42,8 @@ const control = "(f.rule IN('CTR-001','CTR-002') OR f.rule IN('CTR-003','CTR-005
 // issueNumbers has one line for each target with open findings.
 const issueNumbers = `WITH g AS MATERIALIZED (SELECT f.target_id,
 	COUNT(CASE WHEN f.class='compromise' AND f.sev>=3 THEN 1 END) signs,MIN(CASE WHEN f.class='compromise' AND f.sev>=3 THEN f.first_seen END) signs_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.rule END) urgent,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.first_seen END) urgent_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.rule END) urgent_fix,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.first_seen END) urgent_fix_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.rule END) urgent,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN ` + urgentAt + ` END) urgent_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.rule END) urgent_fix,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN ` + urgentAt + ` END) urgent_fix_at,
 	COUNT(DISTINCT CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.rule END) critical,MIN(CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.first_seen END) critical_at,
 	COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,MIN(CASE WHEN f.class='secret' THEN f.first_seen END) secrets_at,
 	COUNT(CASE WHEN ` + control + ` THEN 1 END) control,MIN(CASE WHEN ` + control + ` THEN f.first_seen END) control_at,

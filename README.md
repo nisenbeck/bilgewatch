@@ -35,6 +35,7 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 | Report | Zusammenfassung für einen Host, ein Projekt oder alles, zum Drucken oder als PDF |
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
 | Exceptions | Akzeptierte Risiken und ausgeschlossene Ziele mit Begründung und Ablaufdatum |
+| Third-party tools | Version, Lizenz und Stand von Trivy, Syft, Grype und den Datenquellen |
 | Audit log | Wer hat wann was geändert? |
 
 Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM zum Herunterladen, wahlweise als CycloneDX oder SPDX. Sie enthält die Pakete von Trivy und die Programme, die nur Syft findet. Schwachstellen stehen nicht darin, dafür gibt es die Findings und ihren CSV-Export.
@@ -65,6 +66,8 @@ Issues werden bei jedem Aufruf aus den offenen Findings berechnet. Ein Update z�
 
 Führt die Distribution eine CVE nur als Medium, zählt sie trotzdem als dringend, wenn der allgemeine CVSS-Wert mindestens 9 beträgt und die Angriffswahrscheinlichkeit ab 10 % liegt.
 
+Ein älterer Fund kann später dringend werden, etwa wenn CISA die CVE in die Liste aufnimmt oder eine Ausnahme abläuft. Er trägt dann sieben Tage lang den Hinweis "Newly urgent" und lässt sich in den Findings danach filtern. Für Funde, die schon vor dem Update auf diese Version dringend waren, gilt der Tag ihres ersten Scans.
+
 ### Weg eines Angreifers
 
 In den Details einer CVE steht, über welchen Container ein Angreifer an das betroffene Paket kommt. Die rote Linie heißt, dass andere Rechner einen Port des Containers öffnen können. Bei der gestrichelten Linie ist der Port nur auf dem Server selbst offen, ein Reverse Proxy kann ihn trotzdem veröffentlichen. Bilgewatch liest die Regeln des Proxys nicht aus. Deshalb lässt sich pro Container festlegen, ob er öffentlich oder intern ist. Öffentliche Container zählen überall als "Open to network" und rücken unter "Act now" nach oben, interne nicht. Die Einstellung steht in den Details der CVE und auf der Seite des Containers.
@@ -73,7 +76,7 @@ Ob das Programm im Container das betroffene Paket wirklich verwendet, weiß Bilg
 
 ### Copy for AI
 
-Jedes Finding hat den Knopf "Copy for AI". Er kopiert es als Markdown, um es in Claude Code oder ein ähnliches Werkzeug einzufügen. Enthalten sind die Beschreibung und alle betroffenen Server, Images, Container, Compose-Projekte und Pakete, in der Zeile eines einzelnen Ziels nur dieses. Der Auftrag darin verlangt, nur lesend zu untersuchen, eine Lösung vorzuschlagen und erst nach ausdrücklicher Bestätigung etwas zu ändern.
+Jedes Finding und jedes Issue hat den Knopf "Copy for AI". Er kopiert es als Markdown, um es in Claude Code oder ein ähnliches Werkzeug einzufügen. Enthalten sind die Beschreibung und alle betroffenen Server, Images, Container, Compose-Projekte und Pakete, in der Zeile eines einzelnen Ziels nur dieses. Der Auftrag darin verlangt, nur lesend zu untersuchen, eine Lösung vorzuschlagen und erst nach ausdrücklicher Bestätigung etwas zu ändern.
 
 Das ist eine Anweisung, keine technische Sperre. Wer sichergehen will, startet das Werkzeug im Planungsmodus oder ohne Schreibrechte. Texte aus Images und Datenbanken könnten von einem Angreifer stammen, sie sind deshalb als Daten markiert. Mit dem Einfügen gehen Servernamen und Pfade an den Anbieter der KI.
 
@@ -291,6 +294,7 @@ Ausgehende Verbindungen:
 | mirror.gcr.io, ghcr.io | Trivy-Datenbanken |
 | grype.anchore.io | Grype-Datenbank |
 | cisa.gov, epss.empiricalsecurity.com, endoflife.date | Bedrohungsdaten und Support-Zeiträume |
+| api.github.com | Neueste Versionen von Trivy, Syft und Grype, nur als Anzeige |
 | raw.githubusercontent.com | offizielle Kopie der CISA-Liste, falls cisa.gov den Server abweist |
 | osv-vulnerabilities.storage.googleapis.com | Liste bösartiger Pakete |
 | Registries der vorhandenen Images | Suche nach neueren Images und Versionen, Scan von Registry-Images und Kandidaten |
