@@ -94,6 +94,7 @@ button.linkbtn{all:unset;color:var(--accent);cursor:pointer;text-decoration:unde
 .note{background:var(--ground);padding:12px 16px;margin-bottom:16px;overflow-wrap:anywhere}.note p{margin:0;max-width:95ch}
 .note.bad{color:inherit;font-weight:400;border-top:7px solid;border-image:repeating-linear-gradient(135deg,var(--s2) 0 6px,var(--ink) 6px 12px) 7}
 .note.filter{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.note.filter span{flex:1 1 200px}
+.issue{padding:18px 0!important}.issue h3{font-size:17px;font-weight:600;margin:0}.issue .head{margin:0 0 6px}.issue p{margin:0 0 8px}.issue .route{margin:12px 0 10px}
 .empty{color:var(--ink2);padding:18px 0}.card.empty{padding:14px 0 18px}
 .desc{white-space:pre-wrap;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:0}dt{color:var(--ink2)}dd{margin:0;overflow-wrap:anywhere}
 .cmdbox{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:190px;overflow:auto;background:var(--ground);padding:10px 12px}.cmd-card{margin-bottom:22px}.cmd-card .cmdbox+.head{margin-top:14px!important}code{background:var(--ground);padding:1px 4px}

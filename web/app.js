@@ -220,7 +220,7 @@ function fixTimeCard(s) {
   ], s.fix_times));
 }
 async function dashboard() {
-  const [s, { problems }, apt] = await Promise.all([api('summary' + view()), api('status'), api('updates')]), c = s.counts, t = s.targets;
+  const [s, { problems }, apt, top] = await Promise.all([api('summary' + view()), api('status'), api('updates'), api('issues' + view())]), c = s.counts, t = s.targets;
   const security = apt.filter((x) => onHost({ host_id: x.id })).map((x) => waiting(x).filter((u) => u.security).length).filter(Boolean);
   const unknown = apt.filter((x) => onHost({ host_id: x.id }) && listProblem(x)).length;
   // Only signs with a high severity are an alarm. The other ones are often harmless.
@@ -234,6 +234,10 @@ async function dashboard() {
     h('a', { class: 'btn', href: link('findings', { class: 'compromise', sev: '4,3', group: 'none' }) }, 'Examine'), rules.size === 1 ? aiBtn(first.rule) : null) : null,
     scope.value === 'in_use' && s.unused.n ? h('p', { class: 'sub' }, `The numbers are for targets in use. ${count(s.unused.n, 'image')} without a container and with ${count(s.unused.findings, 'finding')} are not included. `, h('a', { href: link('actions', { tab: 'cleanup' }) }, 'Clean up')) : null,
     h('div', { class: 'cols' }, h('div', {},
+      section('Issues', top.length ? h('a', { href: '#/issues' }, `Show all ${num(top.length)}`) : null, table([
+        { h: 'Issue', s: (x) => x.title, f: (x) => [h('b', {}, x.title), h('div', { class: 'm' }, x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)]))] },
+        { h: 'Severity', desc: 1, s: (x) => x.sev, f: (x) => sev(x.sev) }, { h: 'Where', s: (x) => x.target, f: (x) => [h('a', { href: '#/target/' + x.target_id }, x.target), ' ', x.kind === 'host' ? null : hostTag(x)] },
+      ], top.slice(0, 5), { id: 'issues', empty: 'No issues. No combination of the open findings gives an attacker a known way in.' })),
       section('Act now', c.urgent ? h('a', { href: link('findings', { urgent: '1' }) }, `Show all ${num(c.urgent)}`) : null,
         table([
           { h: 'Finding', s: (f) => f.rule, f: (f) => [ruleLink(f.rule), h('div', { class: 'm' }, pkgs(f.pkgs), ' on ', h('a', { href: allFindings({ rule: f.rule, urgent: '1' }) }, count(f.targets, 'target')))] },
@@ -261,6 +265,29 @@ async function dashboard() {
     fixTimeCard(s),
   ];
 }
+// ---- Issues ----
+const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', control: 'Control of the host', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
+const evidenceLink = (e) => h('a', { href: Object.keys(e.query || {}).length ? inTarget(e.target_id, e.query) : '#/target/' + e.target_id }, e.text);
+function issueRoute(x) {
+  if (!x.reach) return null;
+  const steps = [['Network', 'other computers', x.reach], [x.target, 'container']];
+  if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
+  else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
+  return h('ol', { class: `route ${x.reach}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
+}
+const issueItem = (x) => h('li', { class: 'issue', 'data-issue': x.id },
+  h('div', { class: 'head' }, sev(x.sev), h('h3', {}, x.title), h('span', { class: 'sp' }), h('span', { class: 'm' }, x.since ? 'Open since ' + day(x.since) : '')),
+  h('p', {}, h('a', { href: '#/target/' + x.target_id }, x.target), ' ', x.kind === 'host' ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x) }, x.project)) : null),
+  issueRoute(x), h('p', {}, x.text), h('p', {}, h('b', {}, 'Next step: '), x.next),
+  h('p', { class: 'm' }, 'Evidence: ', x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)])));
+async function issues({ q }) {
+  const all = await api('issues' + view()), kind = q.get('kind') || '', list = all.filter((x) => (!kind || x.kind === kind) && (!q.get('sev') || String(x.sev) === q.get('sev')));
+  return [head('Issues', h('span', { class: 'm' }, count(all.length, 'open issue'))),
+    h('p', { class: 'sub2' }, 'An issue is a combination of findings that gives an attacker a way in or a way on. Correct the issues first. All other problems are in the ', h('a', { href: '#/findings' }, 'findings'), '.'),
+    all.length ? h('div', { class: 'filters' }, select('Type', 'kind', q, Object.keys(ISSUE).filter((k) => all.some((x) => x.kind === k)).map((k) => [k, ISSUE[k]])), select('Severity', 'sev', q, [4, 3, 2].map((n) => [String(n), SEV[n]]))) : null,
+    list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map(issueItem))) : h('div', { class: 'card empty' }, all.length ? 'No issue agrees with the filter.' : 'No issues. No combination of the open findings gives an attacker a known way in.')];
+}
+
 // The list has only a summary for each finding, so the text is general. The details have the commands.
 function nextStep(f) {
   if (f.class === 'compromise') return ['Examine it', 'Do not delete it yet'];
@@ -1290,11 +1317,11 @@ async function registryCard() {
 }
 
 // ---- Shell ----
-const NAV = [[null, [['dashboard', 'Dashboard'], ['map', 'Map'], ['findings', 'Findings'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['packages', 'Packages']]],
+const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['packages', 'Packages']]],
   ['Records', [['scans', 'Scans'], ['compare', 'Compare'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['settings', 'Settings']]]];
-const PAGES = { dashboard, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, settings };
+const PAGES = { dashboard, issues, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, settings };
 // The pages that use the host filter
-const FILTERED = ['dashboard', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
+const FILTERED = ['dashboard', 'issues', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
 const menuNumbers = () => { for (const a of $('nav').querySelectorAll('a')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; } };
 let seq = 0, lastPath = '';
 async function render() {

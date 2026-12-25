@@ -171,8 +171,9 @@ def test_number_agrees_with_list(open_page, name):
 
 def test_urgent_numbers_agree_with_lists(open_page):
     page = open_page()
-    number = int(re.search(r"\d+", page.locator('main a:has-text("Show all"):not(:has-text("targets"))').inner_text())[0])
-    page.click('main a:has-text("Show all"):not(:has-text("targets"))')
+    every = page.locator('main .card:has(h2:text-is("Act now")) a:has-text("Show all")')
+    number = int(re.search(r"\d+", every.inner_text())[0])
+    every.click()
     page.wait_for_selector("main .pager")
     assert rows(page) == number
     page = open_page()
@@ -511,7 +512,7 @@ def test_host_filter(open_page):
     expect(page.locator("main h1")).to_have_text("Findings")
     assert rows(page) == 2
     page.click('nav a:has-text("Dashboard")')
-    expect(page.locator('main a:text-is("Show all 1")')).to_have_count(1)
+    expect(page.locator('main .card:has(h2:text-is("Act now")) a:text-is("Show all 1")')).to_have_count(1)
     page.click('nav a:has-text("Map")')
     expect(page.locator('.node[aria-label^="Host"]')).to_have_count(2)  # The host and the network
     expect(page.locator(".node")).to_have_count(8)
@@ -977,3 +978,17 @@ def test_agent_with_an_available_update(open_page):
     expect(row).to_contain_text("Update available")
     expect(row).not_to_contain_text("Old agent")
     expect(page.locator('main tr:has(a:text-is("web1"))')).not_to_contain_text("Update available")
+
+
+def test_issues(open_page):
+    page = open_page("#/issues")
+    assert page.locator(".issue").count() > 1
+    entry = page.locator('[data-issue="entry-8"]')
+    assert "An attacker can get into the container" in entry.inner_text()
+    assert entry.locator(".route.open li").count() == 2
+    page.get_by_label("Type").select_option("attack")
+    expect(page.locator(".issue")).to_have_count(1)
+    page.goto(page.url.split("#")[0] + "#/issues")
+    page.locator('[data-issue="entry-8"]').get_by_role("link", name="urgent CVE").click()
+    page.wait_for_selector("[data-rule]")
+    assert "target/2" in page.url and "urgent=1" in page.url

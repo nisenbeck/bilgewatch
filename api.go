@@ -62,6 +62,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	// Each route that writes must use a.change: it examines the role and fills the audit log.
 	api.HandleFunc("GET /api/status", handle(a.getStatus))
 	api.HandleFunc("GET /api/summary", handle(a.getSummary))
+	api.HandleFunc("GET /api/issues", handle(a.getIssues))
 	api.HandleFunc("GET /api/actions", handle(a.getActions))
 	api.HandleFunc("GET /api/compare", handle(a.getCompare))
 	api.HandleFunc("GET /api/graph", handle(a.getGraph))
@@ -244,6 +245,11 @@ func (a *App) menuCounts(q url.Values) (map[string]any, error) {
 		}
 	}
 	c["updates"] = n
+	if err != nil {
+		return nil, err
+	}
+	list, err := a.issues(viewSQL(q))
+	c["issues"] = len(list)
 	return c, err
 }
 
