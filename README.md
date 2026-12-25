@@ -43,9 +43,9 @@ docker compose up -d
 docker compose exec bilgewatch bilgewatch admin anna     # make the first admin
 ```
 
-Replace `anna` with your user name. The last command shows a link. Open it and set your password.
+Replace `anna` with your user name. The last command shows a link. Open it, set your password and then set up the second factor. If the server has no browser, first open an [SSH tunnel](docs/installation.md#first-start).
 
-The web interface is at <http://127.0.0.1:8088>. For access from other computers, you need a [reverse proxy with HTTPS](docs/reverse-proxy.md).
+The web interface is at <http://127.0.0.1:8088>. For permanent access from other computers, you need a [reverse proxy with HTTPS](docs/reverse-proxy.md).
 
 ## Documentation
 

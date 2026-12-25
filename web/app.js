@@ -17,7 +17,10 @@ function h(tag, props, ...kids) {
 
 const logo = (key) => ICONS.has(key) ? h('svg', { class: 'logo', viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: ICONS.get(key) })) : null;
 const osLogo = (os) => logo((os || '').split(' ')[0].toLowerCase());
-const imageLogo = (name) => logo((name || '').split('@')[0].split('/').pop().split(':')[0]);
+const imageLogo = (name) => {
+  const parts = (name || '').split('@')[0].split('/'), last = parts.pop().split(':')[0];
+  return logo(parts.pop() + '/' + last) || logo(last);
+};
 
 // After the sign-in, the login page opens the same page again.
 const toLogin = (page) => location.replace('login' + page);

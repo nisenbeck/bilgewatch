@@ -744,6 +744,25 @@ def test_logos(open_page):
     expect(page.locator('main tbody tr:has-text("web1") svg.logo')).to_have_count(1)
 
 
+def test_logo_of_an_image_name(open_page):
+    """If the last part of the name has no clear meaning, the last two parts select the logo."""
+    page = open_page("#/hosts")
+    names = {"ghcr.io/goauthentik/server:2026.10": 1, "example.org/shop/server:1": 0, "registry.example.org:5000/library/redis:8": 1,
+             "louislam/uptime-kuma@sha256:0123": 1, "gethomepage/homepage": 1, "homepage": 0, "postgis/postgis:18-3.7": 1}
+
+    def rename(route):
+        r = route.fetch()
+        image = next(t for t in r.json() if t["name"] == "node:20")
+        route.fulfill(response=r, json=[{**image, "name": name, "os": ""} for name in names])
+
+    page.route("**/api/targets*", rename)
+    page.goto(page.url.split("#")[0] + "#/inventory")
+    for name, count in names.items():
+        row = page.locator("main tbody tr", has=page.locator(f'a:text-is("{name}")'))
+        expect(row).to_have_count(1)
+        expect(row.locator("td:first-child svg.logo")).to_have_count(count)
+
+
 def test_host_without_packages(open_page):
     """A server without dpkg must not look like a server without problems."""
     page = open_page("#/")

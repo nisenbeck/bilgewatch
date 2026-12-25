@@ -27,7 +27,13 @@
    docker compose exec bilgewatch bilgewatch admin anna
    ```
 
-3. Open the link that the command shows, and set a password with a minimum of 15 characters. The link is valid for 24 hours and only one time.
+3. The command shows a link. It works only in a browser on the server itself. If the server has no browser, first open an SSH tunnel on your computer, and keep it open:
+
+   ```sh
+   ssh -L 8088:127.0.0.1:8088 user@server.example.org
+   ```
+
+   Then open the link in the browser of your computer, and set a password with a minimum of 15 characters. The link is valid for 24 hours and only one time.
 
 4. Set up the second factor with an authenticator app or a password manager. Bilgewatch shows no data before this step.
 
@@ -41,13 +47,7 @@ To build the image yourself, use `docker compose up -d --build`.
 
 The web interface is at <http://127.0.0.1:8088> on the server. The port is not open to the network.
 
-For permanent access, set up a [reverse proxy with HTTPS](reverse-proxy.md). For a first look, an SSH tunnel is sufficient:
-
-```sh
-ssh -L 8088:127.0.0.1:8088 user@server.example.org
-```
-
-Then open <http://127.0.0.1:8088> on your computer. If `ALLOWED_HOSTS` has a value, it must also contain `127.0.0.1` for this.
+For permanent access, set up a [reverse proxy with HTTPS](reverse-proxy.md). For a first look, the SSH tunnel from [First start](#first-start) is sufficient. If `ALLOWED_HOSTS` has a value, it must also contain `127.0.0.1` for the tunnel.
 
 ## What happens after the start
 
