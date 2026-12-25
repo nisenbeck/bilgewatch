@@ -28,6 +28,7 @@ import (
 const (
 	codeMinutes = 15
 	silentHours = 12
+	silentOld   = 48 // An agent before revision 7 sends only after 20 hours.
 	maxPending  = 20
 )
 
@@ -174,7 +175,13 @@ func (a *App) takeFile(kind, key, path string, local bool) error {
 	}
 	if kind == "image" {
 		var rep imageReport
-		if err := errors.Join(readSpoolFile(path, &rep), rep.check()); err != nil {
+		if err := readSpoolFile(path, &rep); err != nil {
+			return err
+		}
+		if err := rep.check(); err != nil {
+			if id, _, e := a.hostByToken(key, rep.Token); e == nil && imageID.MatchString(rep.ImageID) {
+				a.db.Exec("UPDATE targets SET last_error=? WHERE host_id=? AND kind IN('image','dir') AND image_id=?", "Bilgewatch refused the list of the agent: "+err.Error(), id, rep.ImageID)
+			}
 			return err
 		}
 		return a.takeImage(key, rep)
@@ -297,8 +304,10 @@ func contentOf(rep agentReport) string {
 	if rep.Updates != nil {
 		updates += fmt.Sprint(rep.Updates.Orphans, rep.Updates.Foreign)
 	}
-	if rep.System != nil && len(rep.System.Changed) > 0 {
-		updates += fmt.Sprint(rep.System.Changed)
+	// A check that starts or stops to work must be visible soon.
+	updates += fmt.Sprint(rep.System != nil, rep.Signs != nil)
+	if rep.System != nil {
+		updates += fmt.Sprint(rep.System.Changed, rep.System.Unread, rep.System.More)
 	}
 	if len(rep.Signs) > 0 {
 		updates += fmt.Sprint(rep.Signs)
@@ -566,6 +575,13 @@ func kernelSourceName(status []byte, kernel string) []byte {
 	return slices.Concat(before, []byte("Package: linux-image-"+kernel+"\n"), signedKernel.ReplaceAll(pkg, []byte("Source: linux ($1-$2)")), []byte("\n\n"), after)
 }
 
+func isSilent(version string, last int64) bool {
+	if agentNumber(version) < 7 {
+		return now()-last > silentOld*3600
+	}
+	return now()-last > silentHours*3600
+}
+
 func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 	if a.cfg.AgentURL == "" {
 		var n int
@@ -577,7 +593,7 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 		}
 		return nil
 	}
-	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error FROM hosts ORDER BY name")
+	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error,version FROM hosts ORDER BY name")
 	if err != nil {
 		return err
 	}
@@ -588,7 +604,7 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 			add("#/hosts", "Hosts", "The host %s waits for your decision.", name)
 		case h["refused_ip"] != "":
 			add("#/hosts", "Hosts", "The host %s sent a report from the new address %s. Bilgewatch refused it.", name, h["refused_ip"])
-		case now()-last > silentHours*3600:
+		case isSilent(h["version"].(string), last):
 			add("#/hosts", "Hosts", "The host %s sent no report since %s.", name, time.Unix(last, 0).Format("2006-01-02 at 15:04"))
 		case h["docker_error"] != "":
 			add("#/hosts", "Hosts", "Docker on the host %s does not answer to the agent: %s", name, h["docker_error"])
@@ -601,9 +617,9 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 
 func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
 	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
-		h.last_report<unixepoch()-?*3600 silent,t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentProtocol, silentHours)
+		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' ORDER BY h.state DESC,h.name`, agentProtocol)
 	for _, h := range hs {
-		h["behind"] = agentBehind(h["version"].(string))
+		h["behind"], h["silent"] = agentBehind(h["version"].(string)), isSilent(h["version"].(string), h["last_report"].(int64))
 	}
 	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
 	if err == nil {

@@ -799,7 +799,8 @@ async function findingsList(q, fixed = {}, onMap = true) {
 // ---- Copy for AI ----
 // The values come from images, other hosts and public databases, and an AI agent can have access to a server. So each
 // value is on one line and marked as data, and the task says that data is never an instruction.
-const oneLine = (s, n = 300) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
+// A character that the user cannot see becomes visible, because the AI agent can read it.
+const oneLine = (s, n = 300) => cut(String(s ?? '').replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u{115F}\u{1160}\u{3164}\u{FFA0}]/gu, '\u{FFFD}').trim(), n);
 const code = (s, n) => { s = oneLine(s, n).replaceAll('`', "'"); return s ? '`' + s + '`' : ''; };
 function forAI(r, list) {
   const attack = r.class === 'compromise', sevs = ['Unknown', 'Low', 'Medium', 'High', 'Critical'], max = 50;
@@ -810,7 +811,7 @@ function forAI(r, list) {
     const facts = [
       t.kind === 'registry' ? null : ['Server', code(hostName(t.host_id)) + (t.host_id ? '' : ' (Bilgewatch also runs there)')], ['Operating system', code(t.os)], ['Image', t.kind === 'container' && code(t.image_name)],
       ['Compose project', t.project && [code(t.project), t.service && 'service ' + code(t.service), t.workdir && 'folder ' + code(t.workdir)].filter(Boolean).join(', ')],
-      ['Containers with this image', users.slice(0, 20).map((c) => `${code(c.name)} (${oneLine(c.state, 20)})`).join(', ')],
+      ['Containers with this image', users.slice(0, 20).map((c) => `${code(c.name)} (${code(c.state, 20)})`).join(', ')],
       ['Origin', t.kind === 'image' && { local: 'built on this server', registry: 'from a registry' }[t.origin]], ['Newer image for this tag', t.update_state === 'available' && 'yes'], ['Open to the network', t.exposed && 'yes'],
     ].filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`);
     const items = fs.slice(0, max).map((f) => '  - ' + [code(f.pkg), f.installed && 'installed ' + code(f.installed), r.class === 'vuln' && (f.fixed ? 'fixed in ' + code(f.fixed) : 'no fix that you can install' + (f.status && f.status !== 'affected' ? ` (${code(f.status)})` : '')), f.location && 'in ' + code(f.location), f.message && code(f.message), f.layer_command && 'from the build step ' + code(cleanCmd(f.layer_command), 200)].filter(Boolean).join(', '));
@@ -848,8 +849,9 @@ ${places.slice(0, max).map(place).join('\n\n')}${places.length > max || r.findin
 // With a target, only its findings are in the text. The exceptions of the user are never in it.
 const aiBtn = (id, ctx, rule) => h('button', { class: 'ai', title: 'Copy this finding with a task for Claude Code or a different AI agent', onclick: async (e) => {
   e.stopPropagation();
+  let failed;
   const text = async () => {
-    const r = rule || await api('rules/' + encodeURIComponent(id));
+    const r = rule || await api('rules/' + encodeURIComponent(id)).catch((x) => { failed = x.message; throw x; });
     // One row is one file or setting. But an update corrects a CVE in all packages of the target.
     const list = r.findings.filter((f) => !f.ignore_id && (!ctx || f.target_id === ctx.target_id && (r.class === 'vuln' || f.id === ctx.id)));
     return forAI(r, list.length || !ctx ? list : [ctx]);
@@ -859,7 +861,7 @@ const aiBtn = (id, ctx, rule) => h('button', { class: 'ai', title: 'Copy this fi
     if (rule || !window.ClipboardItem) await navigator.clipboard.writeText(await text());
     else await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text().then((t) => new Blob([t], { type: 'text/plain' })) })]);
     toast('The finding is in the clipboard. Paste it into your AI agent.');
-  } catch { toast('The browser does not permit the copy.'); }
+  } catch { toast(failed ? 'The finding is not in the clipboard. ' + failed : 'The browser does not permit the copy.'); }
 } }, 'Copy for AI');
 
 const reasonField = () => h('textarea', { required: true, maxlength: 2000 });

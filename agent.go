@@ -55,11 +55,14 @@ func agentBehind(version string) bool {
 	if p[0] != agentProtocol {
 		return false // It is too old, and this has its own message.
 	}
-	n := 0
-	if len(p) > 3 {
+	return agentNumber(version) < agentRevision
+}
+
+func agentNumber(version string) (n int) {
+	if p := strings.Split(version, "-"); len(p) > 3 {
 		n, _ = strconv.Atoi(p[3])
 	}
-	return n < agentRevision
+	return n
 }
 
 const (

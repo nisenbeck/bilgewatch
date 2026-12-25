@@ -71,6 +71,12 @@ func dpkgTime(root string) (last time.Time) {
 // dpkgBusy ignores times in the future. If not, one wrong time would stop the checks forever.
 func dpkgBusy(last time.Time) bool { return time.Since(last).Abs() < dpkgWorks }
 
+// older is also true for a time in the future: the clock was wrong then, and the age is not known.
+func older(t int64, limit time.Duration) bool {
+	d := time.Since(time.Unix(t, 0))
+	return d > limit || d < -time.Minute
+}
+
 // checkSystem compares programs and libraries with the checksums of their packages. It returns nothing if the agent
 // cannot read the files, or if dpkg changes them at this moment.
 func checkSystem(ctx context.Context, root string) *integrity {
@@ -173,7 +179,7 @@ func (g *agent) systemFiles(ctx context.Context) *integrity {
 	if last != nil && len(last.Changed) > 0 {
 		wait = containerCheck
 	}
-	if last == nil || g.again || time.Since(time.Unix(g.state.SystemAt, 0)) > wait {
+	if last == nil || g.again || older(g.state.SystemAt, wait) {
 		if x := checkSystem(ctx, g.root); x != nil {
 			// A changed file stays in the result if the agent cannot read it anymore.
 			for i := 0; last != nil && i < len(last.Changed) && len(x.Changed) < maxChanged; i++ {
@@ -184,7 +190,7 @@ func (g *agent) systemFiles(ctx context.Context) *integrity {
 			g.state.System, g.state.SystemAt = x, now()
 		}
 	}
-	if time.Since(time.Unix(g.state.SystemAt, 0)) > maxAge {
+	if older(g.state.SystemAt, maxAge) {
 		return nil // The server then shows that the check does not work.
 	}
 	return g.state.System
@@ -258,7 +264,8 @@ var errManyChanges = errors.New("the container has too many changed files")
 
 // read stops at the limit. A container could make millions of files to fill the memory of the proxy.
 func (l *fileChanges) read(r io.Reader) error {
-	d := json.NewDecoder(io.LimitReader(r, 100<<20))
+	part := &io.LimitedReader{R: r, N: 100 << 20}
+	d := json.NewDecoder(part)
 	t, err := d.Token()
 	if t == nil && err == nil { // Docker sends "null" if there are no changes.
 		return nil
@@ -272,10 +279,10 @@ func (l *fileChanges) read(r io.Reader) error {
 			*l = append(*l, x)
 		}
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+	if err != nil && part.N <= 0 {
 		return errManyChanges
 	}
-	return err
+	return err // Also if Docker stops in the middle.
 }
 
 func (d *Docker) newPrograms(ctx context.Context, id string) (*containerPrograms, error) {
@@ -360,14 +367,14 @@ func (g *agent) lookIntoContainers(ctx context.Context, d *Docker, inv *inventor
 		c := &inv.Containers[i]
 		id := c.Inspect.ID
 		x, ok := last[id]
-		if c.Running && (!ok || g.again || time.Since(time.Unix(x.Time, 0)) > containerCheck) {
+		if c.Running && (!ok || g.again || older(x.Time, containerCheck)) {
 			var p containerPrograms
 			if err := d.slow().get(ctx, "/containers/"+id+"/changes", nil, &p); err == nil {
 				x.Programs, x.Good = &p, now()
 			} else if !errors.Is(err, errNotFound) {
 				log.Printf("programs of the container %s: %v", c.Name, err)
 			}
-			if x.Time, ok = now(), true; time.Since(time.Unix(x.Good, 0)) > maxAge {
+			if x.Time, ok = now(), true; older(x.Good, maxAge) {
 				x.Programs = nil // The server then shows that the check does not work.
 			}
 		}
@@ -375,7 +382,7 @@ func (g *agent) lookIntoContainers(ctx context.Context, d *Docker, inv *inventor
 			continue
 		}
 		g.state.Containers[id] = x
-		if c.Programs = x.Programs; c.Programs != nil && len(c.Programs.List) > 0 { // A new program is a reason for a scan.
+		if c.Programs = x.Programs; c.Running && c.Programs == nil || c.Programs != nil && (c.Programs.More || len(c.Programs.List) > 0) { // A new program is a reason for a scan, and also a check that starts or stops to work.
 			b, _ := json.Marshal(c.Programs)
 			c.Hash = hashOf(c.Hash + string(b))
 		}

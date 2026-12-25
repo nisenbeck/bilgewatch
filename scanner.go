@@ -521,6 +521,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			on = append(on, "compromise")
 			n.addCompromise(c.Programs.findings())
 			if c.Programs.More {
+				n.Missing, n.keep = []string{"compromise"}, func(f Finding) bool { return f.Class == "compromise" }
 				n.Note = "Bilgewatch did not look for new programs in all changed files of this container. It has a very large number of these files, or names that are not valid. Attackers can use this to hide a program."
 			}
 		} else if c.Running {
@@ -638,6 +639,9 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	for id, r := range n.Rules {
 		if t.Host != 0 && r.Class != "vuln" {
 			r.Weak = true // Another host must not change the texts of this server.
+			if r.Class == "secret" {
+				r.Title, r.Description = "Possible secret: "+id, "Trivy found a possible secret." // Also not the ones of a third host.
+			}
 			n.Rules[id] = r
 		}
 	}
@@ -750,20 +754,23 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 		}
 	}
 
-	type old struct{ id, resolved int64 }
+	type old struct {
+		id, resolved int64
+		f            Finding
+	}
 	existing := map[string]old{}
-	rs, err := tx.Query("SELECT id,fp,resolved_at,class,eco,rule FROM findings WHERE target_id=?", t.ID)
+	rs, err := tx.Query("SELECT id,fp,resolved_at,class,eco,rule,pkg,location FROM findings WHERE target_id=?", t.ID)
 	if err != nil {
 		return err
 	}
 	for rs.Next() {
 		var o old
-		var fp, class, eco, rule string
-		if err := rs.Scan(&o.id, &fp, &o.resolved, &class, &eco, &rule); err != nil {
+		var fp string
+		if err := rs.Scan(&o.id, &fp, &o.resolved, &o.f.Class, &o.f.Eco, &o.f.Rule, &o.f.Pkg, &o.f.Location); err != nil {
 			rs.Close()
 			return err
 		}
-		if slices.Contains(on, source(class, eco, rule)) {
+		if slices.Contains(on, source(o.f.Class, o.f.Eco, o.f.Rule)) {
 			existing[fp] = o
 		}
 	}
@@ -806,7 +813,7 @@ func (a *App) save(scanID int64, t target, rep *Report, n Normalized, on, off []
 		}
 	}
 	for _, o := range existing {
-		if o.resolved == 0 {
+		if o.resolved == 0 && (n.keep == nil || !n.keep(o.f)) {
 			resolved++
 			if _, err := tx.Exec("UPDATE findings SET resolved_at=? WHERE id=?", ts, o.id); err != nil {
 				return err

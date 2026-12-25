@@ -463,6 +463,7 @@ func (n *Normalized) addHostChecks(system *integrity, signs []sign) (on []string
 		on, files = append(on, "system"), system.Unread
 		n.addCompromise(system.findings())
 		if system.More {
+			n.Missing = append(n.Missing, "system")
 			n.Note = strings.TrimSpace(fmt.Sprintf("%s More than %d system files are different from their package.", n.Note, maxChanged))
 		}
 	}
@@ -478,6 +479,19 @@ func (n *Normalized) addHostChecks(system *integrity, signs []sign) (on []string
 				files = append(files, s.Name)
 			}
 		}
+	}
+	many := system != nil && system.More
+	n.keep = func(f Finding) bool {
+		if f.Class != "compromise" {
+			return false
+		}
+		if f.Rule == "IOC-002" {
+			return many
+		}
+		return len(signs) >= maxSigns || slices.ContainsFunc(signs, func(s sign) bool {
+			below := func(p string) bool { return p == s.Name || strings.HasPrefix(p, s.Name+"/") }
+			return s.Rule == unread && (below(f.Location) || below(f.Pkg))
+		})
 	}
 	if len(wrong) > 0 {
 		n.Warning = strings.TrimSpace(n.Warning + " " + strings.Join(wrong, " ") + " See the log of the agent.")

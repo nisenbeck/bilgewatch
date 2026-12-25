@@ -504,7 +504,7 @@ func (r *imageReport) check() error {
 	if !imageID.MatchString(r.ImageID) || len(r.List) == 0 {
 		return errors.New("the image is not valid")
 	}
-	// Trivy and Bilgewatch make large objects from small values. A real image has less than a tenth of these numbers.
+	// Trivy and Bilgewatch make large objects from small values. The largest real image has 52000 values.
 	if manyValues(r.List, 600000) || manyValues(r.Programs, 50000) {
 		return errors.New("too many values")
 	}
@@ -519,10 +519,10 @@ func (r *imageReport) check() error {
 	n := 0
 	for i := range r.Checks {
 		c := &r.Checks[i]
-		if n += len(c.Secrets) + len(c.Misconfs); n > 1000 || len(c.Packages) > 0 || len(c.Vulns) > 0 {
+		if n += len(c.Secrets) + len(c.Misconfs); n > 5000 || len(c.Packages) > 0 || len(c.Vulns) > 0 {
 			return errors.New("the results for secrets and settings are not valid")
 		}
-		c.Target, c.Class, c.Type = cutText(c.Target, 500), cutText(c.Class, 50), cutText(c.Type, 50)
+		c.Target, c.Class, c.Type = cutText(controlChar.ReplaceAllString(c.Target, "?"), 500), cutText(c.Class, 50), cutText(c.Type, 50)
 		for j := range c.Secrets {
 			s := &c.Secrets[j]
 			if !secretRule.MatchString(s.RuleID) || s.Layer.DiffID != "" && !imageID.MatchString(s.Layer.DiffID) {

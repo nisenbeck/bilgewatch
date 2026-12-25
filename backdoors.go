@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // This file looks for four things that a correct server almost never has, but that attackers often use to come back.
@@ -222,12 +221,12 @@ func serveSigns(w http.ResponseWriter, r *http.Request, root string) {
 // hostSigns looks each hour. If a part of the check fails, the last result stays, because a finding must not go away then.
 func (g *agent) hostSigns(ctx context.Context) []sign {
 	last := func() []sign {
-		if time.Since(time.Unix(g.state.SignsAt, 0)) > maxAge {
+		if older(g.state.SignsAt, maxAge) {
 			return nil // The server then shows that the check does not work.
 		}
 		return g.state.Signs
 	}
-	if !g.again && time.Since(time.Unix(g.state.SignsTry, 0)) < containerCheck {
+	if !g.again && !older(g.state.SignsTry, containerCheck) {
 		return last()
 	}
 	out, err := findSigns(ctx, g.root)

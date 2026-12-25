@@ -48,6 +48,7 @@ type repository struct {
 	Until  int64  `json:"until,omitempty"` // After this time, apt does not accept the version anymore.
 	Seen   int64  `json:"seen"`            // The last answer
 	Late   bool   `json:"late,omitempty"`  // apt tried it later, but got no answer.
+	Maker  bool   `json:"maker,omitempty"` // It is not from the distribution.
 }
 
 // sourceLate is longer than the time between two daily runs of apt that end at different times.
@@ -81,7 +82,9 @@ func repositories(files []string, tried int64) (out []repository) {
 				*t = x.Unix()
 			}
 		}
-		s.Late = tried-s.Seen > int64(sourceLate/time.Second)
+		s.Maker = isMaker(head["Origin"])
+		// A source on a disk has no server. apt does not touch its file if there is no change.
+		s.Late = s.Site != "" && s.Site[0] != '[' && tried-s.Seen > int64(sourceLate/time.Second)
 		out = append(out, s)
 	}
 	return out
@@ -151,13 +154,16 @@ func (p *installedPkg) add(version string, rule, prio int) {
 	}
 }
 
-// best is the version that apt selects.
+// best is the version that apt selects. It never installs a version with a priority below 0.
 func (p *installedPkg) best() (version string) {
 	version = p.version
 	for v, o := range p.offers {
 		if c := cmp.Compare(o.prio, p.offers[version].prio); c > 0 || c == 0 && compareDeb(v, version) > 0 {
 			version = v
 		}
+	}
+	if p.offers[version].prio < 0 {
+		return p.version
 	}
 	return version
 }
@@ -172,7 +178,7 @@ func (p *installedPkg) foreign() bool {
 func (g *agent) updates(status []byte) *updateList {
 	files, _ := filepath.Glob(filepath.Join(g.root, aptLists, "*_*"))
 	rules, _ := filepath.Glob(filepath.Join(g.root, "etc/apt/preferences.d/*"))
-	rules = append(rules, filepath.Join(g.root, "etc/apt/preferences"))
+	rules = append([]string{filepath.Join(g.root, "etc/apt/preferences")}, rules...) // The first rule is the strongest.
 	key := hashOf(string(status))
 	for _, f := range slices.Concat(files, rules) {
 		if st, err := os.Stat(f); err == nil {
@@ -220,10 +226,10 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 	err = stanzas(bytes.NewReader(status), func(f map[string]string) {
 		s := strings.Fields(f["Status"])
 		if len(s) == 3 && s[2] == "installed" {
-			src, _, _ := strings.Cut(cmp.Or(f["Source"], f["Package"]), " ")
+			src := sourceName(f)
 			// Old kernels are normal: apt keeps some of them and removes the others itself.
 			p := &installedPkg{known: kernelSource.MatchString(src), arch: f["Architecture"], version: f["Version"], held: s[0] == "hold", offers: map[string]*offer{}, newest: f["Version"], newestPrio: 100}
-			rule, prio := packagePrio(pins, aptSource{}, f["Package"], p.version, 100)
+			rule, prio := packagePrio(pins, installedSource, f["Package"], src, p.version, sourcePrio(pins, installedSource))
 			p.add(p.version, rule, prio)
 			pkgs[f["Package"]] = append(pkgs[f["Package"]], p)
 		}
@@ -266,7 +272,7 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 				if prio := src.prio; prio > p.newestPrio || prio == p.newestPrio && compareDeb(f["Version"], p.newest) > 0 {
 					p.newest, p.newestPrio = f["Version"], prio
 				}
-				rule, prio := packagePrio(pins, src, f["Package"], f["Version"], general)
+				rule, prio := packagePrio(pins, src, f["Package"], sourceName(f), f["Version"], general)
 				p.add(f["Version"], rule, prio)
 			}
 		}); err != nil {
@@ -303,11 +309,25 @@ func findUpdates(files, rules []string, status []byte) (out []aptUpdate, orphans
 	return out, orphans, foreign, nil
 }
 
+// The source package. The field also has the version if it is a different one.
+func sourceName(f map[string]string) string {
+	s, _, _ := strings.Cut(cmp.Or(f["Source"], f["Package"]), " ")
+	return s
+}
+
+// apt gives this name to the installed packages.
+var installedSource = aptSource{prio: 100, site: "(installed)", head: map[string]string{"Suite": "now"}}
+
 type aptSource struct {
 	prio            int  // As apt does without a rule
 	security, maker bool // It only has security updates. It is from a maker and not from the distribution.
 	site, component string
 	head            map[string]string
+}
+
+// isMaker is false for example for "Debian Backports" and "UbuntuESM".
+func isMaker(origin string) bool {
+	return origin != "" && !strings.HasPrefix(origin, "Debian") && !strings.HasPrefix(origin, "Ubuntu")
 }
 
 func listSource(list string, files []string) aptSource {
@@ -326,15 +346,13 @@ func listSource(list string, files []string) aptSource {
 			prio = 100
 		}
 	}
-	origin := head["Origin"] // For example "Debian Backports" and "UbuntuESM"
-	maker := origin != "" && !strings.HasPrefix(origin, "Debian") && !strings.HasPrefix(origin, "Ubuntu")
 	base := filepath.Base(list)
 	site, _, _ := strings.Cut(base, "_")
 	component := ""
 	if i := strings.LastIndex(base, "_binary-"); i > 0 {
 		component = base[strings.LastIndex(base[:i], "_")+1 : i]
 	}
-	return aptSource{prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security"), maker, site, component, head}
+	return aptSource{prio, head["Label"] == "Debian-Security" || strings.HasSuffix(head["Suite"], "-security"), isMaker(head["Origin"]), site, component, head}
 }
 
 // releaseHead reads the first lines of a Release file. It is empty for all other files.
@@ -418,6 +436,8 @@ type pin struct {
 	prio      int
 }
 
+const never = -32768
+
 func readPins(files []string) (out []pin) {
 	for _, name := range files {
 		if e := filepath.Ext(name); e != "" && e != ".pref" && filepath.Base(name) != "preferences" {
@@ -426,7 +446,7 @@ func readPins(files []string) (out []pin) {
 		b, _ := os.ReadFile(name)
 		var p pin
 		add := func() {
-			if len(p.packages) > 0 && p.kind != "" && p.prio != 0 {
+			if len(p.packages) > 0 && p.kind != "" && p.prio != 0 && (p.prio != never || p.general()) { // As in apt.
 				out = append(out, p)
 			}
 			p = pin{}
@@ -439,7 +459,11 @@ func readPins(files []string) (out []pin) {
 			case "pin":
 				p.kind, p.arg, _ = strings.Cut(strings.TrimSpace(v), " ")
 			case "pin-priority":
-				p.prio, _ = strconv.Atoi(strings.TrimSpace(v))
+				if v = strings.TrimSpace(v); v == "never" {
+					p.prio = never
+				} else {
+					p.prio, _ = strconv.Atoi(v)
+				}
 			}
 			if strings.TrimSpace(l) == "" {
 				add()
@@ -464,6 +488,9 @@ func pinMatch(pattern, s string) bool {
 
 func (p pin) source(s aptSource) bool {
 	arg := strings.Trim(strings.TrimSpace(p.arg), `"`)
+	has := func(pattern, field string) bool {
+		return s.head[field] != "" && pinMatch(strings.ToLower(pattern), strings.ToLower(s.head[field]))
+	} // Only here, the case is not important.
 	switch p.kind {
 	case "origin":
 		return pinMatch(arg, s.site)
@@ -471,7 +498,7 @@ func (p pin) source(s aptSource) bool {
 		for _, x := range strings.Split(arg, ",") {
 			k, v, ok := strings.Cut(strings.TrimSpace(x), "=")
 			if v = strings.Trim(v, `"`); !ok { // Only a name, for example "trixie"
-				if !pinMatch(k, s.head["Suite"]) && !pinMatch(k, s.head["Codename"]) && !pinMatch(k, s.head["Version"]) {
+				if !has(k, "Suite") && !has(k, "Codename") && !has(k, "Version") {
 					return false
 				}
 				continue
@@ -479,7 +506,7 @@ func (p pin) source(s aptSource) bool {
 			if k == "c" && !pinMatch(v, s.component) {
 				return false
 			}
-			if f := map[string]string{"a": "Suite", "n": "Codename", "o": "Origin", "l": "Label", "v": "Version"}[k]; f != "" && !pinMatch(v, s.head[f]) {
+			if f := map[string]string{"a": "Suite", "n": "Codename", "o": "Origin", "l": "Label", "v": "Version"}[k]; f != "" && !has(v, f) {
 				return false
 			}
 		}
@@ -499,9 +526,15 @@ func sourcePrio(pins []pin, s aptSource) int {
 }
 
 // packagePrio uses the first rule with the name of the package. Such a rule is stronger than a rule for all packages.
-func packagePrio(pins []pin, s aptSource, name, version string, general int) (rule, prio int) {
+func packagePrio(pins []pin, s aptSource, name, src, version string, general int) (rule, prio int) {
 	for i, p := range pins {
-		if p.general() || !slices.ContainsFunc(p.packages, func(g string) bool { g, _, _ = strings.Cut(g, ":"); return pinMatch(g, name) }) {
+		if p.general() || !slices.ContainsFunc(p.packages, func(g string) bool {
+			if g, ok := strings.CutPrefix(g, "src:"); ok {
+				return pinMatch(g, src)
+			}
+			g, _, _ = strings.Cut(g, ":")
+			return pinMatch(g, name)
+		}) {
 			continue
 		}
 		if p.kind == "version" && pinMatch(strings.TrimSpace(p.arg), version) || p.source(s) {

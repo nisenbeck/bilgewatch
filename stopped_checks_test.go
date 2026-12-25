@@ -161,7 +161,7 @@ func TestFileChanges(t *testing.T) {
 	if err := l.read(strings.NewReader("null")); err != nil || len(l) != 0 {
 		t.Error(l, err)
 	}
-	if err := l.read(strings.NewReader(`[{"Path":"/a","Kind":1},{"Path":"/b`)); !errors.Is(err, errManyChanges) || len(l) != 1 {
+	if err := l.read(strings.NewReader(`[{"Path":"/a","Kind":1},{"Path":"/b`)); err == nil || errors.Is(err, errManyChanges) {
 		t.Error(l, err)
 	}
 	l = nil
@@ -226,7 +226,7 @@ func TestHostileHost(t *testing.T) {
 		"programs": func(r *imageReport) { r.Programs = many(50001) },
 		"own rule": func(r *imageReport) { r.Checks = []rResult{{Misconfs: []rMisconf{{ID: "IOC-003"}}}} },
 		"checks": func(r *imageReport) {
-			r.Checks = []rResult{{Misconfs: slices.Repeat([]rMisconf{{ID: "DS-0001"}}, 1001)}}
+			r.Checks = []rResult{{Misconfs: slices.Repeat([]rMisconf{{ID: "DS-0001"}}, 5001)}}
 		},
 	} {
 		r := testImage(idA)
@@ -278,20 +278,137 @@ func TestPins(t *testing.T) {
 		{"Package: a*\nPin: version 1*\nPin-Priority: 1001\n", "b", "3"},
 		// A special rule is for a version, and not for a source: here also for the version that only a forbidden source has.
 		{"Package: *\nPin: release l=Debian-Security\nPin-Priority: -1\n\nPackage: /^lib.*/\nPin: origin \"deb.debian.org\"\nPin-Priority: 600\n", "libx", "3"},
+		// A priority below 0 blocks a version. The case is not important.
+		{"Package: a\nPin: release a=*\nPin-Priority: -10\n", "a", "1"}, {"Package: a\nPin: release *\nPin-Priority: -1\n", "a", "1"},
+		{"Package: a\nPin: release o=*\nPin-Priority: -1\n", "a", "1"}, {"Package: a\nPin: release o=debian\nPin-Priority: -1\n", "a", "1"},
+		{"Package: src:a\nPin: release o=Debian\nPin-Priority: -1\n", "a", "1"}, {"Package: src:b\nPin: release o=Debian\nPin-Priority: -1\n", "a", "3"},
+		{"Package: *\nPin: release o=Debian\nPin-Priority: never\n", "a", "1"},
+		{"Package: a\nPin: release o=Debian\nPin-Priority: never\n", "a", "3"}, {"Package: A\nPin: release o=Debian\nPin-Priority: -1\n", "a", "3"},
+		{"Package: *\nPin: release a=now\nPin-Priority: 990\n", "a", "1"}, {"Package: *\nPin: release *\nPin-Priority: 50\n", "a", "3"},
 	} {
 		f := filepath.Join(t.TempDir(), "x.pref")
 		os.WriteFile(f, []byte(c.rules), 0o600)
 		pins := readPins([]string{f})
 		p := &installedPkg{version: "1", offers: map[string]*offer{}}
 		add := func(s aptSource, version string, prio int) {
-			rule, n := packagePrio(pins, s, c.name, version, prio)
+			rule, n := packagePrio(pins, s, c.name, c.name, version, prio)
 			p.add(version, rule, n)
 		}
-		add(aptSource{}, "1", 100)
+		add(installedSource, "1", sourcePrio(pins, installedSource))
 		add(debian, "2", sourcePrio(pins, debian))
 		add(security, "3", sourcePrio(pins, security))
 		if got := p.best(); got != c.want {
 			t.Errorf("%q for %s: %s, want %s", c.rules, c.name, got, c.want)
 		}
+	}
+}
+
+// A finding must not become resolved because the check did not see its place.
+func TestFindingsInUnreadPlaces(t *testing.T) {
+	a, _ := testApp(t)
+	a.db.Exec("INSERT INTO targets(id,kind,name,image_id,last_scan_at,first_seen,last_seen) VALUES(5,'host','web1','x',1,1,1)")
+	id := int64(0)
+	scan := func(system *integrity, signs []sign) string {
+		t.Helper()
+		id++
+		a.db.Exec("INSERT INTO scans(id,target_id,status,queued_at) VALUES(?,5,'running',1)", id)
+		n := Normalized{Rules: map[string]Rule{}}
+		on := n.addHostChecks(system, signs)
+		if err := a.save(id, target{ID: 5, Kind: "host", Name: "web1", ImageID: "x"}, &Report{}, n, on, nil); err != nil {
+			t.Fatal(err)
+		}
+		x, err := row(a.db, "SELECT COALESCE(GROUP_CONCAT(rule||' '||pkg,', '),'') s FROM (SELECT * FROM findings WHERE resolved_at=0 ORDER BY rule,pkg)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x["s"].(string)
+	}
+	good := &integrity{Files: 1}
+	all := []sign{{"IOC-003", "/x.so", "/etc/ld.so.preload"}, {"IOC-004", "user x", "/etc/passwd"}, {"IOC-005", "/opt/su", ""}, {"IOC-006", "/tmp/m", "/etc/cron.d/x"}}
+	scan(&integrity{Files: 1, Changed: []changedFile{{"/usr/bin/a", "a"}}}, all)
+	if s := scan(&integrity{Files: 1, More: true}, []sign{{unread, "/etc", ""}, {unread, "/opt", ""}}); s != "IOC-002 /usr/bin/a, IOC-003 /x.so, IOC-004 user x, IOC-005 /opt/su, IOC-006 /tmp/m" {
+		t.Error(s)
+	}
+	if s := scan(good, []sign{{unread, "/etc/cron.d", ""}, {unread, "/etc/pass", ""}}); s != "IOC-006 /tmp/m" {
+		t.Error(s)
+	}
+	if s := scan(good, []sign{}); s != "" {
+		t.Error("a correct server:", s)
+	}
+}
+
+func TestContainerWithManyChanges(t *testing.T) {
+	x := hostsApp(t)
+	x.enroll(tokenA, "192.0.2.7", "web1")
+	x.admin("PATCH", "/api/hosts/1", `{"accept":true}`, 200)
+	for i, c := range []struct {
+		p             *containerPrograms
+		open, missing int
+	}{{&containerPrograms{List: []containerProgram{{Path: "/tmp/miner"}}}, 1, 0}, {&containerPrograms{More: true}, 1, 1}, {&containerPrograms{}, 0, 0}} {
+		rep := dockerReport(imageTarget{Name: "a:1", ImageID: idA})
+		rep.Inventory.Containers[0].Programs = c.p
+		x.ingest.last = map[string]time.Time{}
+		x.send("/v1/report", packed(rep), 200, "Authorization", "Bearer "+tokenA, "X-Real-IP", "192.0.2.7")
+		var tg target
+		x.a.db.QueryRow("SELECT id,kind,name,image_id,host_id FROM targets WHERE kind='container'").Scan(&tg.ID, &tg.Kind, &tg.Name, &tg.ImageID, &tg.Host)
+		if err := x.a.scanTarget(t.Context(), int64(1000+i), tg); err != nil {
+			t.Fatal(err)
+		}
+		if n := x.count("SELECT COUNT(*) FROM findings WHERE rule='IOC-001' AND resolved_at=0"); n != c.open {
+			t.Errorf("%d: %d open findings", i, n)
+		}
+		if n := x.count("SELECT COUNT(*) FROM targets t WHERE kind='container' AND " + unchecked); n != c.missing {
+			t.Errorf("%d: not examined: %d", i, n)
+		}
+	}
+}
+
+func TestCheckStateStartsScan(t *testing.T) {
+	r := testReport(dpkg)
+	none := contentOf(r)
+	r.System = &integrity{Files: 1}
+	half := contentOf(r)
+	r.Signs = []sign{}
+	good := contentOf(r)
+	r.System.Files = 2
+	if none == half || half == good || contentOf(r) != good {
+		t.Error("the server learns too late that a check stopped or works again")
+	}
+}
+
+func TestWrongClock(t *testing.T) {
+	future := time.Now().Add(24 * time.Hour).Unix()
+	if !older(future, time.Hour) || !older(0, time.Hour) || older(now(), time.Hour) {
+		t.Error("a time in the future stops a check")
+	}
+}
+
+func TestSilentHosts(t *testing.T) {
+	for _, c := range []struct {
+		version string
+		hours   int64
+		want    bool
+	}{{"3-a-b-6", 21, false}, {"3-a-b-6", 49, true}, {agentVersion(), 6, false}, {agentVersion(), 13, true}} {
+		if isSilent(c.version, now()-c.hours*3600) != c.want {
+			t.Errorf("%+v", c)
+		}
+	}
+}
+
+func TestRefusedList(t *testing.T) {
+	x := hostsApp(t)
+	x.a.db.Exec("INSERT INTO targets(kind,name,image_id,first_seen,last_seen) VALUES('dir','app',?,1,1)", idA)
+	r := testImage(idA)
+	r.Checks = []rResult{{Misconfs: slices.Repeat([]rMisconf{{ID: "DS-0001"}}, 5001)}}
+	b, _ := json.Marshal(r)
+	p := filepath.Join(t.TempDir(), "x")
+	os.WriteFile(p, b, 0o600)
+	if err := x.a.takeFile("image", "0", p, true); err == nil || x.count("SELECT COUNT(*) FROM targets WHERE last_error LIKE 'Bilgewatch refused the list%'") != 1 {
+		t.Error("nobody sees that the list is missing:", err)
+	}
+	r = testImage(idA)
+	r.Checks = []rResult{{Target: "a\x1b[201~b", Secrets: []rSecret{{RuleID: "github-pat"}}}}
+	if err := r.check(); err != nil || controlChar.MatchString(r.Checks[0].Target) {
+		t.Errorf("%v %q", err, r.Checks[0].Target)
 	}
 }

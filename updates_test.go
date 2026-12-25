@@ -260,16 +260,22 @@ func TestRepositories(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 	l[0].Seen, l[1].Seen = 0, 0
-	if s := fmt.Sprint(l); s != "[{deb.debian.org trixie/updates Debian 1798165770 1798770570 0 false} {apt.example.org stable Example 0 0 0 false}]" {
+	if s := fmt.Sprint(l); s != "[{deb.debian.org trixie/updates Debian 1798165770 1798770570 0 false false} {apt.example.org stable Example 0 0 0 false true}]" {
 		t.Error(s)
 	}
 	// Two days later, apt tried it again, but the file is the same.
 	l = repositories(files, time.Now().Add(48*time.Hour).Unix())
 	u := &updateList{Time: now(), Sources: l}
-	if len(u.late()) != 2 || u.good() {
+	if len(u.late(true)) != 2 || u.good() {
 		t.Errorf("%+v", l)
 	}
-	u.Sources[0].Late, u.Sources[1].Late = false, false
+	if u.Sources[0].Late = false; !u.good() || len(u.late(true)) != 1 {
+		t.Error("a source of a maker says nothing about the packages of the distribution")
+	}
+	u.Sources[1].Late = false
+	if d := repositories([]string{write("_repo_dists_s_Release", "Origin: Debian\n")}, time.Now().Add(99*time.Hour).Unix()); len(d) != 1 || d[0].Late {
+		t.Errorf("a source on a disk: %+v", d)
+	}
 	if !u.good() {
 		t.Error("the list is good")
 	}

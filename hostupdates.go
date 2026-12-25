@@ -17,14 +17,15 @@ import (
 
 // good tells if the list is complete, so that a missing package really has no update.
 func (l *updateList) good() bool {
-	return l != nil && l.Error == "" && time.Since(time.Unix(l.Time, 0)) <= oldLists && len(l.late()) == 0
+	return l != nil && l.Error == "" && time.Since(time.Unix(l.Time, 0)) <= oldLists && len(l.late(false)) == 0
 }
 
-// late returns the sources that did not answer the last time.
-func (l *updateList) late() (out []string) {
+// late returns the sources that did not answer the last time. A source of a maker says nothing about the packages of
+// the distribution.
+func (l *updateList) late(makers bool) (out []string) {
 	if l != nil {
 		for _, s := range l.Sources {
-			if s.Late {
+			if s.Late && (makers || !s.Maker) {
 				out = append(out, s.Site+" "+s.Suite)
 			}
 		}
@@ -35,7 +36,7 @@ func (l *updateList) late() (out []string) {
 func (a *App) sourceProblems(add func(link, name, f string, args ...any)) error {
 	hs, err := rows(a.db, "SELECT 0 id,? name UNION ALL SELECT id,name FROM hosts WHERE state='active'", a.cfg.HostLabel)
 	for _, h := range hs {
-		if l := a.readUpdates(h["id"].(int64)).List.late(); len(l) > 0 {
+		if l := a.readUpdates(h["id"].(int64)).List.late(true); len(l) > 0 {
 			add("#/updates", "Show the package sources", "On the host %s, these package sources of apt do not answer, so updates can be missing: %s.", h["name"], joinMax(l, 3))
 		}
 	}
@@ -178,13 +179,14 @@ func (a *App) keepUpdates(id int64, rep agentReport) error {
 }
 
 func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.version NOT LIKE ?||'-%' old_agent,h.last_report,h.last_report<unixepoch()-?*3600 silent,t.id target_id FROM (SELECT id,name,version,last_report FROM hosts WHERE state='active' UNION ALL SELECT 0,?,?||'-',unixepoch()) h
-		LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 ORDER BY h.id>0,h.name`, agentProtocol, silentHours, a.cfg.HostLabel, agentProtocol)
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.version NOT LIKE ?||'-%' old_agent,h.version,h.last_report,t.id target_id FROM (SELECT id,name,version,last_report FROM hosts WHERE state='active' UNION ALL SELECT 0,?,?||'-',unixepoch()) h
+		LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 ORDER BY h.id>0,h.name`, agentProtocol, a.cfg.HostLabel, agentProtocol)
 	if err != nil {
 		return nil, err
 	}
 	for _, h := range hs {
 		u := a.readUpdates(h["id"].(int64))
+		h["silent"] = isSilent(h["version"].(string), h["last_report"].(int64))
 		h["list"], h["kernel"], h["new_kernel"], h["programs"] = u.List, u.Kernel, u.NewKernel, u.Programs
 		h["old_list"] = u.List != nil && time.Since(time.Unix(u.List.Time, 0)) > oldLists
 	}

@@ -209,6 +209,8 @@ type Normalized struct {
 	Note     string
 	Warning  string
 	Missing  []string // These checks were not possible.
+	// keep is true for an earlier finding in a place that the check did not examine. It stays open.
+	keep func(Finding) bool
 }
 
 var (
