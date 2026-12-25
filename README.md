@@ -22,7 +22,7 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 
 | Seite | Inhalt |
 |---|---|
-| Dashboard | Dringende CVEs, offene Findings, Trend, Zeit bis zur Behebung |
+| Dashboard | Anzeichen eines Angriffs, dringende CVEs mit nächstem Schritt, Ziele mit den meisten Findings, Probleme beim Betrieb, Trend und Zeit bis zur Behebung |
 | Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs. Das Kartensymbol in den Tabellen springt direkt zu einem Ziel, einem Paket oder einer CVE |
 | Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende, nicht mehr gepflegte Images und Aufräumliste, teils mit fertigem Docker-Befehl |
 | Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
@@ -43,6 +43,12 @@ Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also 
 "Act now" enthält Anzeichen eines Angriffs ab Severity High, CVEs, die laut [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) bereits ausgenutzt werden, sowie CVEs mit Severity High oder Critical und einer Angriffswahrscheinlichkeit ab 10 % laut [EPSS](https://www.first.org/epss/). Ziele mit offenem Port stehen oben. Das Support-Ende kommt von [endoflife.date](https://endoflife.date). Alle drei Quellen werden täglich geladen, abschaltbar mit `THREAT_FEEDS=off`.
 
 Führt die Distribution eine CVE nur als Medium, zählt sie trotzdem als dringend, wenn der allgemeine CVSS-Wert mindestens 9 beträgt und die Angriffswahrscheinlichkeit ab 10 % liegt.
+
+### Weg eines Angreifers
+
+In den Details einer CVE steht, über welchen Container ein Angreifer an das betroffene Paket kommt. Die rote Linie heißt, dass andere Rechner einen Port des Containers öffnen können. Bei der gestrichelten Linie ist der Port nur auf dem Server selbst offen, ein Reverse Proxy kann ihn trotzdem veröffentlichen. Bilgewatch liest die Regeln des Proxys nicht aus. Deshalb lässt sich pro Container festlegen, ob er öffentlich oder intern ist. Öffentliche Container zählen überall als "Open to network" und rücken unter "Act now" nach oben, interne nicht. Die Einstellung steht in den Details der CVE und auf der Seite des Containers.
+
+Ob das Programm im Container das betroffene Paket wirklich verwendet, weiß Bilgewatch nicht. Bei Paketen direkt auf einem Server zeigt es keinen Weg, weil es dessen offene Dienste nicht kennt.
 
 ### Copy for AI
 
@@ -296,3 +302,5 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
   docker build --target build .   # Unit-Tests
   ui/run.sh                       # Oberfläche im Browser, mit festen Testdaten
   ```
+
+Die Schriften Archivo und IBM Plex Mono liegen in `web/fonts` und stehen unter der SIL Open Font License.

@@ -105,31 +105,33 @@ func saveInventory(tx *sql.Tx, host int64, inv *inventory, ts int64) error {
 		return err
 	}
 	for _, im := range inv.Images {
-		running, exposed := 0, false
+		running := 0
 		for _, c := range im.Containers {
 			if c.State == "running" {
 				running++
-				exposed = exposed || c.Exposed
 			}
 		}
 		cs, _ := json.Marshal(append([]containerRef{}, im.Containers...))
-		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,size,created,containers,running,in_use,exposed,first_seen,last_seen)
-			VALUES(?,'image',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(host_id,kind,name) DO UPDATE SET update_checked=CASE WHEN image_id=excluded.image_id THEN update_checked ELSE 0 END,
-			image_id=excluded.image_id,exposed=excluded.exposed,size=excluded.size,
+		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,size,created,containers,running,in_use,first_seen,last_seen)
+			VALUES(?,'image',?,?,?,?,?,?,?,?,?) ON CONFLICT(host_id,kind,name) DO UPDATE SET update_checked=CASE WHEN image_id=excluded.image_id THEN update_checked ELSE 0 END,
+			image_id=excluded.image_id,size=excluded.size,
 			created=excluded.created,containers=excluded.containers,running=excluded.running,in_use=excluded.in_use,last_seen=excluded.last_seen,present=1`,
-			host, im.Name, im.ImageID, im.Size, im.Created, string(cs), running, len(im.Containers) > 0, exposed, ts, ts); err != nil {
+			host, im.Name, im.ImageID, im.Size, im.Created, string(cs), running, len(im.Containers) > 0, ts, ts); err != nil {
 			return err
 		}
 	}
 	for _, c := range inv.Containers {
-		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,image_name,running,in_use,exposed,project,service,workdir,wanted_image,first_seen,last_seen) VALUES(?,'container',?,?,?,?,1,?,?,?,?,?,?,?)
-			ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,image_name=excluded.image_name,running=excluded.running,in_use=1,exposed=excluded.exposed,
+		if _, err := tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,image_name,running,in_use,project,service,workdir,wanted_image,first_seen,last_seen) VALUES(?,'container',?,?,?,?,1,?,?,?,?,?,?)
+			ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,image_name=excluded.image_name,running=excluded.running,in_use=1,
 			project=excluded.project,service=excluded.service,workdir=excluded.workdir,wanted_image=excluded.wanted_image,last_seen=excluded.last_seen,present=1`,
-			host, c.Name, c.Hash, c.ImageName, c.Running, c.Running && c.Exposed, c.Project, c.Service, c.Workdir, c.Wanted, ts, ts); err != nil {
+			host, c.Name, c.Hash, c.ImageName, c.Running, c.Project, c.Service, c.Workdir, c.Wanted, ts, ts); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO reach(target_id,port) SELECT id,?3 FROM targets WHERE host_id=?1 AND kind='container' AND name=?2 ON CONFLICT DO UPDATE SET port=?3", host, c.Name, c.port()); err != nil {
 			return err
 		}
 	}
-	return nil
+	return applyReach(tx, host)
 }
 
 // hasContent is false if the agent did not send the contents of an image or directory yet.

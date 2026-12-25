@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/csv"
@@ -112,9 +113,12 @@ func (a *App) routes(static fs.FS) http.Handler {
 	root.Handle("/", a.hostCheck(csrf.Handler(api)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/fonts/") { // A new font gets a new name.
+			h.Set("Cache-Control", "max-age=31536000, immutable")
+		}
 		if h.Get("Cache-Control") == "" {
 			h.Set("Cache-Control", "no-cache")
 		}
@@ -213,8 +217,33 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 		queue["db_updated"] = meta.UpdatedAt.Unix()
 	}
 	updated, _ := queue["db_updated"].(int64)
-	queue["problems"], err = a.problems(updated)
+	if queue["problems"], err = a.problems(updated); err != nil {
+		return nil, err
+	}
+	queue["counts"], err = a.menuCounts(r.URL.Query())
 	return queue, err
+}
+
+// menuCounts returns the numbers of the menu. Each one agrees with the list that its entry opens.
+func (a *App) menuCounts(q url.Values) (map[string]any, error) {
+	c, err := row(a.db, `SELECT (SELECT COUNT(DISTINCT f.rule)`+fromOpen+open+viewSQL(q)+`) findings,(SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1`+viewSQL(q)+`) inventory,
+		(SELECT COUNT(*) FROM hosts WHERE state='active')+1 hosts,(SELECT COUNT(*) FROM ignores) exceptions`)
+	if err != nil {
+		return nil, err
+	}
+	hs, err := rows(a.db, "SELECT id FROM (SELECT 0 id UNION ALL SELECT id FROM hosts WHERE state='active') t WHERE 1=1"+strings.ReplaceAll(hostSQL(q), "t.host_id", "t.id"))
+	n := 0
+	for _, h := range hs {
+		if l := a.readUpdates(h["id"].(int64)).List; l != nil {
+			for _, u := range l.Items {
+				if !u.Held {
+					n++
+				}
+			}
+		}
+	}
+	c["updates"] = n
+	return c, err
 }
 
 const (
@@ -277,11 +306,11 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 // ---- Targets ----
 
 func (a *App) getTargets(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,`+notice+` notice,`+stuck+` stuck,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,t.host_id,COALESCE(u.n,0) urgent,
+	ts, err := rows(a.db, `SELECT t.id,t.kind,t.name,t.image_id,t.size,t.created,t.containers,t.running,t.in_use,t.enabled,t.os,`+eolPast+` eol,`+notice+` notice,`+stuck+` stuck,t.exposed,t.image_name,t.origin,t.update_state,t.warning,t.last_scan_at,t.last_error,t.pkg_count,t.project,t.service,t.workdir,t.wanted_image,t.host_id,COALESCE(u.n,0) urgent,COALESCE(re.port,0) port,COALESCE(re.choice,'') choice,
 		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.medium,0) medium,COALESCE(c.low,0) low,COALESCE(c.unknown,0) unknown,COALESCE(c.fixable,0) fixable,COALESCE(c.new,0) new,
 		(SELECT s.status FROM scans s WHERE s.target_id=t.id AND s.status IN('queued','running') LIMIT 1) scan_status
 		FROM targets t LEFT JOIN (SELECT f.target_id,`+sevCount+`,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN `+isNew+` THEN 1 END) new FROM findings f WHERE 1=1`+open+`GROUP BY f.target_id) c ON c.target_id=t.id
-		LEFT JOIN (SELECT f.target_id,COUNT(DISTINCT f.rule) n FROM findings f JOIN rules r ON r.id=f.rule WHERE `+urgent+open+`GROUP BY 1) u ON u.target_id=t.id
+		LEFT JOIN (SELECT f.target_id,COUNT(DISTINCT f.rule) n FROM findings f JOIN rules r ON r.id=f.rule WHERE `+urgent+open+`GROUP BY 1) u ON u.target_id=t.id LEFT JOIN reach re ON re.target_id=t.id
 		WHERE t.present=1`+hostSQL(r.URL.Query())+` ORDER BY critical DESC,high DESC,t.name`)
 	for _, t := range ts {
 		t["containers"] = json.RawMessage(t["containers"].(string))
@@ -311,6 +340,9 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	out := map[string]any{"target": t, "products": products}
+	if out["reach"], err = a.containersOf("t.id=?", id); err != nil {
+		return nil, err
+	}
 	if out["counts"], err = row(a.db, "SELECT "+sevCount+`,COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN f.class='compromise' THEN 1 END) compromise,COUNT(CASE WHEN f.class='container' THEN 1 END) container,
 		COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,COUNT(CASE WHEN `+isNew+` THEN 1 END) new,COUNT(DISTINCT CASE WHEN f.class='vuln' AND `+urgent+` THEN f.rule END) urgent
 		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open, id); err != nil {
@@ -386,6 +418,8 @@ func (a *App) patchTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		Enabled bool   `json:"enabled"`
 		Reason  string `json:"reason"`
 		Days    int64  `json:"days"`
+
+		Reach *string `json:"reach"`
 	}
 	if err := body(r, &in); err != nil {
 		return nil, err
@@ -393,6 +427,13 @@ func (a *App) patchTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	name, err := a.targetName(id)
 	if err != nil {
 		return nil, err
+	}
+	if in.Reach != nil {
+		if err := a.setReach(id, *in.Reach); err != nil {
+			return nil, err
+		}
+		note(r, "%s: access from the network is %s", name, cmp.Or(*in.Reach, "not decided"))
+		return okay, nil
 	}
 	if in.Enabled {
 		if _, err := a.db.Exec("UPDATE targets SET enabled=1,"+noExclusion+" WHERE id=?", id); err != nil {
@@ -644,6 +685,10 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 	v["findings"], err = rows(a.db, `SELECT f.id,f.pkg,f.eco,f.installed,f.fixed,f.status,f.sev,f.location,f.message,f.first_seen,f.ignore_id,t.id target_id,t.name target,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.os,t.image_name,t.containers,t.project,t.service,t.workdir,t.origin,t.update_state,l.idx layer_idx,l.command layer_command
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
 		GROUP BY f.id ORDER BY t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
+	if err != nil {
+		return nil, err
+	}
+	v["containers"], err = a.containersOf("t.enabled=1 AND t.id IN(SELECT target_id FROM findings WHERE rule=? AND resolved_at=0)", id)
 	return v, err
 }
 

@@ -119,8 +119,10 @@ def rows(page):
     return int(m[1].replace(",", "")) if m else 0
 
 
-def tile(page, name):
-    return page.locator(f'a.tile:has-text("{name}")')
+def line(page, name):
+    """Returns the link and the number of a line in the list "Also open"."""
+    row = page.locator(f'#also li:has(a:text-is("{name}"))')
+    return row.locator("a"), row.locator("b")
 
 
 @pytest.mark.parametrize("look", ["desktop-light", "phone-dark"])
@@ -147,14 +149,87 @@ def test_content_security_policy(open_page):
     assert page.evaluate("fetch('/').then(r => r.headers.get('content-security-policy'))").startswith("default-src 'none'; script-src 'self'")
 
 
-@pytest.mark.parametrize("name", ["Signs of an attack", "Act now", "Container settings", "New in 7", "Secrets", "Resolved in 7"])
-def test_tile_agrees_with_list(open_page, name):
+@pytest.mark.parametrize("name", ["Container settings", "New in 7 days", "Secrets", "Resolved in 7 days"])
+def test_number_agrees_with_list(open_page, name):
     page = open_page()
-    number = int(tile(page, name).locator(".v").inner_text())
+    link, value = line(page, name)
+    number = int(value.inner_text())
     assert number > 0
-    tile(page, name).click()
+    link.click()
     page.wait_for_selector("main .pager")
     assert rows(page) == number
+
+
+def test_urgent_numbers_agree_with_lists(open_page):
+    page = open_page()
+    number = int(re.search(r"\d+", page.locator('main a:has-text("Show all"):not(:has-text("targets"))').inner_text())[0])
+    page.click('main a:has-text("Show all"):not(:has-text("targets"))')
+    page.wait_for_selector("main .pager")
+    assert rows(page) == number
+    page = open_page()
+    expect(page.locator(".alarm")).to_contain_text("2 signs of an attack on tool")
+    expect(page.locator(".alarm")).to_contain_text("/tmp/.x/miner")
+    page.click('.alarm a:text-is("Examine")')
+    page.wait_for_selector("main .pager")
+    assert rows(page) == 2
+
+
+def test_menu_numbers(open_page):
+    page = open_page("#/findings")
+    number = lambda name: int(page.locator(f'nav a:text-is("{name}")').get_attribute("data-n"))
+    assert number("Findings") == rows(page)
+    assert number("Hosts") == 4
+    page.click('nav a:text-is("Inventory")')
+    expect(page.locator("main h1")).to_have_text("Inventory")
+    assert number("Inventory") == page.locator("main tbody tr").count()
+    page.select_option("#host select", label="web1")
+    expect(page.locator('nav a:text-is("Inventory")')).to_have_attribute("data-n", "5")
+
+
+def test_phone_menu(open_page):
+    page = open_page(viewport={"width": 390, "height": 844})
+    expect(page.locator("nav")).to_be_hidden()
+    page.click("#menu")
+    page.click('nav a:text-is("Findings")')
+    expect(page.locator("main h1")).to_have_text("Findings")
+    expect(page.locator("nav")).to_be_hidden()
+
+
+def test_details_beside_the_list(open_page):
+    page = open_page("#/findings", viewport={"width": 1800, "height": 900})
+    page.click('main a:text-is("CVE-2026-0002")')
+    expect(page.locator("dialog[open]")).to_contain_text("On 4 targets")
+    expect(page.locator("main tr.sel")).to_contain_text("CVE-2026-0002")
+    page.click('main a:text-is("CVE-2026-0004")')  # The list still works.
+    expect(page.locator("dialog h1")).to_have_text("CVE-2026-0004")
+    expect(page.locator("main tr.sel")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    page.click('main a:text-is("CVE-2026-0002")')
+    page.click('nav a:text-is("Dashboard")')
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def test_path_and_decision(open_page):
+    page = open_page("#/findings")
+    page.click('main a:text-is("CVE-2026-0001")')
+    path = page.locator("dialog .route")
+    expect(path).to_have_class("route open")
+    expect(path).to_contain_text(re.compile("Network.*shop-web-1.*node:20.*zlib 3.0.1", re.S))
+    expect(page.locator("dialog")).to_contain_text("docker pull node:20")
+    page = open_page("#/map?cve=CVE-2026-0001")
+    expect(page.locator(".node.hot")).to_have_count(5)
+    page = open_page("#/target/34")
+    expect(page.locator("main .route")).to_have_class("route maybe v")
+    page.get_by_label("Your decision for shop-web-1").select_option("public")
+    expect(page.locator("main .route")).to_have_class("route open v")
+    expect(page.locator("main .head")).to_contain_text("Open to network")
+    page.get_by_label("Your decision for shop-web-1").select_option("internal")
+    expect(page.locator("main .route")).to_have_class("route internal v")
+    page.get_by_label("Your decision for shop-web-1").select_option("")
+    expect(page.locator("main .route")).to_have_class("route maybe v")
+    page = open_page("#/target/34", user="guest")
+    assert page.locator("main select").count() == 0
 
 
 def test_scope_stays_after_reload(open_page):
@@ -173,7 +248,7 @@ def test_search_and_details(open_page):
     expect(page.locator("main tbody tr")).to_have_count(1)
     page.click("main tbody a")
     dialog = page.locator("dialog[open]")
-    expect(dialog).to_contain_text("Where it is (4)")
+    expect(dialog).to_contain_text("On 4 targets")
     expect(dialog).to_contain_text("redis:7-alpine")
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
@@ -302,7 +377,7 @@ def test_reader_sees_no_controls(open_page, name):
 def test_reader_cannot_change(open_page):
     page = open_page("#/findings", user="guest")
     page.click("main tbody a")
-    expect(page.locator("dialog[open]")).to_contain_text("Where it is")
+    expect(page.locator("dialog[open]")).to_contain_text("What to do")
     assert page.locator("dialog form").count() == 0
     status = page.evaluate("fetch('api/scans', {method: 'POST', body: '{\"all\":true}'}).then(r => r.status)")
     assert status == 403
@@ -337,10 +412,10 @@ def test_host_filter(open_page):
     expect(page.locator("main h1")).to_have_text("Findings")
     assert rows(page) == 2
     page.click('nav a:has-text("Dashboard")')
-    expect(tile(page, "Act now").locator(".v")).to_have_text("1")
+    expect(page.locator('main a:text-is("Show all 1")')).to_have_count(1)
     page.click('nav a:has-text("Map")')
-    expect(page.locator('.node[aria-label^="Host"]')).to_have_count(1)
-    expect(page.locator(".node")).to_have_count(7)
+    expect(page.locator('.node[aria-label^="Host"]')).to_have_count(2)  # The host and the network
+    expect(page.locator(".node")).to_have_count(8)
     page.click('nav a:has-text("Packages")')
     expect(page.locator("main h1")).to_have_text("Packages")
     for tab in ["", "?tab=cleanup", "?tab=bases"]:
@@ -529,7 +604,7 @@ def test_package_sources(open_page):
     page.goto(page.url + "&x=1" if "?" in page.url else page.url.replace("#/updates", "#/target/21?tab=updates&show=sources"))
     expect(page.locator("main tbody tr")).to_have_count(2)
     page = open_page("#/")
-    expect(page.locator("main .note.bad", has_text="package sources of apt do not answer")).to_contain_text("download.example.org trixie")
+    expect(page.locator("#problems li", has_text="package sources of apt do not answer")).to_contain_text("download.example.org trixie")
 
 
 COPY = {"permissions": ["clipboard-read", "clipboard-write"]}
@@ -637,7 +712,7 @@ def test_few_status_requests(open_page):
     page.wait_for_selector("main h1")
     page.wait_for_timeout(300)
     requests = []
-    page.on("request", lambda r: requests.append(r.url) if r.url.endswith("api/status") else None)
+    page.on("request", lambda r: requests.append(r.url) if "api/status" in r.url else None)
 
     def minutes(n):
         requests.clear()
@@ -666,7 +741,7 @@ def test_host_filter_does_not_hide_the_selection(open_page):
     # A link of a problem must not end on an empty page.
     page.select_option("#host select", label="mail")
     page.goto(base + "#/")
-    page.click('main .note a:text-is("Show them")')
+    page.click('#problems a:text-is("Show them")')
     expect(page.locator("#host select")).to_have_value("")
 
 

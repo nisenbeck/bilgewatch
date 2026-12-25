@@ -5,16 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bilgewatch</title>
 <link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script src="app.js" type="module"></script>
 </head>
 <body>
-<aside>
-  <a class="brand" href="#/"><img src="icon.svg" alt="" width="24" height="24">Bilgewatch</a>
-  <nav id="nav" aria-label="Main"></nav>
-  <div class="scope"><div id="scope-l">Targets</div><div id="scope" role="group" aria-labelledby="scope-l"></div></div>
-  <div id="host" class="scope"></div>
-  <div id="status" role="status"></div>
+<aside id="rail">
+  <div class="top"><a class="brand" href="#/"><span class="lad" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Bilgewatch</a><button id="menu" aria-expanded="false" aria-controls="side">Menu</button></div>
+  <div id="side">
+    <nav id="nav" aria-label="Main"></nav>
+    <div class="scope"><div id="scope-l">Targets</div><div id="scope" role="group" aria-labelledby="scope-l"></div></div>
+    <div id="host" class="scope"></div>
+    <div id="status" role="status"></div>
+  </div>
 </aside>
 <main id="main" tabindex="-1"></main>
 <dialog id="drawer" aria-label="Finding details"></dialog>
