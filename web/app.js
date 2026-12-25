@@ -274,7 +274,7 @@ function issueRoute(x) {
   if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
   else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
   else if (x.onward?.length) steps.push([count(x.onward.length, 'more container'), 'in the same Docker network']);
-  return h('ol', { class: `route ${x.reach}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
+  return h('ol', { class: `route ${x.reach}${innerWidth < 800 ? ' v' : ''}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
 }
 const issueItem = (x) => h('li', { class: 'issue', 'data-issue': x.id },
   h('div', { class: 'head' }, sev(x.sev), h('h3', {}, x.title), h('span', { class: 'sp' }), h('span', { class: 'm' }, x.since ? 'Open since ' + day(x.since) : '')),
