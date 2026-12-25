@@ -711,6 +711,17 @@ def test_accept_new_host_after_copy(open_page):
     expect(page.locator('main tbody a:text-is("new1")')).to_have_count(1)
 
 
+def test_logos(open_page):
+    """The logo is only an addition to the name. An unknown program has none."""
+    page = open_page("#/inventory")
+    row = page.locator("main tbody tr", has=page.locator('a:text-is("node:20")')).first
+    expect(row.locator("svg.logo[aria-hidden=true]")).to_have_count(2)  # Node.js and Debian
+    names = page.eval_on_selector_all("main tbody tr", "rows => rows.filter(r => !r.querySelector('td svg.logo')).map(r => r.cells[0].innerText)")
+    assert names, "each target has a logo"
+    page.goto(page.url.split("#")[0] + "#/hosts")
+    expect(page.locator('main tbody tr:has-text("web1") svg.logo')).to_have_count(1)
+
+
 def test_host_without_packages(open_page):
     """A server without dpkg must not look like a server without problems."""
     page = open_page("#/")

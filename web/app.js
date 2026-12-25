@@ -1,4 +1,6 @@
 // All text from scan results goes through text nodes. This file does not use innerHTML.
+import { ICONS } from './icons.js';
+
 const $ = (id) => document.getElementById(id);
 const SVG = new Set(['svg', 'path', 'line', 'circle', 'text', 'g', 'rect']);
 function h(tag, props, ...kids) {
@@ -12,6 +14,10 @@ function h(tag, props, ...kids) {
   e.append(...kids.flat(9).filter((x) => x != null && x !== false));
   return e;
 }
+
+const logo = (key) => ICONS.has(key) ? h('svg', { class: 'logo', viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: ICONS.get(key) })) : null;
+const osLogo = (os) => logo((os || '').split(' ')[0].toLowerCase());
+const imageLogo = (name) => logo((name || '').split('@')[0].split('/').pop().split(':')[0]);
 
 // After the sign-in, the login page opens the same page again.
 const toLogin = (page) => location.replace('login' + page);
@@ -355,7 +361,7 @@ async function report({ q }) {
       h('p', { class: 'm' }, 'Bilgewatch compares installed software with public databases. It does not find all problems, and not each finding is a risk in practice.')),
     section('Most important issues', null, list.length ? h('ul', { class: 'list' }, list.slice(0, 10).map(issueItem)) : h('p', { class: 'm' }, 'No combination of the open findings gives an attacker a known way in.'), list.length > 10 ? h('p', { class: 'm' }, `${num(list.length - 10)} more issues are in Bilgewatch.`) : null),
     project ? null : section('Critical and high, by day', null, trend(s.trend)), project ? null : fixTimeCard(s),
-    section('Targets with the most critical findings', null, table([{ h: 'Target', f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null)] }, ...sevCols, { h: 'With fix', n: 1, f: (t) => num(t.fixable) }], [...part].sort((a, b) => b.critical - a.critical || b.high - a.high).slice(0, 10), { empty: 'No targets.' }))];
+    section('Targets with the most critical findings', null, table([{ h: 'Target', f: (t) => [t.kind === 'image' || t.kind === 'registry' ? imageLogo(t.name) : null, h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null)] }, ...sevCols, { h: 'With fix', n: 1, f: (t) => num(t.fixable) }], [...part].sort((a, b) => b.critical - a.critical || b.high - a.high).slice(0, 10), { empty: 'No targets.' }))];
 }
 
 // The list has only a summary for each finding, so the text is general. The details have the commands.
@@ -509,7 +515,7 @@ async function projectPage({ id }) {
         h('p', { class: 'm' }, !cmd ? 'There is no command, because the directory of the project is not clear.' : `The command ${built ? 'pulls and builds' : 'pulls'} the images again and starts all services of the project. Services that are stopped now also start.`))),
     h('div', { class: 'card' }, table([
       { h: 'Service', s: (c) => c.service, f: (c) => [h('a', { href: '#/target/' + c.id }, c.service || c.name), h('div', {}, usage(c), c.wanted_image ? tag('Uses an old image', 'bad') : null)] },
-      { h: 'Image', s: (c) => c.image_name, f: (c) => { const i = imageOf(all, c); return i ? [h('a', { href: '#/target/' + i.id }, i.name), h('div', {}, i.eol ? tag('End of life', 'bad') : null, i.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(i))] : c.image_name; } },
+      { h: 'Image', s: (c) => c.image_name, f: (c) => { const i = imageOf(all, c); return i ? [imageLogo(i.name), h('a', { href: '#/target/' + i.id }, i.name), h('div', {}, i.eol ? tag('End of life', 'bad') : null, i.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(i))] : [imageLogo(c.image_name), c.image_name]; } },
       { h: 'Container findings', n: 1, s: total, l: (c) => inTarget(c.id), f: (c) => num(total(c)) },
       ...KEYS.slice(0, 2).map((k, n) => ({ h: SEV[4 - n], n: 1, s: (c) => imageOf(all, c)?.[k] || 0, l: (c) => inTarget(imageOf(all, c).id, { sev: 4 - n }), f: (c) => num(imageOf(all, c)?.[k]) })),
       { h: 'Act now', n: 1, s: (c) => imageOf(all, c)?.urgent || 0, l: (c) => inTarget(imageOf(all, c).id, { urgent: '1' }), f: (c) => num(imageOf(all, c)?.urgent) }, mapCol(mapTarget),
@@ -779,9 +785,9 @@ async function inventory({ q }) {
       me.admin && h('form', { class: 'chk', onsubmit: (e) => { e.preventDefault(); act(async () => { const r = await api('targets', 'POST', { ref: ref.value }); location.hash = '#/target/' + r.id; poll(); })(); } }, ref, tags, h('button', {}, 'Add registry image'))),
     hidden ? h('p', { class: 'm' }, `${count(hidden, 'image')} without a container are not in this list. `, h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')) : null,
     h('div', { class: 'card' }, table([
-      { h: 'Target', s: (t) => t.name, f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null, t.last_error ? tag('Scan failed', 'bad', t.last_error) : t.warning ? tag('Scan incomplete', 'bad', t.warning) : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.wanted_image ? tag('Uses an old image', 'bad') : null, t.new ? tag(`${num(t.new)} new`, 'acc') : null)] },
+      { h: 'Target', s: (t) => t.name, f: (t) => [t.kind === 'image' || t.kind === 'registry' ? imageLogo(t.name) : null, h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null, t.last_error ? tag('Scan failed', 'bad', t.last_error) : t.warning ? tag('Scan incomplete', 'bad', t.warning) : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.wanted_image ? tag('Uses an old image', 'bad') : null, t.new ? tag(`${num(t.new)} new`, 'acc') : null)] },
       { h: 'Type', c: 'nw', s: (t) => KIND[t.kind], f: (t) => KIND[t.kind] },
-      { h: 'System or image', s: (t) => t.os || t.image_name, f: (t) => t.os || t.image_name || '–' },
+      { h: 'System or image', s: (t) => t.os || t.image_name, f: (t) => [t.os ? osLogo(t.os) : imageLogo(t.image_name), t.os || t.image_name || '–'] },
       { h: 'Image built', c: 'nw', desc: 1, s: (t) => t.created > 315532800 ? t.created : null, f: (t) => t.created > 315532800 ? day(t.created) : '–' },
       { h: 'Size', n: 1, s: (t) => t.size || null, f: (t) => size(t.size) },
       { h: 'Packages', n: 1, s: (t) => t.last_scan_at ? t.pkg_count : null, l: (t) => t.kind !== 'container' && link('target/' + t.id, { tab: 'packages' }), f: (t) => t.last_scan_at && t.kind !== 'container' ? num(t.pkg_count) : '–' },
@@ -873,7 +879,7 @@ function overview(d, x) {
   h('div', {},
     section('Details', null, h('dl', {}, [
       t.kind === 'container' ? ['Image', d.related.length ? d.related.map((x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', { class: 'm' }, `${count(x.findings, 'finding')}, ${num(x.critical)} critical`)]) : t.image_name] : null,
-      t.kind !== 'container' ? ['System', t.os || 'Not found'] : null, t.kind !== 'container' ? ['Packages', d.ecosystems.map((e) => `${num(e.n)} ${e.eco}`).join(', ') || 'None'] : null,
+      t.kind !== 'container' ? ['System', [osLogo(t.os), t.os || 'Not found']] : null, t.kind !== 'container' ? ['Packages', d.ecosystems.map((e) => `${num(e.n)} ${e.eco}`).join(', ') || 'None'] : null,
       d.products.length ? ['Software', d.products.map((p) => h('div', {}, `${p.name} ${p.version} `, p.eol ? tag(eolText(p.eol), p.past ? 'bad' : p.soon ? 'acc' : '') : null))] : null,
       t.project ? ['Project', h('a', { href: projectLink(t) }, t.project)] : null,
       t.origin === 'local' ? ['Origin', 'Built here'] : t.origin === 'registry' ? ['Origin', { current: t.notice ? 'Registry, this is the newest image, but the maker does not maintain it anymore' : 'Registry, this is the newest image', available: 'Registry, a newer image is available', no_access: 'Registry, no access', error: 'Registry, the last check failed', not_checked: 'Registry. Bilgewatch does not ask it for new images, because only another host uses it. To permit this, add a login for it in the settings' }[t.update_state] || 'Registry'] : null,
@@ -1198,7 +1204,7 @@ async function hosts() {
       me.admin && h('div', { class: 'acts' }, h('button', { onclick: change(x, { refused_ip: x.refused_ip }) }, 'Permit the new address'), h('button', { onclick: change(x, { forget: true }) }, 'Hide this message')))),
     h('div', { class: 'card' }, table([
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null, x.no_packages ? tag('Host not examined', 'acc', NO_PACKAGES) : null)] },
-      { h: 'System', s: (x) => x.os, f: (x) => [x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => x.no_packages ? '–' : num(x.pkg_count) },
+      { h: 'System', s: (x) => x.os, f: (x) => [osLogo(x.os), x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => x.no_packages ? '–' : num(x.pkg_count) },
       { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, ofHost(x, 'image', x.images)), h('div', { class: 'nw' }, ofHost(x, 'container', x.containers)), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
       { h: 'Your rating', s: (x) => (x.exposure === 'internet' ? 2 : x.exposure === 'internal' ? 0 : 1) + (x.weight === 'high' ? 10 : x.weight === 'low' ? 0 : 5), desc: 1, title: 'It changes the severity of the issues on the host', f: ratingCell },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
