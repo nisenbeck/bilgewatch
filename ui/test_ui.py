@@ -985,10 +985,43 @@ def test_issues(open_page):
     assert page.locator(".issue").count() > 1
     entry = page.locator('[data-issue="entry-8"]')
     assert "An attacker can get into the container" in entry.inner_text()
-    assert entry.locator(".route.open li").count() == 2
+    assert entry.locator(".route.open li").count() == 3
     page.get_by_label("Type").select_option("attack")
     expect(page.locator(".issue")).to_have_count(1)
     page.goto(page.url.split("#")[0] + "#/issues")
     page.locator('[data-issue="entry-8"]').get_by_role("link", name="urgent CVE").click()
     page.wait_for_selector("[data-rule]")
     assert "target/2" in page.url and "urgent=1" in page.url
+
+
+def test_issue_shows_the_way_to_other_containers(open_page):
+    page = open_page("#/issues")
+    entry = page.locator('[data-issue="entry-8"]')
+    expect(entry).to_contain_text("From there, an attacker can connect to shop-cache-1")
+    expect(entry.locator(".route li")).to_have_count(3)
+
+
+def test_benchmark(open_page):
+    page = open_page("#/cis")
+    row = page.locator('main tbody tr:has-text("The container is not privileged")')
+    expect(row).to_contain_text("1 failed")
+    row.locator("summary").click()
+    expect(row.get_by_role("link", name="tool")).to_be_visible()
+    expect(page.locator("main .note")).to_contain_text("Update the agent")
+    page.get_by_label("Container").select_option("8")
+    expect(row).to_contain_text("Passed")
+
+
+def test_report(open_page):
+    page = open_page("#/report")
+    expect(page.locator("main h1")).to_have_text("Security report")
+    ink = page.evaluate("getComputedStyle(document.body).color")
+    assert page.locator(".issue").count() > 1
+    page.get_by_label("Project").select_option("shop")
+    expect(page.locator("main .sub")).to_contain_text("Project shop")
+    assert page.locator(".issue").count() > 0
+    page.emulate_media(media="print", color_scheme="dark")
+    assert page.evaluate("getComputedStyle(document.body).color") == ink, "paper is always light"
+    expect(page.locator("#rail")).to_be_hidden()
+    expect(page.get_by_role("button", name="Print or save as PDF")).to_be_hidden()
+    expect(page.locator(".lead")).to_be_visible()

@@ -69,7 +69,7 @@ func TestIssues(t *testing.T) {
 	exec("UPDATE findings SET sev=3 WHERE id=7")
 	finding(8, 5, "compromise", "IOC-003", "", 3)
 	exec("UPDATE targets SET eol=1 WHERE id=1")
-	check("attack-5:4 takeover-2:4 database-2:3 host-5:3 eol-2:2")
+	check("attack-5:4 takeover-2:4 database-2:3 host-5:3")
 
 	// An exception and a fix have an effect immediately.
 	exec("UPDATE findings SET ignore_id=1 WHERE id IN(3,8)")

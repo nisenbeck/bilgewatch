@@ -273,12 +273,13 @@ function issueRoute(x) {
   const steps = [['Network', 'other computers', x.reach], [x.target, 'container']];
   if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
   else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
+  else if (x.onward?.length) steps.push([count(x.onward.length, 'more container'), 'in the same Docker network']);
   return h('ol', { class: `route ${x.reach}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
 }
 const issueItem = (x) => h('li', { class: 'issue', 'data-issue': x.id },
   h('div', { class: 'head' }, sev(x.sev), h('h3', {}, x.title), h('span', { class: 'sp' }), h('span', { class: 'm' }, x.since ? 'Open since ' + day(x.since) : '')),
   h('p', {}, h('a', { href: '#/target/' + x.target_id }, x.target), ' ', x.kind === 'host' ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x) }, x.project)) : null),
-  issueRoute(x), h('p', {}, x.text), h('p', {}, h('b', {}, 'Next step: '), x.next),
+  issueRoute(x), h('p', {}, x.text), x.onward?.length ? h('p', {}, `From there, an attacker can connect to ${pkgs(x.onward.map((o) => o.name).join(','))}, because they use the same Docker network (${[...new Set(x.onward.map((o) => o.network))].join(', ')}).`) : null, h('p', {}, h('b', {}, 'Next step: '), x.next),
   h('p', { class: 'm' }, 'Evidence: ', x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)])));
 async function issues({ q }) {
   const all = await api('issues' + view()), kind = q.get('kind') || '', list = all.filter((x) => (!kind || x.kind === kind) && (!q.get('sev') || String(x.sev) === q.get('sev')));
@@ -286,6 +287,48 @@ async function issues({ q }) {
     h('p', { class: 'sub2' }, 'An issue is a combination of findings that gives an attacker a way in or a way on. Correct the issues first. All other problems are in the ', h('a', { href: '#/findings' }, 'findings'), '.'),
     all.length ? h('div', { class: 'filters' }, select('Type', 'kind', q, Object.keys(ISSUE).filter((k) => all.some((x) => x.kind === k)).map((k) => [k, ISSUE[k]])), select('Severity', 'sev', q, [4, 3, 2].map((n) => [String(n), SEV[n]]))) : null,
     list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map(issueItem))) : h('div', { class: 'card empty' }, all.length ? 'No issue agrees with the filter.' : 'No issues. No combination of the open findings gives an attacker a known way in.')];
+}
+
+// ---- CIS Docker Benchmark ----
+const passRate = (cs) => { const ok = cs.reduce((n, c) => n + c.passed, 0), all = ok + cs.reduce((n, c) => n + c.failed.length, 0); return { ok, all, pct: all ? Math.floor(100 * ok / all) : 0 }; };
+async function cis({ q }) {
+  const r = await api('cis' + view()), only = +q.get('target') || 0, byId = new Map(r.containers.map((c) => [c.id, c]));
+  const list = !only ? r.controls : r.controls.map((c) => ({ ...c, failed: c.failed.filter((i) => i === only), unknown: c.unknown.filter((i) => i === only), passed: c.failed.includes(only) || c.unknown.includes(only) || !byId.has(only) ? 0 : 1 }));
+  const p = passRate(list), old = new Set(list.flatMap((c) => c.unknown)).size, names = (ids) => h('ul', { class: 'list' }, ids.map((i) => h('li', {}, h('a', { href: '#/target/' + i }, byId.get(i).name), ' ', hostTag(byId.get(i)))));
+  return [head('Container benchmark', p.all ? h('span', { class: 'm' }, `${p.pct}% passed, ${num(p.ok)} of ${num(p.all)} checks`) : null),
+    h('p', { class: 'sub2' }, `These checks follow the numbers of the CIS Docker Benchmark ${r.version}. The texts and the severities are from Bilgewatch. It examines only the settings of the containers, and not Docker itself or the host. This is not a certification.`),
+    old ? h('div', { class: 'note' }, `Some values are not known for ${count(old, 'container')}. Update the agent on the server of these containers.`) : null,
+    r.containers.length ? h('div', { class: 'filters' }, select('Container', 'target', q, r.containers.map((c) => [String(c.id), c.name + (c.host_id ? on(c) : '')]))) : null,
+    r.containers.length ? h('div', { class: 'card' }, table([
+      { h: 'Result', w: '100px', desc: 1, s: (c) => c.failed.length, f: (c) => c.failed.length ? tag(only ? 'Failed' : `${num(c.failed.length)} failed`, 'bad') : c.passed ? tag('Passed', 'good') : tag('Not known') },
+      { h: 'Check', s: (c) => c.title, f: (c) => [h('b', {}, c.title), h('div', { class: 'm' }, 'Risk: ' + c.why), c.failed.length ? h('div', { class: 'm' }, 'Next step: ' + c.fix) : null, !only && c.failed.length ? h('details', {}, h('summary', {}, 'Show the containers'), names(c.failed)) : null] },
+      { h: 'Severity', w: '110px', desc: 1, s: (c) => c.weight, f: (c) => sev(c.weight) },
+      { h: 'Number', w: '80px', s: (c) => c.id.split('.').reduce((n, x) => n * 100 + +x, 0), f: (c) => c.id },
+    ], [...list].sort((a, b) => !!b.failed.length - !!a.failed.length || b.weight - a.weight), { id: 'cis', fixed: true })) : h('div', { class: 'card empty' }, 'There is no container to examine.')];
+}
+
+// ---- Report ----
+// A page for people who do not work with Bilgewatch each day. The browser prints it or saves it as a PDF.
+async function report({ q }) {
+  const [all, s, found, bench, apt] = await Promise.all([api('targets'), api('summary' + view()), api('issues' + view()), api('cis' + view()), api('updates')]);
+  const mine = all.filter((t) => onHost(t) && t.enabled && t.kind !== 'candidate' && (scope.value === 'all' || t.in_use)), project = q.get('project') || '';
+  const ts = mine.filter((t) => !project || t.project === project), images = new Set(ts.filter((t) => t.kind === 'container').map((t) => t.host_id + ' ' + t.image_name));
+  const part = project ? [...ts, ...mine.filter((t) => t.kind === 'image' && images.has(t.host_id + ' ' + t.name))] : ts, sum = (k) => part.reduce((n, t) => n + t[k], 0);
+  const list = found.filter((x) => !project || x.project === project), ids = new Set(ts.map((t) => t.id)), p = passRate(bench.controls.map((c) => project ? { failed: c.failed.filter((i) => ids.has(i)), passed: ts.filter((t) => bench.containers.some((b) => b.id === t.id) && !c.failed.includes(t.id) && !c.unknown.includes(t.id)).length } : c));
+  const waits = apt.filter((x) => onHost({ host_id: x.id })).map((x) => [hostName(x.id), waiting(x).filter((u) => u.security).length]).filter(([, n]) => n);
+  const serious = list.filter((x) => x.sev === 4).length, what = project ? `Project ${project}` : me.hosts?.length && host.value ? `Host ${hostName(+host.value)}` : 'All hosts';
+  const fact = (l, v, d) => h('li', {}, h('div', { class: 'led' }, h('span', {}, l), h('b', {}, v)), h('div', { class: 'm' }, d));
+  return [head('Security report', h('button', { class: 'p noprint', onclick: () => print() }, 'Print or save as PDF')),
+    h('p', { class: 'sub' }, `${what}${project && host.value ? ` on ${hostName(+host.value)}` : ''}, ${day(Date.now() / 1000)}. ${count(part.length, 'target')}${scope.value === 'in_use' ? ' in use' : ''}.`),
+    h('div', { class: 'filters noprint' }, select('Project', 'project', q, [...new Set(mine.map((t) => t.project).filter(Boolean))].sort().map((x) => [x, x]))),
+    h('section', { class: 'card' }, h('h2', {}, 'Summary'), h('p', { class: 'lead' }, serious ? `${count(serious, 'critical issue')} must be corrected first.` : list.length ? `There is no critical issue. ${count(list.length, 'issue')} with a lower severity ${list.length === 1 ? 'is' : 'are'} open.` : 'There are no open issues.'),
+      h('ul', { class: 'list facts' }, fact('Open issues', num(list.length), 'Combinations of problems that give an attacker a way in'), fact('Critical and high findings', num(sum('critical') + sum('high')), `${num(sum('critical'))} critical, ${num(sum('high'))} high`),
+        fact('Findings with a fix', num(sum('fixable')), 'An update or a changed setting corrects them'), fact('Container benchmark', p.all ? p.pct + '%' : '–', `${num(p.ok)} of ${num(p.all)} checks passed`),
+        project ? null : fact('Security updates', num(waits.reduce((n, [, x]) => n + x, 0)), waits.length ? waits.map(([a, n]) => `${a}: ${n}`).join(', ') : 'No known security update is missing on the hosts')),
+      h('p', { class: 'm' }, 'Bilgewatch compares installed software with public databases. It does not find all problems, and not each finding is a risk in practice.')),
+    section('Most important issues', null, list.length ? h('ul', { class: 'list' }, list.slice(0, 10).map(issueItem)) : h('p', { class: 'm' }, 'No combination of the open findings gives an attacker a known way in.'), list.length > 10 ? h('p', { class: 'm' }, `${num(list.length - 10)} more issues are in Bilgewatch.`) : null),
+    project ? null : section('Critical and high, by day', null, trend(s.trend)), project ? null : fixTimeCard(s),
+    section('Targets with the most critical findings', null, table([{ h: 'Target', f: (t) => [h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null)] }, ...sevCols, { h: 'With fix', n: 1, f: (t) => num(t.fixable) }], [...part].sort((a, b) => b.critical - a.critical || b.high - a.high).slice(0, 10), { empty: 'No targets.' }))];
 }
 
 // The list has only a summary for each finding, so the text is general. The details have the commands.
@@ -1317,11 +1360,11 @@ async function registryCard() {
 }
 
 // ---- Shell ----
-const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['packages', 'Packages']]],
-  ['Records', [['scans', 'Scans'], ['compare', 'Compare'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['settings', 'Settings']]]];
-const PAGES = { dashboard, issues, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, settings };
+const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['packages', 'Packages'], ['cis', 'Benchmark']]],
+  ['Records', [['report', 'Report'], ['scans', 'Scans'], ['compare', 'Compare'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['settings', 'Settings']]]];
+const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, settings };
 // The pages that use the host filter
-const FILTERED = ['dashboard', 'issues', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
+const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
 const menuNumbers = () => { for (const a of $('nav').querySelectorAll('a')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; } };
 let seq = 0, lastPath = '';
 async function render() {

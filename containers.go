@@ -22,7 +22,8 @@ type containerInspect struct {
 	State           struct{ Status string }
 	Config          struct {
 		Image, User  string
-		ExposedPorts map[string]struct{} `json:",omitempty"`
+		ExposedPorts map[string]struct{}      `json:",omitempty"`
+		Healthcheck  *struct{ Test []string } `json:",omitempty"`
 	}
 	HostConfig struct {
 		Privileged, ReadonlyRootfs    bool
@@ -30,6 +31,19 @@ type containerInspect struct {
 		NetworkMode, PidMode, IpcMode string
 		CapAdd, SecurityOpt           []string
 		PortBindings                  map[string][]struct{ HostIp, HostPort string }
+		// Docker always sends a restart policy. If it is missing, the agent is too old to send the fields below.
+		RestartPolicy *struct {
+			Name              string
+			MaximumRetryCount int
+		} `json:",omitempty"`
+		Memory, NanoCpus, CpuQuota int64                         `json:",omitempty"`
+		PidsLimit                  *int64                        `json:",omitempty"`
+		Devices                    []struct{ PathOnHost string } `json:",omitempty"`
+		UTSMode, UsernsMode        string                        `json:",omitempty"`
+	}
+	// Of the networks, only the names pass the socket proxy.
+	NetworkSettings struct {
+		Networks map[string]struct{} `json:",omitempty"`
 	}
 	Mounts []containerMount
 }
@@ -37,6 +51,7 @@ type containerInspect struct {
 type containerMount struct {
 	Type, Source, Destination string
 	RW                        bool
+	Propagation               string `json:",omitempty"`
 }
 
 func (d *Docker) Inspect(ctx context.Context, id string) (containerInspect, error) {

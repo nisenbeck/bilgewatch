@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -182,6 +183,18 @@ func uiData(a *App) error {
 	add(exec("UPDATE findings SET status='fixed in 3.5.6-1, not in the package sources' WHERE pkg='openssl1.1'"))
 	add(finding(22, "vuln", "CVE-2026-0007", "zlib", "ubuntu", "1.3.0", "", 2, "", "", n-3*day, 0))
 	add(a.keepReport(3, agentReport{Token: "t3", Hostname: "db1", IP: "192.0.2.9", Kernel: "6.1.0-30-amd64", Version: agentVersion(), Files: map[string][]byte{"etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"`), "var/lib/dpkg/status": []byte("x")}}))
+	// The settings of the containers on this server. The agent of the container "tool" is too old for the new fields.
+	inv := &inventory{}
+	for name, settings := range map[string]string{
+		"shop-web-1":   `{"AppArmorProfile":"docker-default","Config":{"User":"node"},"HostConfig":{"NetworkMode":"shop","RestartPolicy":{"Name":"always"},"PortBindings":{"3000/tcp":[{"HostIp":"","HostPort":"3000"}]}},"NetworkSettings":{"Networks":{"shop":{}}}}`,
+		"shop-cache-1": `{"AppArmorProfile":"docker-default","Config":{},"HostConfig":{"NetworkMode":"shop","ReadonlyRootfs":true,"RestartPolicy":{"Name":"always"},"PortBindings":{"6379/tcp":[{"HostIp":"127.0.0.1","HostPort":"6379"}]}},"NetworkSettings":{"Networks":{"shop":{}}}}`,
+		"tool":         `{"HostConfig":{"Privileged":true}}`,
+	} {
+		c := containerTarget{Name: name, Hash: name, Running: name != "tool"}
+		add(json.Unmarshal([]byte(settings), &c.Inspect))
+		inv.Containers = append(inv.Containers, c)
+	}
+	add(a.keepReport(0, agentReport{Docker: true, Inventory: inv}))
 	volumes := []*unusedVolumes{{Anonymous: 12, AnonymousSize: 3_000_000_000, Named: []volume{{"old_db", 700_000_000, n - 90*day}, {"new", -1, n}}}, {Anonymous: 0, Named: []volume{}}}
 	for id, l := range []*updateList{
 		{Time: n - 3600, Items: []aptUpdate{{Name: "curl", Installed: "8.14.1-2", Version: "8.14.1-2+deb13u2", Security: true}, {Name: "tzdata", Installed: "2026a-1", Version: "2026b-1"}}, Sources: []repository{{Site: "deb.debian.org", Suite: "trixie", Label: "Debian", Signed: n - 34*day, Seen: n - 3600}, {Site: "deb.debian.org", Suite: "trixie-security", Label: "Debian-Security", Signed: n - day, Until: n + 6*day, Seen: n - 3600}}},

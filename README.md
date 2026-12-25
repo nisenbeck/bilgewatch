@@ -23,6 +23,7 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 | Seite | Inhalt |
 |---|---|
 | Dashboard | Anzeichen eines Angriffs, dringende CVEs mit nächstem Schritt, Ziele mit den meisten Findings, Probleme beim Betrieb, Trend und Zeit bis zur Behebung |
+| Issues | Kombinationen von Problemen, die einem Angreifer einen Weg hinein oder weiter geben, nach Dringlichkeit sortiert |
 | Map | Karte vom Host über Compose-Projekt, Container und Image bis zu Paket und CVE, auf Wunsch nur mit den Pfaden zu dringenden CVEs. Das Kartensymbol in den Tabellen springt direkt zu einem Ziel, einem Paket oder einer CVE |
 | Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende, nicht mehr gepflegte Images und Aufräumliste, teils mit fertigem Docker-Befehl |
 | Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
@@ -30,6 +31,8 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 | Host updates | Welche Pakete könnte apt auf welchem Server aktualisieren, und welche bekommen gar keine Updates mehr? Dazu Programme, die nicht von apt kommen |
 | Findings | Suche und Filter über alle Ziele, CSV-Export |
 | Packages | In welchen Images steckt Paket X in welcher Version? |
+| Benchmark | Einstellungen aller Container im Vergleich mit dem CIS Docker Benchmark |
+| Report | Zusammenfassung für einen Host, ein Projekt oder alles, zum Drucken oder als PDF |
 | Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
 | Exceptions | Akzeptierte Risiken und ausgeschlossene Ziele mit Begründung und Ablaufdatum |
 | Audit log | Wer hat wann was geändert? |
@@ -37,6 +40,20 @@ Die Oberfläche läuft auf <http://127.0.0.1:8088>. Beim ersten Start liest der 
 Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM zum Herunterladen, wahlweise als CycloneDX oder SPDX. Sie enthält die Pakete von Trivy und die Programme, die nur Syft findet. Schwachstellen stehen nicht darin, dafür gibt es die Findings und ihren CSV-Export.
 
 Der Schalter links zeigt entweder nur benutzte Ziele ("In use") oder alle, also auch Images ohne Container. Tabellen lassen sich per Klick auf die Überschrift sortieren.
+
+### Issues
+
+Ein Finding ist ein einzelnes Problem. Ein Issue verbindet mehrere davon zu einem Angriffsweg, zum Beispiel einen offenen Port, ein Image mit ausgenutzter CVE und einen eingebundenen Docker-Socket. Bilgewatch meldet:
+
+- Anzeichen eines Angriffs ab Severity High
+- Container mit offenem Port und einer dringenden CVE oder einer kritischen CVE mit Fix, mit höherer Severity, wenn der Container auch noch den Host kontrollieren kann
+- offene Container, die den Host kontrollieren können, Secrets im Image haben oder Software ohne Support enthalten
+- Datenbank- und Verwaltungsports im Netz
+- Server mit dringenden CVEs, für die es ein Update gibt
+
+Ist ein Port nur auf dem Server selbst offen, könnte ihn ein Reverse Proxy veröffentlichen. Solche Issues stehen eine Stufe tiefer und verschwinden, wenn der Container als intern markiert ist. Unter jedem Issue steht, welche anderen Container ein Angreifer über dasselbe Docker-Netzwerk erreicht.
+
+Issues werden bei jedem Aufruf aus den offenen Findings berechnet. Ein Update zählt nach dem nächsten Scan, eine Ausnahme sofort.
 
 ### Priorität
 
@@ -76,6 +93,8 @@ Ein Image kann das neueste zu seinem Tag und trotzdem veraltet sein, weil der He
 Bilgewatch prüft die Einstellungen aller Container: privilegierter Modus, eingebundener Docker-Socket, sensible Host-Verzeichnisse, geteilte Namespaces, gefährliche Capabilities, im Netz erreichbare Ports und abgeschaltetes Seccomp oder AppArmor.
 
 Der eigene Proxy taucht dort ebenfalls auf, weil er den Docker-Socket braucht. Wer das akzeptiert, legt dafür eine Ausnahme an.
+
+Die Seite Benchmark prüft außerdem 24 Punkte nach dem CIS Docker Benchmark 1.6.0, etwa Benutzer, Speicherlimit und schreibgeschütztes Dateisystem. Übernommen sind nur die Nummern, Texte und Severity stammen von Bilgewatch. Docker selbst und der Host werden dabei nicht geprüft, eine Zertifizierung ersetzt die Seite also nicht. Einige Werte schickt erst der aktuelle Agent, bis dahin steht dort "Not known".
 
 ### Anzeichen eines Angriffs
 

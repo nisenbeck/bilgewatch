@@ -24,6 +24,7 @@ type issue struct {
 	Project  string     `json:"project"`
 	Reach    string     `json:"reach"` // "open", "maybe", or empty if the issue is not about a container
 	Since    int64      `json:"since"`
+	Onward   []neighbor `json:"onward"` // What an attacker can connect to from this container.
 	Evidence []evidence `json:"evidence"`
 }
 
@@ -61,7 +62,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 		name, _ := t["name"].(string)
 		project, _ := t["project"].(string)
 		reach, _ := t["reach"].(string)
-		out = append(out, issue{fmt.Sprintf("%s-%d", kind, id), kind, sev, title, text, next, id, name, i64(t["host_id"]), project, reach, since, ev})
+		out = append(out, issue{fmt.Sprintf("%s-%d", kind, id), kind, sev, title, text, next, id, name, i64(t["host_id"]), project, reach, since, nil, ev})
 	}
 	for _, t := range single {
 		id := i64(t["id"])
@@ -107,6 +108,10 @@ func (a *App) issues(scope string) ([]issue, error) {
 		} else if n := i64(t["critical"]); n > 0 {
 			hole, since = []evidence{{plural(n, "critical CVE") + " with a fix in the image", image, map[string]string{"sev": "4", "class": "vuln", "fix": "yes"}}}, i64(t["critical_at"])
 		}
+		old := evidence{"End of life software in the image", image, nil}
+		if len(hole) > 0 && i64(t["eol"]) == 1 {
+			hole = append(hole, old)
+		}
 		rights := evidence{plural(i64(t["control"]), "setting") + " with control of the host", id, map[string]string{"class": "container"}}
 		// An issue starts when its last part starts.
 		switch controls := i64(t["control"]) > 0; {
@@ -130,9 +135,9 @@ func (a *App) issues(scope string) ([]issue, error) {
 			add(t, "database", sevHigh, i64(t["db_at"]), "A database or administration port is open to the network", "Other computers can connect directly to the service.",
 				"Bind the port to 127.0.0.1, or remove it if only other containers use the service.", evidence{plural(n, "open port"), id, map[string]string{"rule": "CTR-006"}})
 		}
-		if i64(t["eol"]) == 1 && isOpen {
+		if i64(t["eol"]) == 1 && isOpen && len(hole) == 0 {
 			add(t, "eol", sevMedium, 0, "Software without support is open to the network", way+" Its software gets no more security updates.",
-				"Change to a version with support.", evidence{"End of life software in the image", image, nil})
+				"Change to a version with support.", old)
 		}
 	}
 	slices.SortFunc(out, func(x, y issue) int {
@@ -152,5 +157,21 @@ func plural(n int64, word string) string {
 }
 
 func (a *App) getIssues(_ http.ResponseWriter, r *http.Request) (any, error) {
-	return a.issues(viewSQL(r.URL.Query()))
+	list, err := a.issues(viewSQL(r.URL.Query()))
+	if err != nil {
+		return nil, err
+	}
+	near := map[int64]map[string][]neighbor{}
+	for i, x := range list {
+		if x.Reach == "" {
+			continue
+		}
+		if near[x.HostID] == nil {
+			if near[x.HostID], err = a.neighbors(x.HostID); err != nil {
+				return nil, err
+			}
+		}
+		list[i].Onward = near[x.HostID][x.Target]
+	}
+	return list, nil
 }
