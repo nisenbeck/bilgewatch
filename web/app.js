@@ -1188,7 +1188,7 @@ async function hosts() {
   const wait = d.items.filter((x) => x.state === 'pending'), active = d.items.filter((x) => x.state === 'active');
   return [hostsHead('hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
     h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
-    d.on ? null : h('div', { class: 'note' }, 'Agents are off. The README tells how to turn them on.'),
+    d.on ? null : h('div', { class: 'note' }, 'Agents are off. The file docs/agents.md tells how to turn them on.'),
     wait.map((x) => h('div', { class: 'card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, x.name || 'No name'), tag('Waits for your decision', 'acc'), h('span', { class: 'sp' }),
       me.admin && [remove(x), h('button', { class: 'p', onclick: () => acceptHost(x) }, 'Accept')]),
       h('dl', {}, [...(x.hostname === x.name ? [] : [['Host name', x.hostname]]), ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)], ['Registered', time(x.enrolled_at) + (x.code_by ? ', with a code of ' + x.code_by : '')]].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])))),

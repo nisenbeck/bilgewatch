@@ -1,10 +1,10 @@
 name: bilgewatch
 
-# Das Image kommt aus der Registry. Selbst bauen: docker compose up -d --build
+# The image comes from the registry. To build it yourself: docker compose up -d --build
 
 services:
-  # Reicht nur lesende Abfragen an Docker weiter und entfernt Umgebungsvariablen.
-  # Nur dieser Container sieht den echten Docker-Socket, und er hat kein Netzwerk.
+  # Permits only read queries to Docker and removes environment variables.
+  # Only this container has the real Docker socket, and it has no network.
   docker-proxy:
     image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
@@ -14,7 +14,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - docker-ro:/run/docker-ro
-      # Suche nach Hintertüren: Benutzer, Dienste und Cronjobs. Weitergegeben werden nur Treffer. Ohne diese Zeile meldet der Server eine unvollständige Prüfung.
+      # Search for backdoors: users, services and cron jobs. The proxy gives only the results.
+      # Without this line, the host shows an incomplete check.
       - /etc:/host/etc:ro
     network_mode: none
     read_only: true
@@ -24,8 +25,8 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
-  # Schreibt die Sicherungen. Der Scanner verarbeitet fremde Dateien und darf den
-  # Ordner deshalb nur lesen. So kann er alte Sicherungen nicht löschen oder ändern.
+  # Writes the backups. The scanner reads files from strangers, so it can only read the folder.
+  # Thus it cannot delete or change old backups.
   backup:
     image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
@@ -39,16 +40,16 @@ services:
     network_mode: none
     read_only: true
     cap_drop: [ALL]
-    # Damit klappt das Schreiben auch, wenn der Ordner einem normalen Benutzer gehört.
+    # With this, it can also write if the folder belongs to a normal user.
     cap_add: [DAC_OVERRIDE]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
     pids_limit: 64
     restart: unless-stopped
 
-  # Liest die Images, Container und Pakete dieses Servers und schreibt Berichte in
-  # einen gemeinsamen Ordner. Bilgewatch selbst hat keinen Zugriff auf Docker und auf
-  # Dateien des Servers. Internet braucht der Agent nur für Trivys Java-Datenbank und Regeln.
+  # Reads the images, containers and packages of this server and writes reports to a shared
+  # folder. Bilgewatch itself has no access to Docker or to files of the server.
+  # The agent needs the internet only for the Java database and the rules of Trivy.
   local-agent:
     image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
@@ -63,38 +64,38 @@ services:
     volumes:
       - local-agent:/data
       - local-in:/local
-      # Verbindungen gehen auch mit "ro". Der Agent kann den Socket aber nicht ersetzen.
+      # Connections also work with "ro", but the agent cannot replace the socket.
       - docker-ro:/run/docker-ro:ro
 
-      # Host-Pakete: Für den Abgleich reichen die ersten drei Pfade.
-      # Die Paketlisten von apt zeigen, welche Updates fehlen. Zum Abschalten die Zeilen entfernen.
+      # Packages of the host: the first three paths are sufficient to find vulnerabilities.
+      # The package lists of apt show the missing updates. To turn this off, remove the lines.
       - /etc/os-release:/host/etc/os-release:ro
       - /etc/debian_version:/host/etc/debian_version:ro
       - /var/lib/dpkg:/host/var/lib/dpkg:ro
       - /var/lib/apt/lists:/host/var/lib/apt/lists:ro
       - /etc/apt/preferences.d:/host/etc/apt/preferences.d:ro
-      # Vergleich der Programme mit den Prüfsummen ihrer Pakete, dazu Programme, die nicht von apt kommen.
-      # Ohne /usr meldet der Server eine unvollständige Prüfung. /opt darf fehlen.
+      # Comparison of the programs with the checksums of their packages, and programs that are not from apt.
+      # Without /usr, the host shows an incomplete check. You can remove /opt.
       - /usr:/host/usr:ro
       - /opt:/host/opt:ro
 
-      # Verzeichnisse: Jeder Ordner unter /scan wird ein eigenes Scan-Ziel.
-      # Die Dateien müssen für alle lesbar sein oder root gehören.
+      # Directories: each folder below /scan becomes a target.
+      # All users must have the right to read the files, or the files must belong to root.
       # - /srv/compose:/scan/compose:ro
-      # - /home/user/projekt:/scan/projekt:ro
+      # - /srv/projects/shop:/scan/shop:ro
     networks: [local-agent]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
-    # Obergrenzen, falls ein präpariertes Image den Scanner überlastet.
+    # Limits, in case a prepared image overloads the scanner.
     mem_limit: ${MEM_LIMIT:-6g}
     pids_limit: 512
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
-  # Annahme für die Agenten anderer Server. Läuft nur mit COMPOSE_PROFILES=agents.
-  # Der eigene Port trennt die Agenten von der Oberfläche. Der Dienst hat keine Datenbank, keinen Zugriff
-  # auf Docker und kein gemeinsames Netz mit Bilgewatch. Er legt nur Dateien ab.
+  # Receives the reports of other servers. Runs only with COMPOSE_PROFILES=agents.
+  # Its own port keeps the agents and the web interface separate. The service has no database, no access
+  # to Docker and no shared network with Bilgewatch. It only stores files.
   agents:
     image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
@@ -115,8 +116,8 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
-  # Die Oberfläche. Ohne Anmeldung gibt es hier nur die Login-Seite.
-  # TLS übernimmt ein Reverse Proxy, Vorlagen für nginx liegen in docs/nginx.
+  # The web interface. Without a session, it shows only the login page.
+  # A reverse proxy does the TLS encryption. Templates for nginx are in docs/nginx.
   bilgewatch:
     image: ghcr.io/nisenbeck/bilgewatch:1
     build: .
@@ -127,31 +128,31 @@ services:
       - "127.0.0.1:${PORT:-8088}:8080"
     environment:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
-      PORT: ${PORT:-8088} # Nur für den Link, den der Befehl "admin" ausgibt.
+      PORT: ${PORT:-8088} # Only for the link that the command "admin" shows.
       HOST_LABEL: ${HOST_LABEL:-docker-host}
       THREAT_FEEDS: ${THREAT_FEEDS:-on}
       AGENT_URL: ${AGENT_URL:-}
       TZ: ${TZ:-Europe/Berlin}
-      # Nur nötig, wenn vorhandene Docker-Logins übernommen werden sollen.
-      # Sonst Zugänge in der Oberfläche unter Settings eintragen.
+      # Only necessary to use the Docker logins of the server.
+      # In other cases, add the logins in the settings of the web interface.
       # DOCKER_CONFIG: /config/docker
     volumes:
       - data:/data
-      # Berichte des Agenten für diesen Server.
+      # Reports of the agent for this server.
       - local-in:/local
-      # Sicherungen für die Liste und den Befehl "restore". Schreiben darf nur der Dienst "backup".
+      # Backups for the list and the command "restore". Only the service "backup" can write them.
       - ./backup:/backup:ro
       - backup-io:/run/backup:ro
-      # Berichte anderer Server, und die Prüfsummen der gültigen Zugänge für die Annahme.
+      # Reports of other servers, and the hashes of the valid tokens for the service "agents".
       - agent-in:/agents/in
       - agent-auth:/agents/auth
 
-      # Vorhandene Docker-Logins, zusammen mit DOCKER_CONFIG oben:
+      # Docker logins of the server, together with DOCKER_CONFIG above:
       # - /root/.docker/config.json:/config/docker/config.json:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
-    # Obergrenzen, falls ein präpariertes Image den Scanner überlastet.
+    # Limits, in case a prepared image overloads the scanner.
     mem_limit: ${MEM_LIMIT:-6g}
     pids_limit: 512
     security_opt: ["no-new-privileges:true"]

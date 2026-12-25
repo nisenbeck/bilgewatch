@@ -1,0 +1,111 @@
+# Detection
+
+This document describes what Bilgewatch finds, how it counts, and where its limits are.
+
+## Vulnerabilities
+
+| Source | What it finds |
+|---|---|
+| Trivy | Packages of the operating system, and libraries of languages such as Node.js, Python, PHP, Ruby, Java, Go and Rust |
+| Syft and Grype | Programs without a package, for example PHP, Node.js, Redis or nginx |
+| Grype | Packages of nginx, PostgreSQL, MariaDB, Docker and Node.js from the package sources of their makers |
+
+The data of a distribution does not apply to packages from other makers. Bilgewatch compares the packages in the last line with the general CVE data instead. It does the same for the main program in Docker Hardened Images. For this, "Programs without a package" must be on in the settings.
+
+Nobody examines packages from other makers that are not in this list. If Bilgewatch finds such a package on a host, it shows it in the overview of the target.
+
+### How Bilgewatch counts
+
+- One CVE in one source package of one target is one finding. The command `trivy` counts each binary package and thus shows more.
+- If two tags have the same image, each tag is a target.
+- "New" findings came after the first scan of a target.
+- Kernel CVEs show only for the running kernel of a host. On Debian, there can be some hundred without a fix. In images, they come from header packages, and Bilgewatch omits them. The overview of the target shows their number.
+
+[Concepts](concepts.md#what-fix-means) explains the labels for a fix.
+
+## Missing updates of a server
+
+The agent compares the package lists of apt with the installed packages. It does not start `apt-get`, does not load the lists and installs nothing. The result is thus only as current as the lists on the server.
+
+Debian does not load the lists automatically without `unattended-upgrades` or this setting:
+
+```sh
+echo 'APT::Periodic::Update-Package-Lists "1";' | sudo tee /etc/apt/apt.conf.d/02periodic
+```
+
+With it, the existing timer `apt-daily` loads the lists one time each day. It does not install updates.
+
+| Label | Meaning |
+|---|---|
+| Security | The update comes from a security source of the distribution |
+| On hold | `apt-mark hold` or a rule in `/etc/apt/preferences.d` prevents the update. It does not count as missing |
+| Old lists | The lists are older than three days, or the distribution signed them more than seven days ago |
+| No answer | The package source gave no answer for more than one day, but apt tried it later |
+| Too old | The package source answers, but its provider does not update it anymore |
+| Restart needed | A newer kernel is installed, but the old one still runs |
+
+**Packages without a source** are in no package source of the server. Usually they are from an older release, or somebody installed them from a `.deb` file. No update corrects their vulnerabilities. `apt-get autoremove --purge` removes packages that nothing needs. Read its list before you confirm.
+
+**Programs without a package** are programs in `/usr/local` and `/opt` that apt does not update. If the scanners know the version of a program or library there, the folder is also a target with its own findings. This works for Go, for Rust with embedded version data, for common language libraries, and for known programs such as nginx or Redis. All other programs are only in the list. Scripts are not in the list.
+
+Some limits apply here:
+
+- The local agent does not see rules in the file `/etc/apt/preferences`. It sees only the folder `preferences.d`.
+- Bilgewatch does not know package sources that never gave an answer.
+- Bilgewatch does not find services that still use an old library after an update.
+- Ubuntu gives some updates to a part of the computers first. They show after they are available to all.
+
+## Containers
+
+Bilgewatch examines the settings of all containers:
+
+| Rule | Finding |
+|---|---|
+| CTR-001 | The container is privileged |
+| CTR-002 | The Docker socket is in the container |
+| CTR-003 | A sensitive directory of the host is in the container |
+| CTR-004 | The container shares a namespace with the host |
+| CTR-005 | The container has dangerous capabilities |
+| CTR-006 | A port is open to the network |
+| CTR-007 | Seccomp or AppArmor is off |
+
+The service `docker-proxy` of Bilgewatch also shows here, because it needs the Docker socket. If you accept this, add an exception.
+
+The page Benchmark examines 24 more controls with the numbers of the CIS Docker Benchmark 1.6.0. The texts and severities are from Bilgewatch. The page does not examine Docker itself or the host, and it does not replace a certification.
+
+## Secrets and settings
+
+Trivy looks for keys, tokens and passwords in images and directories, and for wrong settings, for example in a Dockerfile. This occurs on the server that has the image. For other servers, Bilgewatch gets only the location and the rule, not the secret.
+
+## Signs of an attack
+
+Vulnerabilities show where somebody could break in. These checks look for traces that it already occurred:
+
+| Rule | Check | Severity | Interval |
+|---|---|---|---|
+| MAL | A package is in the [list of malicious packages](https://github.com/ossf/malicious-packages) of the OpenSSF | Critical | Each scan, with new reports each hour |
+| IOC-001 | A program in a running container is not from its image | Medium, or High for suspicious locations | Approximately each hour |
+| IOC-002 | A system file is different from its Debian or Ubuntu package | High | Each day, and each hour after a difference |
+| IOC-003 | `/etc/ld.so.preload` loads a library into all programs | High | Approximately each hour |
+| IOC-004 | A second user has the ID 0 | High | Approximately each hour |
+| IOC-005 | A SUID program of root in `/usr` or `/opt` has no package | High | Approximately each hour |
+| IOC-006 | A systemd service or a system cron job starts a program from `/tmp`, `/var/tmp` or `/dev/shm` | High | Approximately each hour |
+
+For IOC-001, suspicious means that the file is in a temporary folder, is hidden, or replaces a program of the image.
+
+The comparison with malicious packages runs locally. The names of your packages do not leave the server. The first download has approximately 270 MB. `THREAT_FEEDS=off` stops this check.
+
+A finding is not proof. A container that installs software at its start causes IOC-001. A program that you replaced manually causes IOC-002. For known files, add an exception, if possible only for this one file.
+
+If you think that an attack occurred, do not delete the files. They are evidence.
+
+## Limits
+
+Bilgewatch is not an EDR system:
+
+- It sees files, with a delay of up to one day. It does not see processes, network connections or attacks that stay in the memory.
+- In containers, it does not see volumes, tmpfs or scripts without the right to execute, for example PHP web shells.
+- On servers, it does not see SSH keys, personal crontabs, or files without a package that have no SUID bit.
+- An attacker with root rights can change the checksums or the agent itself.
+- It does not know if a program really uses a vulnerable package.
+- It does not examine programs whose version the scanners cannot read.

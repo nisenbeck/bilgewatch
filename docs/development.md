@@ -1,0 +1,74 @@
+# Development
+
+Bilgewatch is one Go program without cgo. It contains the server, the agent and the web interface. The web interface is plain JavaScript and has no build step. SQLite stores the data.
+
+## Structure
+
+| Path | Contents |
+|---|---|
+| `main.go` | Start of all commands and the configuration |
+| `api.go`, `users.go`, `totp.go`, `audit.go` | Web server, API, login and audit log |
+| `scanner.go`, `report.go`, `sbom.go`, `runtimes.go` | Scans and their results |
+| `agent.go`, `local.go`, `ingest.go`, `hosts.go` | Agents and the reports of the servers |
+| `docker.go` | Docker client and the read-only socket proxy |
+| `backup.go`, `keeper.go`, `restore.go` | Backups |
+| `issues.go`, `urgent.go`, `reach.go`, `ratings.go` | Priorities and issues |
+| `containers.go`, `cis.go`, `compromise.go`, `integrity.go`, `backdoors.go` | Checks of containers and signs of an attack |
+| `updates.go`, `programs.go`, `registry.go`, `upgrades.go`, `notices.go`, `lifecycle.go` | Updates, versions and end of support |
+| `web/` | Web interface. The program contains these files |
+| `ui/` | Browser tests with Playwright |
+| `docs/` | Documentation and nginx templates |
+
+All containers start the same program with a different command: `serve`, `local-agent`, `socket-proxy`, `agent-ingest` or `backup-keeper`.
+
+## Build
+
+```sh
+docker compose up -d --build
+```
+
+This command builds the image from the source and starts it. Go is not necessary on your computer.
+
+## Tests
+
+Only Docker is necessary for the tests:
+
+```sh
+docker build --target build .   # Unit tests
+ui/run.sh                       # Browser tests in Chromium, with fixed test data
+UI_BROWSER=firefox ui/run.sh    # The same in Firefox. Use webkit for the engine of Safari
+ui/run.sh -k updates            # Only the tests with this text in their name
+```
+
+With Go on your computer, you can also use `go vet ./...` and `go test ./...`.
+
+GitHub runs the unit tests and the Chromium tests for each push to `main` and each pull request. It builds an image only if all tests pass.
+
+## Rules
+
+- Write the interface, comments and documentation in simple English.
+- Do not add a dependency if a small function is sufficient.
+- Bilgewatch must not get write access to Docker or to a monitored server.
+- If a change adds an outgoing connection, a stored secret or new data in a report, update [Security](security.md).
+- Do not put real host names, addresses or reports into tests.
+
+## Dependencies
+
+Dependabot opens pull requests for new versions of Trivy, Syft, Grype, Go, Alpine, the Go modules and the GitHub actions each Monday. After the merge, the image `edge` has the change. Servers with the tag `1` get it with the next release.
+
+The image `edge` is also built each Monday to get the current Alpine packages. The other images get them only with a new release.
+
+## Releases
+
+A tag with a message is sufficient. The workflow tests the code, builds the image and makes the release on GitHub. The message becomes the text of the release:
+
+```sh
+git tag -a v1.2.3 -m "Short description of the changes"
+git push origin v1.2.3
+```
+
+| Number | Increase it for |
+|---|---|
+| First | A change that needs manual work during the update |
+| Second | New functions |
+| Third | Corrections |

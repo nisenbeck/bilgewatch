@@ -1,0 +1,120 @@
+# User guide
+
+## Where to start
+
+1. Look at the **Dashboard**. The red number in the menu counts problems of Bilgewatch itself, for example a failed scan. Correct these first, because the results can be incomplete.
+2. Work through the **Issues** from top to bottom.
+3. Open **Actions**. One new image or one package update often resolves many findings.
+4. Make an **exception** for a risk that you accept. Give a reason and an end date.
+
+## Pages
+
+| Page | Contents |
+|---|---|
+| Dashboard | Signs of an attack, urgent CVEs with the next step, targets with the most findings, problems of Bilgewatch, trend, and time until a fix |
+| Issues | Combinations of problems that give an attacker a way in, the most dangerous first |
+| Findings | Search and filters for all targets, and CSV export |
+| Map | The path from a host through project, container and image to a package and a CVE |
+| Actions | Newer images, old containers, newer versions, package fixes, base images, end of support and clean-up |
+| Inventory | All targets with operating system, age and state, and one page for each Compose project |
+| Hosts | All monitored servers, and the tab "Missing updates" |
+| Packages | Which targets contain a package, and in which version |
+| Benchmark | The settings of all containers, compared with the CIS Docker Benchmark |
+| Scans | The queue and the history of the scans |
+| Exceptions | Accepted risks and excluded targets |
+| Settings | Scans, registries, backup, users, audit log, third-party tools and your account |
+
+The menu has two filters for most pages. "In use" shows only targets in use, and "All" also shows images without a container. If you have more than one server, you can also select a host.
+
+To sort a table, click a column heading. A map symbol in a table opens the map for this entry.
+
+## Issues
+
+A finding is one problem. An issue combines findings into a possible path for an attacker. Bilgewatch reports these kinds:
+
+| Kind | Severity |
+|---|---|
+| Signs of an attack with the severity High or Critical | Critical |
+| Open container with a dangerous CVE and control of the host | Critical |
+| Open container with an urgent CVE | Critical |
+| Open container with a critical CVE that has a fix | High |
+| Open container with control of the host, without a dangerous CVE | High |
+| Open container with secrets in its image | High |
+| Database or administration port that is open to the network | High |
+| Host with urgent CVEs for which an update is available | High |
+| Open container with software without support | Medium |
+
+"Dangerous" means an urgent CVE, or a critical CVE with a fix. "Open" means that other computers can connect to a port of the container. If the port is open only on the server itself, a reverse proxy could publish it. The severity is then one level lower. The issue goes away if you mark the container as internal.
+
+Only CVEs that an attacker can use through the network count as a way into a container. A CVE with an unknown attack path also counts. A CVE that needs a program on the system stays a normal finding.
+
+Below an issue, you see which other containers an attacker can get to through the same Docker network.
+
+Bilgewatch calculates the issues from the open findings each time. An exception has an effect immediately, an update after the next scan.
+
+### Rate a host
+
+On the page Hosts, you can tell who can connect to a server and how important it is. Each answer changes the severity of its issues by a maximum of one level:
+
+| Rating | Effect |
+|---|---|
+| Important | One level higher |
+| Not important | One level lower |
+| Only own network | One level lower |
+| Open to the internet | One level higher, but only for the issues of the server itself, not of its containers |
+
+Signs of an attack always stay critical.
+
+## Act now
+
+The dashboard shows the findings that you should correct first. These findings are urgent:
+
+- Signs of an attack with the severity High or Critical.
+- CVEs that attackers already use, from the list [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog).
+- CVEs with the severity High or Critical and an attack probability of 10% or more, from [EPSS](https://www.first.org/epss/).
+- CVEs that the distribution rates as Medium, with a general CVSS score of 9 or more and an attack probability of 10% or more.
+
+Targets with an open port come first. An older finding can become urgent later, for example when CISA adds the CVE. It then has the label "Newly urgent" for seven days.
+
+## Path of an attacker
+
+The details of a CVE show through which container an attacker can get to the package. With a red line, other computers can open a port of the container. With a dashed line, the port is open only on the server itself.
+
+Bilgewatch does not read the rules of your reverse proxy. For this reason, you can set each container to public or internal. You find this setting in the details of a CVE and on the page of the container.
+
+Bilgewatch does not know if the program in the container really uses the package. It shows no path for packages on a host, because it does not know the open services of the host.
+
+## Actions
+
+**Newer versions:** For images with a version tag, Bilgewatch looks for higher versions with the same form of tag. For `node:20-slim`, this can be `node:24-slim`. For official images, only versions with support count. If an image in use has no more support, Bilgewatch scans the candidates each week. You then see how many vulnerabilities stay after the change. For all other images, start the scan yourself.
+
+**End of life:** This tab shows software whose support ended or ends in the next 180 days. It also shows images that get no new builds:
+
+- "Not maintained" means that the repository on Docker Hub is archived, or that its description says so. Bilgewatch shows the text. It looks for English phrases and does not find all of them.
+- "No new build" is only a hint. The image is older than 45 days, and its system packages have critical or high vulnerabilities with a fix. For a tag with a fixed version number, this is normal.
+
+**Clean up:** This tab shows images and volumes that no container uses. Examine the contents of a volume before you delete it. A stopped project can still need its volume.
+
+Bilgewatch shows commands only as text to copy. It does not start them.
+
+## Images
+
+The page of an image shows its findings, packages, layers with their build commands, and the base image. You can download an SBOM as CycloneDX or SPDX. It contains the packages that Trivy found and the programs that only Syft found. It does not contain vulnerabilities.
+
+"Compare images" in the inventory shows the differences between the vulnerabilities of two images.
+
+## Reports and export
+
+The button "Report" on the dashboard makes a summary for one host, one project or all targets. You can print it or save it as PDF. The page Findings has a CSV export.
+
+## Exceptions
+
+To accept a risk, open a finding and add an exception. It can apply to one target or to all targets, and to one package or file. When it ends, the finding is open again.
+
+To exclude a full target from the scans, open the target in the inventory.
+
+## Copy for AI
+
+Each finding and each issue has the button "Copy for AI". It copies a description in Markdown for an AI tool, with the affected servers, images, containers and packages. The text tells the tool to examine the problem read-only, to propose a solution, and to change something only after your approval.
+
+This is an instruction, not a technical barrier. To be sure, start the tool without write access. Texts from images and databases can come from an attacker, so the copy marks them as data. When you paste the text, you send server names and paths to the provider of the tool.
