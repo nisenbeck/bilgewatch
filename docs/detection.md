@@ -62,7 +62,7 @@ Bilgewatch examines the settings of all containers:
 | Rule | Finding |
 |---|---|
 | CTR-001 | The container is privileged |
-| CTR-002 | The Docker socket is in the container |
+| CTR-002 | The socket of Docker, containerd or Podman is in the container |
 | CTR-003 | A sensitive directory of the host is in the container |
 | CTR-004 | The container shares a namespace with the host |
 | CTR-005 | The container has dangerous capabilities |

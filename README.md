@@ -25,7 +25,7 @@ Bilgewatch only reads. It does not install updates and does not change container
 
 ## Supported systems
 
-Bilgewatch focuses on Debian and Ubuntu. Only there does it examine the server itself: its packages, its missing updates and signs of an attack. On other distributions, it examines only Docker and the directories that you add.
+Bilgewatch focuses on Debian and Ubuntu. Only there does it examine the server itself: its packages, its missing updates and signs of an attack. On other distributions, it examines only Docker or Podman and the directories that you add.
 
 This applies to the servers, not to the images. Bilgewatch examines images of all distributions that Trivy knows, for example Alpine, Red Hat, Rocky Linux and SUSE. [Distributions](docs/agents.md#distributions) has the details.
 

@@ -25,6 +25,24 @@ The distribution of the images is not important. Bilgewatch also examines images
 
 If a server sent its packages before and then stops to send them, the dashboard shows this for some days.
 
+### Podman and other container programs
+
+The agent also works with Podman, because Podman has the same interface as Docker. The agent looks for it at `/var/run/docker.sock`. The package `podman-docker` makes this path:
+
+```sh
+sudo dnf install podman-docker
+sudo systemctl enable --now podman.socket
+```
+
+| Program | Support |
+|---|---|
+| Docker, also with Compose | Yes |
+| Podman, containers of root | Yes, tested with Podman 5.8 on Rocky Linux 9 |
+| Podman or Docker without root rights | No, each user has a separate socket that the agent does not see |
+| containerd and CRI-O, for example with Kubernetes | No, their interface is different |
+
+The CIS checks and the commands for a solution are for Docker. With Podman, some of them do not apply.
+
 ## Turn on the agents
 
 1. Make a DNS name for the agents, for example `agents.example.org`.

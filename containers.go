@@ -128,7 +128,7 @@ var containerRules = map[string]Rule{
 var (
 	highCaps       = []string{"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_RAWIO", "DAC_READ_SEARCH", "BPF"}
 	mediumCaps     = []string{"NET_ADMIN", "SYS_BOOT", "SYS_TIME"}
-	sensitivePaths = []string{"/", "/boot", "/dev", "/etc", "/home", "/proc", "/root", "/run", "/sys", "/usr", "/var", "/var/lib/docker", "/var/lib/containerd", "/var/run"}
+	sensitivePaths = []string{"/", "/boot", "/dev", "/etc", "/home", "/proc", "/root", "/run", "/sys", "/usr", "/var", "/var/lib/docker", "/var/lib/containerd", "/var/lib/containers", "/var/run"}
 	databasePorts  = []string{"1433", "2375", "3306", "5432", "6379", "9200", "11211", "27017"}
 )
 
@@ -150,7 +150,7 @@ func checkContainer(c containerInspect) []Finding {
 		}
 		msg := fmt.Sprintf("%s is mounted at %s (%s)", src, m.Destination, mode)
 		switch {
-		case path.Base(src) == "docker.sock" || path.Base(src) == "containerd.sock":
+		case slices.Contains([]string{"docker.sock", "containerd.sock", "podman.sock"}, path.Base(src)):
 			add("CTR-002", src, msg, sevCritical)
 		case src == "/":
 			add("CTR-003", src, msg, sevCritical)

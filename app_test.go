@@ -417,14 +417,14 @@ func TestCheckContainer(t *testing.T) {
 	var c containerInspect
 	if err := json.Unmarshal([]byte(`{"Id":"1","HostConfig":{"Privileged":true,"PidMode":"host","CapAdd":["CAP_SYS_ADMIN","CHOWN"],"SecurityOpt":["seccomp=unconfined"],
 		"PortBindings":{"6379/tcp":[{"HostIp":"","HostPort":"6379"}],"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"80"}],"81/tcp":[{"HostIp":"::1","HostPort":"81"}],"443/tcp":[{"HostIp":"0.0.0.0","HostPort":"443"},{"HostIp":"::","HostPort":"443"}]}},
-		"Mounts":[{"Type":"bind","Source":"/var/run/docker.sock","Destination":"/s","RW":false},{"Type":"bind","Source":"/etc/localtime","RW":false},{"Type":"volume","Source":"/var/lib/docker/volumes/x"},{"Type":"bind","Source":"/","RW":false}]}`), &c); err != nil {
+		"Mounts":[{"Type":"bind","Source":"/var/run/docker.sock","Destination":"/s","RW":false},{"Type":"bind","Source":"/run/podman/podman.sock"},{"Type":"bind","Source":"/etc/localtime","RW":false},{"Type":"volume","Source":"/var/lib/docker/volumes/x"},{"Type":"bind","Source":"/","RW":false}]}`), &c); err != nil {
 		t.Fatal(err)
 	}
 	var got []string
 	for _, f := range containerReport(c).Findings {
 		got = append(got, f.Rule+" "+f.Location+" "+string(rune('0'+f.Sev)))
 	}
-	want := "CTR-001 privileged 4|CTR-002 /var/run/docker.sock 4|CTR-003 / 4|CTR-004 pid 3|CTR-005 SYS_ADMIN 3|CTR-006 443 to 443/tcp 2|CTR-006 6379 to 6379/tcp 3|CTR-007 seccomp:unconfined 3"
+	want := "CTR-001 privileged 4|CTR-002 /var/run/docker.sock 4|CTR-002 /run/podman/podman.sock 4|CTR-003 / 4|CTR-004 pid 3|CTR-005 SYS_ADMIN 3|CTR-006 443 to 443/tcp 2|CTR-006 6379 to 6379/tcp 3|CTR-007 seccomp:unconfined 3"
 	if strings.Join(got, "|") != want {
 		t.Errorf("%s", strings.Join(got, "|"))
 	}
