@@ -236,7 +236,7 @@ async function dashboard() {
   const line = (l, v, d, href) => h('li', {}, h('div', { class: 'led' }, h('a', { href }, l), h('b', {}, num(v))), h('div', { class: 'm' }, d));
   const first = signs[0], files = signs.map((f) => f.pkg || f.location).filter(Boolean);
   return [
-    head('Dashboard', h('span', { class: 'm' }, `${me.last_finished ? `Last scan ${ago(me.last_finished)}. ` : ''}${count(t.total, 'target')}.`), scanAll()),
+    head('Dashboard', h('span', { class: 'm' }, `${me.last_finished ? `Last scan ${ago(me.last_finished)}. ` : ''}${count(t.total, 'target')}.`), h('a', { class: 'btn', href: '#/report' }, 'Report'), scanAll()),
     first ? h('section', { class: 'alarm', 'aria-label': 'Signs of an attack' }, h('div', {}, h('h2', {}, `${signs.length > 49 ? '50 or more signs' : count(signs.length, 'sign')} of an attack ${places.size > 1 ? `on ${signs.length > 49 ? `${places.size} or more targets` : count(places.size, 'target')}` : `on ${first.target}${on(first)}`}`),
       files.length ? h('span', { class: 'mono' }, files.slice(0, 3).join(', ')) : first.title, files.length > 3 ? signs.length > 49 ? ' and more' : ` and ${num(signs.length - 3)} more` : '', '. Examine these first.'),
     h('a', { class: 'btn', href: link('findings', { class: 'compromise', sev: '4,3', group: 'none' }) }, 'Examine'), rules.size === 1 ? aiBtn(first.rule) : null) : null,
@@ -766,7 +766,7 @@ async function inventory({ q }) {
   };
   const ref = h('input', { placeholder: 'ghcr.io/org/app:1.2', 'aria-label': 'Registry image', size: 28, list: 'tags', required: true, oninput: () => { if (ref.value.endsWith(':')) suggest(); }, onblur: suggest });
   return [
-    head('Inventory', scanAll()),
+    head('Inventory', h('a', { class: 'btn', href: '#/compare' }, 'Compare images'), scanAll()),
     tabBar([['targets', 'Targets'], ['projects', 'Compose projects']], q.get('tab') || 'targets', 'inventory', 'targets'),
     ...(q.get('tab') === 'projects' ? [projectTable(all)] : [
     h('div', { class: 'filters' },
@@ -849,7 +849,7 @@ function overview(d, x) {
   if (d.base?.notice) advice.push([true, 'The base image ', h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is not maintained anymore. Docker Hub has this text: "${d.base.notice}" ${t.origin === 'local' ? 'Change the base image and build this image again.' : 'The maker of this image must change it.'}`]);
   if (t.wanted_image) advice.push([true, `The name ${t.wanted_image} now points to a newer image, but this container still uses the old one. Create the container again. `, h('a', { href: link('actions', { tab: 'stale' }) }, 'Show the command')]);
   if (t.update_state === 'available') advice.push([false, `The registry has a newer image for this tag. Pull it${on(t)}: `, h('code', { class: 'mono' }, 'docker pull ' + t.name)]);
-  if (t.update_state === 'no_access') advice.push([false, 'Bilgewatch cannot examine if a newer image is available. The registry does not have this image, or it needs a login. ', h('a', { href: '#/settings' }, 'Add a login')]);
+  if (t.update_state === 'no_access') advice.push([false, 'Bilgewatch cannot examine if a newer image is available. The registry does not have this image, or it needs a login. ', h('a', { href: '#/registries' }, 'Add a login')]);
   if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1', class: 'vuln' }) }, `${count(c.urgent, 'CVE')} ${c.urgent === 1 ? 'has' : 'have'} known attacks or a high probability of an attack.`), c.urgent === 1 ? ' Correct it first.' : ' Correct these first.']);
   if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. ${t.origin === 'registry' ? 'The maker of this image must correct these. Pull a newer image when it is available.' : 'Pull a new base image and rebuild to correct these.'}`]);
   if (t.kind === 'container' && c.container) advice.push([true, h('a', { href: find({ class: 'container' }) }, `${count(c.container, 'setting')} of this container make${c.container === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
@@ -1185,7 +1185,7 @@ async function hosts() {
   const remove = (x) => deleteBtn(`Delete ${x.name} and all its results? Its agent cannot send reports after this.`, async () => { await api('hosts/' + x.id, 'DELETE'); toast('The host is deleted.'); await poll(); render(); });
   const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => { localStorage.setItem('host', x.id); poll(); } }, count(n, kind)) : count(n, kind);
   const wait = d.items.filter((x) => x.state === 'pending'), active = d.items.filter((x) => x.state === 'active');
-  return [head('Hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
+  return [hostsHead('hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
     h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
     d.on ? null : h('div', { class: 'note' }, 'Agents are off. The README tells how to turn them on.'),
     wait.map((x) => h('div', { class: 'card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, x.name || 'No name'), tag('Waits for your decision', 'acc'), h('span', { class: 'sp' }),
@@ -1256,7 +1256,7 @@ const updateHelp = (hosts) => [
 async function updates() {
   const ofList = (x, show) => x.target_id && link('target/' + x.target_id, { tab: 'updates', show });
   const hosts = (await api('updates')).filter((x) => onHost({ host_id: x.id }));
-  return [head('Host updates'),
+  return [hostsHead('updates'),
     h('p', { class: 'sub' }, 'These packages have a newer version in the package sources of the host, but the host did not install it. The data is from the last time that the host loaded its package lists. Bilgewatch installs nothing.'),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, table([
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: link('target/' + x.target_id, { tab: 'updates' }) }, x.name) : x.name, h('div', {}, updateState(x), restartTag(x))] },
@@ -1360,7 +1360,7 @@ async function exceptions() {
 // ---- Audit log ----
 async function audit() {
   const items = await api('audit');
-  return [head('Audit log'), h('p', { class: 'sub' }, 'This list shows who changed what in the last 365 days, with a maximum of 1,000 entries. Nobody can change or delete it here.'),
+  return [settingsHead('audit'), h('p', { class: 'sub' }, 'This list shows who changed what in the last 365 days, with a maximum of 1,000 entries. Nobody can change or delete it here.'),
     h('div', { class: 'card' }, table([
       { h: 'Time', c: 'nw', desc: 1, s: (x) => x.at, f: (x) => new Date(x.at * 1000).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) },
       { h: 'User', s: (x) => x.user, f: (x) => x.user || h('span', { class: 'm nw' }, 'Unknown') },
@@ -1371,18 +1371,20 @@ async function audit() {
 // ---- Users ----
 const ROLE = { admin: 'Admin', reader: 'Read only' };
 async function users() {
-  if (!me.admin) return [head('Users'), h('p', {}, 'Only an admin can see the users.')];
-  const items = await api('users');
+  if (!me.admin) return [settingsHead('users'), h('p', {}, 'Only an admin can see the users.')];
+  const [items, { require_totp }] = await Promise.all([api('users'), api('settings')]), required = require_totp !== '0';
   const role = (x) => h('select', { 'aria-label': 'Role of ' + x.name, onchange: act(async (e) => { try { await api('users/' + x.id, 'PATCH', { role: e.target.value }); toast(`${x.name} has the role "${ROLE[e.target.value]}" now.`); } finally { render(); } }) }, Object.entries(ROLE).map(([v, l]) => h('option', { value: v, selected: x.role === v }, l)));
-  const reset = act(async (e) => { const x = e.currentTarget.user; if (confirm(`Reset the password of ${x.name}? The old password and all sessions end immediately.`)) showCode(await api(`users/${x.id}/code`, 'POST')); });
-  return [head('Users', h('button', { class: 'p', onclick: addUser }, 'Add user')), h('p', { class: 'sub' }, 'An admin can change everything. A user with the role "Read only" sees all pages, but cannot make changes.'),
+  const reset = act(async (e) => { const x = e.currentTarget.user; if (confirm(`Reset the account of ${x.name}? The old password, the second factor and all sessions end immediately.`)) showCode(await api(`users/${x.id}/code`, 'POST')); });
+  return [settingsHead('users', h('button', { class: 'p', onclick: addUser }, 'Add user')), h('p', { class: 'sub' }, 'An admin can change everything. A user with the role "Read only" sees all pages, but cannot make changes.'),
     h('div', { class: 'card' }, table([
       { h: 'User', s: (x) => x.name, f: (x) => [h('b', {}, x.name), h('div', { class: 'm' }, x.name === me.user ? 'Your account' : x.ready ? null : x.code_until * 1000 > Date.now() ? 'Waits for a password. The code is valid until ' + time(x.code_until) : 'No password. The code is too old')] },
       { h: 'Role', s: (x) => x.role, f: (x) => x.name === me.user ? ROLE[x.role] : role(x) },
       { h: 'Last sign-in', desc: 1, s: (x) => x.last_login || null, f: (x) => ago(x.last_login) },
+      { h: 'Second factor', s: (x) => x.totp, f: (x) => x.totp ? tag('On', 'good') : tag('Off') },
       { h: 'Added', s: (x) => x.created_at, f: (x) => [day(x.created_at), h('div', { class: 'm' }, x.created_by)] },
-      { h: '', c: 'do keep', f: (x) => { if (x.name === me.user) return null; const b = h('button', { onclick: reset }, x.ready ? 'Reset' : 'New code'); b.user = x; if (x.ready) b.title = 'Reset the password'; return h('div', { class: 'acts' }, b, deleteBtn(`Delete the user ${x.name}? All sessions of this user end immediately.`, async () => { await api('users/' + x.id, 'DELETE'); toast('The user is deleted.'); render(); })); } },
-    ], items, { id: 'users' }))];
+      { h: '', c: 'do keep', f: (x) => { if (x.name === me.user) return null; const b = h('button', { onclick: reset }, x.ready ? 'Reset' : 'New code'); b.user = x; if (x.ready) b.title = 'Reset the password and the second factor'; return h('div', { class: 'acts' }, b, deleteBtn(`Delete the user ${x.name}? All sessions of this user end immediately.`, async () => { await api('users/' + x.id, 'DELETE'); toast('The user is deleted.'); render(); })); } },
+    ], items, { id: 'users' })),
+    h('label', { class: 'chk', style: 'margin-top:20px' }, h('input', { type: 'checkbox', checked: required, onchange: act(async (e) => { try { await api('settings', 'PUT', { require_totp: e.target.checked ? '1' : '0' }); toast(e.target.checked ? 'Each user needs a second factor now.' : 'Each user can decide about the second factor now.'); await poll(); } finally { render(); } }) }), 'Each user needs a second factor')];
 }
 function addUser() {
   const name = h('input', { required: true, maxlength: 64, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }), role = h('select', {}, h('option', { value: 'reader' }, ROLE.reader), h('option', { value: 'admin' }, ROLE.admin));
@@ -1402,7 +1404,7 @@ function showCode(c) {
 // ---- Third-party tools ----
 async function tools() {
   const d = await api('tools');
-  return [head('Third-party tools'), h('p', { class: 'sub' }, 'Bilgewatch starts these programs and uses these data sources. Thank you to all the people who make them.'),
+  return [settingsHead('tools'), h('p', { class: 'sub' }, 'Bilgewatch starts these programs and uses these data sources. Thank you to all the people who make them.'),
     section('Programs', null, table([
       { h: 'Program', f: (x) => [h('b', {}, ext(x.url, x.name)), h('div', { class: 'm' }, x.purpose)] }, { h: 'License', f: (x) => h('span', { class: 'nw' }, ext(x.license_url, x.license)) },
       { h: 'Version', f: (x) => h('span', { class: 'mono nw' }, x.version || '–') },
@@ -1434,17 +1436,46 @@ async function settings() {
     chk('check_updates', 'Look for newer images and versions'), chk('scan_upgrades', 'Scan the newer versions of images that are in use and end of life'),
     me.admin && h('div', {}, h('button', { class: 'p' }, 'Save')));
   if (!me.admin) for (const e of form.elements) e.disabled = true;
-  return [head('Settings'), h('div', { class: 'grid two' }, h('div', { class: 'card' }, form), h('div', { class: 'grid', style: 'margin:0;align-content:start' }, accountCard(), await registryCard(), await backupCard()))];
+  return [settingsHead('settings'), form];
 }
-function accountCard() {
+// The pages of the settings have one entry in the menu, and each one is a tab.
+const SETTINGS = [['settings', 'Scans'], ['registries', 'Registries'], ['backup', 'Backup'], ['users', 'Users', true], ['audit', 'Audit log'], ['tools', 'Third-party tools'], ['account', 'Your account']];
+const pageTabs = (tabs, active) => h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/' + k, 'aria-current': k === active ? 'page' : null }, l)));
+const settingsHead = (active, ...right) => [head('Settings', right), pageTabs(SETTINGS.filter(([, , admin]) => !admin || me.admin), active)];
+const hostsHead = (active, ...right) => [head('Hosts', right), pageTabs([['hosts', 'Servers'], ['updates', `Missing updates (${num(me.counts?.updates)})`]], active)];
+
+const account = () => [settingsHead('account'), h('p', { class: 'sub2' }, 'You are signed in as ', h('b', {}, me.user), me.admin ? '. You are an admin and can change everything.' : '. You can read everything, but only an admin can make changes.'), h('div', { class: 'grid two' }, passwordCard(), factorCard())];
+// The server opens nothing else before the second factor is active.
+const setup = () => [head('Set up the second factor'), h('p', { class: 'sub' }, 'Each user needs a second factor here. You need an authenticator app on your phone, or a password manager that makes such codes.'), factorCard()];
+
+function factorCard() {
+  const field = (label, props) => { const i = h('input', { required: true, ...props }); return [h('label', { class: 'f' }, label, i), i]; };
+  const [passL, pass] = field('Present password', { type: 'password', autocomplete: 'current-password', maxlength: 200 }), [codeL, code] = field('Code from the app', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 10 });
+  const form = (f, button, ...content) => h('form', { class: 'form own', onsubmit: (e) => { e.preventDefault(); act(f)(e); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }), content, h('div', {}, h('button', { class: me.totp ? '' : 'p' }, button)));
+  const done = async (text) => { await poll(); await render(); toast(text); };
+  const box = h('div', { class: 'card' }, h('h2', {}, 'Second factor'), me.totp
+    ? [h('p', {}, tag('On', 'good'), 'Each sign-in needs a code from your app. For a new phone, turn the second factor off and set it up again. If you lost the phone, an admin can reset your account.'),
+      form(async () => { await api('totp/off', 'POST', { password: pass.value, code: code.value }); await done('The second factor is off.'); }, 'Turn off', passL, codeL)]
+    : [h('p', {}, 'With a second factor, a stolen password alone does not open Bilgewatch.'),
+      form(async () => {
+        const d = await api('totp', 'POST', { password: pass.value });
+        box.replaceChildren(h('h2', {}, 'Second factor'), h('p', {}, 'Scan this image with your app, then type the code that the app shows.'), h('img', { src: d.image, class: 'qr', alt: 'QR code with the secret for your app' }),
+          h('details', {}, h('summary', {}, 'I cannot scan the image'), h('p', {}, 'Type this secret into the app: ', h('code', { class: 'mono' }, d.secret.match(/.{1,4}/g).join(' ')))),
+          form(async () => { await api('totp/confirm', 'POST', { code: code.value }); await done('The second factor is on.'); }, 'Turn on', codeL));
+        code.focus();
+      }, 'Start the setup', passL)]);
+  return box;
+}
+const registries = async () => [settingsHead('registries'), await registryCard()], backup = async () => [settingsHead('backup'), await backupCard()];
+function passwordCard() {
   const old = h('input', { type: 'password', required: true, autocomplete: 'current-password', maxlength: 200 }), pass = h('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: 15, maxlength: 200 }), again = h('input', { type: 'password', required: true, autocomplete: 'new-password', maxlength: 200 });
   const save = act(async () => {
     if (pass.value !== again.value) throw new Error('The two passwords are different.');
     await api('password', 'POST', { old: old.value, new: pass.value }); form.reset(); toast('The password is changed. All your other sessions are closed.');
   });
-  const form = h('form', { class: 'form', id: 'account', onsubmit: (e) => { e.preventDefault(); save(e); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }),
+  const form = h('form', { class: 'form own', id: 'password', onsubmit: (e) => { e.preventDefault(); save(e); } }, h('input', { type: 'text', value: me.user, autocomplete: 'username', hidden: true }),
     h('label', { class: 'f' }, 'Present password', old), h('label', { class: 'f' }, 'New password, at least 15 characters', pass), h('label', { class: 'f' }, 'New password again', again), h('div', {}, h('button', {}, 'Change the password')));
-  return h('div', { class: 'card' }, h('h2', {}, 'Your account'), h('p', {}, h('b', {}, me.user), me.admin ? '. You are an admin and can change everything.' : '. You can read everything, but only an admin can make changes.'), form);
+  return h('div', { class: 'card' }, h('h2', {}, 'Password'), form);
 }
 async function backupCard() {
   const b = await api('backups');
@@ -1477,24 +1508,24 @@ async function registryCard() {
 }
 
 // ---- Shell ----
-// The third value is true for the pages that only an admin can open.
-const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['updates', 'Host updates'], ['packages', 'Packages'], ['cis', 'Benchmark']]],
-  ['Records', [['report', 'Report'], ['scans', 'Scans'], ['compare', 'Compare'], ['exceptions', 'Exceptions'], ['audit', 'Audit log'], ['tools', 'Third-party tools'], ['users', 'Users', true], ['settings', 'Settings']]]];
-const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, tools, users, settings };
+const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['packages', 'Packages'], ['cis', 'Benchmark']]],
+  ['Records', [['scans', 'Scans'], ['exceptions', 'Exceptions'], ['settings', 'Settings']]]];
+const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, tools, users, settings, registries, backup, account };
+// These pages have no entry of their own in the menu.
+const PARENT = { target: 'inventory', project: 'inventory', compare: 'inventory', report: 'dashboard', updates: 'hosts', ...Object.fromEntries(SETTINGS.map(([k]) => [k, 'settings'])) };
 // The pages that use the host filter
 const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
-const menuNumbers = () => { for (const a of $('nav').querySelectorAll('a')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; } };
+const menuNumbers = () => { for (const a of $('nav').querySelectorAll('a')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; if (a.dataset.page === 'dashboard') { const p = n ? `${count(n, 'problem')} to check` : ''; a.title = p; p ? a.setAttribute('aria-label', 'Dashboard, ' + p) : a.removeAttribute('aria-label'); } } };
 let seq = 0, lastPath = '';
 async function render() {
   const r = route(), my = ++seq, path = r.page + '/' + (r.id || '');
   // New elements would lose the focus of the keyboard.
   if (!$('nav').firstChild) {
-    $('nav').append(...NAV.flatMap(([g, items]) => [g && h('div', {}, g), ...items.map(([k, l, admin]) => h('a', { 'data-admin': admin, href: k === 'dashboard' ? '#/' : '#/' + k, 'data-page': k }, l))]).filter(Boolean));
+    $('nav').append(...NAV.flatMap(([g, items]) => [g && h('div', {}, g), ...items.map(([k, l]) => h('a', { href: k === 'dashboard' ? '#/' : '#/' + k, 'data-page': k }, l))]).filter(Boolean));
     $('scope').append(...[['in_use', 'In use'], ['all', 'All']].map(([v, l]) => h('button', { value: v, onclick: () => { scope.value = v; } }, l)));
     menuNumbers();
   }
-  for (const a of $('nav').querySelectorAll('[data-admin]')) a.hidden = !me.admin;
-  const menu = ['target', 'project'].includes(r.page) ? 'inventory' : r.page;
+  const menu = PARENT[r.page] || r.page;
   for (const a of $('nav').querySelectorAll('a')) a.dataset.page === menu ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   for (const b of $('scope').children) b.setAttribute('aria-pressed', String(scope.value === b.value));
   const key = JSON.stringify([host.value, me.label, me.hosts]);
@@ -1502,7 +1533,7 @@ async function render() {
     [['', 'All hosts'], ['0', me.label], ...me.hosts.map((x) => [String(x.id), x.name])].map(([v, l]) => h('option', { value: v, selected: v === host.value }, l))))] : []));
   $('host').dataset.key = key;
   let c;
-  try { c = await (PAGES[r.page] || (() => [head('This page does not exist')]))(r); } catch (e) {
+  try { c = await (me.setup ? setup : PAGES[r.page] || (() => [head('This page does not exist')]))(r); } catch (e) {
     c = e.down ? [head('Bilgewatch does not answer'), h('div', { class: 'note' }, h('p', {}, 'Bilgewatch possibly starts again, for example after an update. This page tries again every 10 seconds.'), h('div', { class: 'acts' }, h('button', { onclick: () => render() }, 'Try again now')))]
       : e.status === 404 && r.page === 'target' ? [head('This target does not exist now'), h('div', { class: 'note' }, h('p', {}, 'Bilgewatch deletes the results of a target some time after the target is gone. '), h('a', { href: '#/inventory' }, 'Show the inventory'))]
         : [head('The page did not load'), h('div', { class: 'note bad' }, e.message)];
@@ -1529,12 +1560,24 @@ async function render() {
 let lastFinished, wasBusy, timer;
 // A reverse proxy can have a limit for each
 // hour. For this reason a page asks rarely when no scan runs, and a hidden page does not ask.
+function showAccount() {
+  document.body.classList.toggle('setup', !!me.setup);
+  const key = JSON.stringify([me.user, me.admin, me.setup]);
+  if ($('me').dataset.key === key) return;
+  $('me').dataset.key = key;
+  $('me').replaceChildren(me.setup ? h('span', {}, me.user) : h('a', { href: '#/account', title: 'Your account' }, me.user, me.admin ? '' : ' (read only)'), h('button', { onclick: act(async () => { await api('logout', 'POST'); toLogin(''); }) }, 'Sign out'));
+}
 async function poll() {
   clearTimeout(timer);
   let wait = 60000;
   try {
-    const s = await api('status' + view({ host: localStorage.getItem('host') || '' })), cur = s.running[0];
+    const s = await api('status' + view({ host: localStorage.getItem('host') || '' })), cur = s.running?.[0];
+    const was = me.setup;
     me = s;
+    showAccount();
+    if (s.setup) { if (!was && lastPath) render(); timer = setTimeout(poll, wait); return; }
+    if (was) render();
+    me.counts.dashboard = s.problems.length;
     if (localStorage.getItem('host') && !host.value) { localStorage.removeItem('host'); return poll(); } // The host of the filter does not exist now.
     menuNumbers();
     if (cur || s.queued || s.reading) wait = 10000;
@@ -1543,10 +1586,8 @@ async function poll() {
       s.reading ? h('p', {}, `The local agent still reads ${count(s.reading, 'target')}.`) : null,
       s.next_run && !cur ? h('p', {}, 'Next rescan: ' + time(s.next_run)) : null,
       s.db_updated ? h('p', {}, 'Vulnerability data: ' + ago(s.db_updated)) : null,
-      s.problems.length ? h('p', {}, h('a', { href: '#/', class: 'link' }, `${count(s.problems.length, 'problem')} to check`)) : null,
-      s.feeds_error ? h('p', { title: s.feeds_error }, 'The threat data update failed.') : null].filter(Boolean));
-    if ($('me').dataset.key !== s.user + s.admin) $('me').replaceChildren(h('span', {}, s.user, s.admin ? '' : ' (read only)'), h('button', { onclick: act(async () => { await api('logout', 'POST'); toLogin(''); }) }, 'Sign out'));
-    $('me').dataset.key = s.user + s.admin;
+      s.feeds_error ? h('p', { title: s.feeds_error }, 'The threat data update failed.') : null,
+      h('p', {}, 'Bilgewatch ' + s.version)].filter(Boolean));
     const changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== cur?.id);
     lastFinished = s.last_finished; wasBusy = cur?.id;
     const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));

@@ -19,6 +19,9 @@ import (
 	_ "time/tzdata"
 )
 
+// version is the tag of the release. The build sets it.
+var version = "dev"
+
 //go:embed web
 var webFS embed.FS
 
@@ -93,6 +96,8 @@ func main() {
 		err = restoreCommand(loadConfig(), os.Args[2:], os.Stdout, stopMain)
 	case "admin":
 		err = adminCommand(loadConfig(), os.Args[2:], os.Stdout)
+	case "version":
+		fmt.Println(version)
 	case "healthcheck":
 		err = healthcheck(loadConfig())
 	default:
@@ -216,7 +221,7 @@ func serve(ctx context.Context, cfg Config) error {
 		srv.Shutdown(sctx)
 	}()
 	app.warnWithoutAdmin()
-	log.Printf("bilgewatch listens on %s", cfg.Listen)
+	log.Printf("bilgewatch %s listens on %s", version, cfg.Listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

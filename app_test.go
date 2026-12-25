@@ -154,6 +154,9 @@ func testApp(t *testing.T) (*App, http.Handler) {
 		t.Fatal(err)
 	}
 	a := &App{cfg: Config{DataDir: dir, ScanDir: dir + "/none", HostRoot: dir + "/none", LocalIn: dir + "/local"}, db: db, users: users, wake: make(chan struct{}, 1)}
+	if err := a.setSetting(requireTOTP, "0"); err != nil {
+		t.Fatal(err)
+	}
 	return a, a.routes(fstest.MapFS{"index.html": {Data: []byte("hi")}})
 }
 

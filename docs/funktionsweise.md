@@ -62,18 +62,20 @@ sequenceDiagram
     actor Neu as Neuer Benutzer
     participant B as Bilgewatch
 
-    Admin->>B: Benutzer anlegen, auf der Seite Users oder mit dem Befehl "admin"
+    Admin->>B: Benutzer anlegen, unter Settings bei "Users" oder mit dem Befehl "admin"
     B-->>Admin: Link mit Einmalcode, 24 Stunden gültig
     Admin->>Neu: Link weitergeben
     Neu->>B: Code und eigenes Passwort
     B-->>Neu: Sitzungs-Cookie
+    Neu->>B: Zweiten Faktor einrichten und mit einem Code bestätigen
+    Note over Neu,B: Jede weitere Anmeldung braucht Passwort und Code
     loop jede Anfrage
         Neu->>B: Cookie
         B->>B: Sitzung und Rolle prüfen
     end
 ```
 
-Den ersten Admin legt der Befehl auf dem Server an, denn eine Seite zur Ersteinrichtung gibt es nicht. Ein vergessenes Passwort ersetzt man auf demselben Weg. Rollen gelten ab der nächsten Anfrage, eine neue Anmeldung ist nicht nötig.
+Den ersten Admin legt der Befehl auf dem Server an, denn eine Seite zur Ersteinrichtung gibt es nicht. Ein vergessenes Passwort oder ein verlorenes Telefon behandelt man auf demselben Weg. Rollen gelten ab der nächsten Anfrage, eine neue Anmeldung ist nicht nötig.
 
 ## Vom Paket zum Finding
 
@@ -144,7 +146,7 @@ flowchart TD
 |---|---|
 | Fix available | Auf einem Server die Updates installieren. Bei einem Image das neue Image holen oder das eigene neu bauen |
 | Fixed upstream | Bei fremden Images auf eine neue Version des Herstellers warten. Im eigenen Projekt die Abhängigkeit aktualisieren |
-| Fix not in sources | Meist ein Rest aus einem älteren Release. Steht das Paket unter Host updates bei "Without a source", kann es weg, falls es niemand braucht. Sonst kommt das Update oft wenige Stunden später |
+| Fix not in sources | Meist ein Rest aus einem älteren Release. Steht das Paket unter Hosts bei "Without a source", kann es weg, falls es niemand braucht. Sonst kommt das Update oft wenige Stunden später |
 
 Die Prüfung der Paketquellen setzt aktuelle Paketlisten voraus. Fehlen sie oder sind sie älter als drei Tage, übernimmt Bilgewatch die Angabe aus den Schwachstellendaten. Das gilt auch für den Kernel, denn ein neuer Kernel ist für apt ein neues Paket und kein Update des alten.
 

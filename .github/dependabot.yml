@@ -1,4 +1,4 @@
-# Dependabot opens a pull request for new versions each week. A merge to main builds a new image.
+# Dependabot opens a pull request for new versions each week. A merge to main builds the image "edge".
 version: 2
 updates:
   - package-ecosystem: docker # Go, Alpine, Trivy, Syft and Grype

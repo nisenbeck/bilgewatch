@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS users(
 	id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK(role IN('admin','reader')),
 	password TEXT NOT NULL DEFAULT '',                                      -- Empty: only the code opens the account.
 	code TEXT NOT NULL DEFAULT '', code_until INTEGER NOT NULL DEFAULT 0,   -- The hash of the one-time code
-	created_at INTEGER NOT NULL, created_by TEXT NOT NULL, last_login INTEGER NOT NULL DEFAULT 0);
+	created_at INTEGER NOT NULL, created_by TEXT NOT NULL, last_login INTEGER NOT NULL DEFAULT 0,
+	totp TEXT NOT NULL DEFAULT '', totp_new TEXT NOT NULL DEFAULT '',       -- The secret of the second factor, and the one that waits for its first code
+	totp_step INTEGER NOT NULL DEFAULT 0);                                  -- The time of the last code, because a code is valid one time
 CREATE TABLE IF NOT EXISTS sessions(
 	hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
@@ -55,6 +57,7 @@ var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._@-]{0,63}$`)
 type user struct {
 	ID         int64
 	Name, Role string
+	TOTP       bool
 	session    string // The hash of the token
 }
 
@@ -259,14 +262,14 @@ func sessionCookie(r *http.Request, value string, seconds int) *http.Cookie {
 	return c
 }
 
-// startSession needs the hash of the password that the request had. If a different request changed the password or the user
-// in the meantime, there is no session.
-func (a *App) startSession(w http.ResponseWriter, r *http.Request, id int64, stored string) error {
+// startSession needs the password hash and the second factor that the request had. If a different request changed them or
+// the user in the meantime, there is no session.
+func (a *App) startSession(w http.ResponseWriter, r *http.Request, id int64, stored, totp string) error {
 	token, t := rand.Text()+rand.Text(), now()
 	if _, err := a.users.Exec("DELETE FROM sessions WHERE created_at<? OR seen_at<?", t-sessionDays*86400, t-idleHours*3600); err != nil {
 		return err
 	}
-	n, err := affected(a.users.Exec("INSERT INTO sessions SELECT ?,id,?,? FROM users WHERE id=? AND password=?", hashOf(token), t, t, id, stored))
+	n, err := affected(a.users.Exec("INSERT INTO sessions SELECT ?,id,?,? FROM users WHERE id=? AND password=? AND totp=?", hashOf(token), t, t, id, stored, totp))
 	if err != nil {
 		return err
 	}
@@ -287,8 +290,8 @@ func (a *App) sessionOf(r *http.Request) (*user, error) {
 		return nil, sql.ErrNoRows
 	}
 	u, t, seen := user{session: hashOf(c.Value)}, now(), int64(0)
-	if err := a.users.QueryRow("SELECT u.id,u.name,u.role,s.seen_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.created_at>? AND s.seen_at>?",
-		u.session, t-sessionDays*86400, t-idleHours*3600).Scan(&u.ID, &u.Name, &u.Role, &seen); err != nil {
+	if err := a.users.QueryRow("SELECT u.id,u.name,u.role,u.totp<>'',s.seen_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.created_at>? AND s.seen_at>?",
+		u.session, t-sessionDays*86400, t-idleHours*3600).Scan(&u.ID, &u.Name, &u.Role, &u.TOTP, &seen); err != nil {
 		return nil, err
 	}
 	// An open page loads the status and new results without a click. This must not keep the session.
@@ -316,7 +319,11 @@ func (a *App) login(static fs.FS, next http.Handler) http.Handler {
 		u, err := a.sessionOf(r)
 		switch {
 		case err == nil:
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
+			to := next
+			if a.needsSetup(u) {
+				to = setupOnly(u, next)
+			}
+			to.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 		case !errors.Is(err, sql.ErrNoRows):
 			log.Printf("session: %v", err)
 			http.Error(w, "internal error, see the container log", http.StatusInternalServerError)
@@ -343,14 +350,14 @@ func (a *App) user(r *http.Request) string { return current(r).Name }
 func (a *App) isAdmin(r *http.Request) bool { return current(r).Role == "admin" }
 
 func (a *App) postLogin(w http.ResponseWriter, r *http.Request) (any, error) {
-	var in struct{ Name, Password string }
+	var in struct{ Name, Password, Code string }
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
 	name, ip := strings.ToLower(strings.TrimSpace(in.Name)), clientOf(r)
 	var id int64
-	var stored string
-	err := a.users.QueryRow("SELECT id,password FROM users WHERE name=?", name).Scan(&id, &stored)
+	var stored, totp string
+	err := a.users.QueryRow("SELECT id,password,totp FROM users WHERE name=?", name).Scan(&id, &stored, &totp)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -384,11 +391,20 @@ func (a *App) postLogin(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	a.tries.giveBack("ip " + ip)
 	a.tries.giveBack(nameKey)
-	return okay, a.enter(w, r, id, name, stored, "Signed in")
+	if totp != "" {
+		if in.Code == "" {
+			return map[string]bool{"code": true}, nil // The login page now asks for the code.
+		}
+		if err := a.useCode(id, name, "totp", in.Code); err != nil {
+			log.Printf("audit: refused second factor of %s from %s", name, ip)
+			return nil, err
+		}
+	}
+	return okay, a.enter(w, r, id, name, stored, totp, "Signed in")
 }
 
-func (a *App) enter(w http.ResponseWriter, r *http.Request, id int64, name, stored, action string) error {
-	if err := a.startSession(w, r, id, stored); err != nil {
+func (a *App) enter(w http.ResponseWriter, r *http.Request, id int64, name, stored, totp, action string) error {
+	if err := a.startSession(w, r, id, stored, totp); err != nil {
 		return err
 	}
 	return a.audit(name, action, "From "+clientOf(r))
@@ -434,7 +450,7 @@ func (a *App) postCode(w http.ResponseWriter, r *http.Request) (any, error) {
 	if n == 0 {
 		return nil, httpError{401, "The code is not correct, or it is too old."}
 	}
-	if err := a.enter(w, r, id, name, stored, "Password set with a one-time code"); err != nil {
+	if err := a.enter(w, r, id, name, stored, "", "Password set with a one-time code"); err != nil {
 		log.Printf("one-time code: %v", err)
 		return nil, httpError{500, "The new password is active, but the sign-in failed. Sign in with the new password."}
 	}
@@ -466,23 +482,15 @@ func (a *App) postPassword(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err := checkPassword(u.Name, in.New); err != nil {
 		return nil, err
 	}
-	// A person at an open computer must not find the password with many attempts.
-	if ok, _ := a.tries.take("change "+u.Name, triesByIP); !ok {
-		return nil, errTooMany
-	}
-	var stored string
-	if err := a.users.QueryRow("SELECT password FROM users WHERE id=?", u.ID).Scan(&stored); err != nil {
-		return nil, err
-	}
 	done, err := hashTurn(r)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	if !passwordIs(stored, in.Old) {
-		return nil, bad("The present password is not correct.")
+	stored, err := a.checkOwn(r, in.Old)
+	if err != nil {
+		return nil, err
 	}
-	a.tries.giveBack("change " + u.Name)
 	// The old hash is a condition: if an admin made a new code in this moment, the reset wins.
 	n, err := affected(a.users.Exec("UPDATE users SET password=? WHERE id=? AND password=?", hashPassword(in.New), u.ID, stored))
 	if err != nil {
@@ -500,10 +508,10 @@ func (a *App) postPassword(_ http.ResponseWriter, r *http.Request) (any, error) 
 // ---- User management ----
 
 func (a *App) getUsers(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.users, "SELECT id,name,role,created_at,created_by,last_login,password<>'' ready,CASE WHEN code<>'' THEN code_until ELSE 0 END code_until FROM users ORDER BY name")
+	return rows(a.users, "SELECT id,name,role,created_at,created_by,last_login,password<>'' ready,totp<>'' totp,CASE WHEN code<>'' THEN code_until ELSE 0 END code_until FROM users ORDER BY name")
 }
 
-// newCode makes a one-time code. The old password and all sessions end immediately.
+// newCode makes a one-time code. The old password, the second factor and all sessions end immediately.
 func newCode(db *sql.DB, id int64) (string, int64, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -511,7 +519,7 @@ func newCode(db *sql.DB, id int64) (string, int64, error) {
 	}
 	defer tx.Rollback()
 	code, until := rand.Text(), now()+codeHours*3600
-	n, err := affected(tx.Exec("UPDATE users SET password='',code=?,code_until=? WHERE id=?", hashOf(code), until, id))
+	n, err := affected(tx.Exec("UPDATE users SET password='',totp='',totp_new='',code=?,code_until=? WHERE id=?", hashOf(code), until, id))
 	if err != nil {
 		return "", 0, err
 	}
@@ -650,7 +658,7 @@ func adminCommand(cfg Config, args []string, out io.Writer) error {
 	if len(cfg.AllowedHosts) > 0 && cfg.AllowedHosts[0] != "*" {
 		where = "https://" + cfg.AllowedHosts[0]
 	}
-	fmt.Fprintf(out, "Open this page and set a password for the admin %q. The link is valid one time, until %s.\n\n%s/login#code=%s/%s\n\nAn earlier password of this user is not valid now.\n",
+	fmt.Fprintf(out, "Open this page and set a password for the admin %q. The link is valid one time, until %s.\n\n%s/login#code=%s/%s\n\nAn earlier password and the second factor of this user are not valid now.\n",
 		name, time.Unix(until, 0).Format("2006-01-02 15:04"), where, code, name)
 	return nil
 }

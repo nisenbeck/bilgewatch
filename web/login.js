@@ -26,7 +26,11 @@ function connect(form, path, values) {
     button.disabled = true;
     try {
       const r = await fetch(path, { method: 'POST', body: JSON.stringify(values(f)) });
+      if (r.ok && (await r.clone().json()).code) { // The password is correct, and this user has a second factor.
+        f.code.parentElement.hidden = false; f.code.required = true; button.disabled = false; f.code.focus(); return;
+      }
       if (r.ok) { location.replace('./' + next); return; }
+      if (form === login) f.code.value = '';
       say.textContent = (r.headers.get('content-type') || '').includes('json') ? (await r.json()).error : r.status === 429 ? 'There were too many attempts. Wait some minutes.' : `Bilgewatch does not answer correctly (${r.status}).`;
     } catch { say.textContent = 'Bilgewatch does not answer now. Try again in some seconds.'; }
     button.disabled = false;
@@ -34,7 +38,7 @@ function connect(form, path, values) {
   // Without HTTPS, the browser does not keep the session, and the password is readable on the network.
   if (!isSecureContext) { button.disabled = true; say.textContent = 'This page needs HTTPS. Open it with an address that starts with https://.'; }
 }
-connect(login, 'api/login', (f) => ({ name: f.name.value, password: f.password.value }));
+connect(login, 'api/login', (f) => ({ name: f.name.value, password: f.password.value, code: f.code.value }));
 connect(code, 'api/code', (f) => ({ code: f.code.value, password: f.password.value }));
 addEventListener('hashchange', show);
 show();

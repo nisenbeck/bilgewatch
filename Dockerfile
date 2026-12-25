@@ -13,10 +13,11 @@ COPY *.go official_images.txt ./
 COPY web ./web
 COPY --from=trivy /usr/local/bin/trivy /tools/trivy
 COPY --from=syft /syft /tools/syft
+ARG VERSION=dev
 # The agent is this same program. It only starts a Trivy and a Syft with these hashes.
 RUN CGO_ENABLED=0 go test ./... && \
     hash() { sha256sum "/tools/$1" | cut -d" " -f1; } && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.trivyHash=$(hash trivy) -X main.syftHash=$(hash syft)" -o /bilgewatch .
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$VERSION -X main.trivyHash=$(hash trivy) -X main.syftHash=$(hash syft)" -o /bilgewatch .
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates

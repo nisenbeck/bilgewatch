@@ -15,6 +15,7 @@
     <h1>Sign in</h1>
     <label class="f">User name<input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required autofocus></label>
     <label class="f">Password<input name="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+    <label class="f" hidden>Code from your authenticator app<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10"></label>
     <p class="bad" role="alert"></p>
     <div><button class="p">Sign in</button></div>
     <p class="m">Do you have a one-time code? <a href="#code=">Set your password</a>. An admin can make a new code for you.</p>

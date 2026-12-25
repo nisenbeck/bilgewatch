@@ -24,7 +24,7 @@ func TestEachWriteRouteNeedsAnAdmin(t *testing.T) {
 	}
 	_, h := testApp(t)
 	// These are for the own account of each user.
-	own := map[string]bool{"/api/logout": true, "/api/password": true}
+	own := map[string]bool{"/api/logout": true, "/api/password": true, "/api/totp": true, "/api/totp/confirm": true, "/api/totp/off": true}
 	n := 0
 	for _, m := range regexp.MustCompile(`(?m)api\.Handle(?:Func)?\("([A-Z]+ )?(/[^"]*)", (.*)$`).FindAllStringSubmatch(string(src), -1) {
 		method := strings.TrimSpace(m[1])

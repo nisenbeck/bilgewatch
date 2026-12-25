@@ -53,6 +53,7 @@ func now() int64 { return time.Now().Unix() }
 var defaultSettings = map[string]string{
 	"rescan_hours": "24", "rescan_time": "03:00", "scan_scope": "in_use", "auto_scan": "1",
 	"scan_secrets": "1", "scan_misconfig": "1", "scan_runtimes": "1", "check_updates": "1", "scan_upgrades": "1", "scan_compromise": "1", "last_full_run": "0",
+	requireTOTP: "1", // Also the value if the database does not answer.
 }
 
 func (a *App) setting(k string) string {

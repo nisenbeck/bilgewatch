@@ -1,9 +1,12 @@
 """Tests of the interface with a browser. The data comes from uiData in ui_test.go."""
+import base64
+import hmac
 import os
 import re
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -55,28 +58,39 @@ PAGES = {
     "one-host-updates": "#/target/21?tab=updates",
     "excluded": "#/target/12",
     "users": "#/users",
+    "account": "#/account",
+    "registries": "#/registries",
+    "backup": "#/backup",
+    "tools": "#/tools",
+    "report": "#/report",
     "settings": "#/settings",
 }
 
 
-@pytest.fixture(scope="session")
-def base():
+@contextmanager
+def server():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % s.getsockname()[1]
-    server = subprocess.Popen([HERE / "server.test", "-test.run=^TestUIServer$", "-test.timeout=0"], env={**os.environ, "UI_ADDR": addr})
+    process = subprocess.Popen([HERE / "server.test", "-test.run=^TestUIServer$", "-test.timeout=0"], env={**os.environ, "UI_ADDR": addr})
     for _ in range(400):  # A busy computer needs some seconds.
         try:
             socket.create_connection(addr.split(":"), 1).close()
             break
         except OSError:
-            assert server.poll() is None, "the server stopped"
+            assert process.poll() is None, "the server stopped"
             time.sleep(0.1)
     else:
-        server.kill()
+        process.kill()
         pytest.fail("the server did not start")
     yield f"http://{addr}/"
-    server.kill()
+    process.kill()
+
+
+@pytest.fixture(scope="session")
+def base():
+    with server() as address:
+        yield address
 
 
 @pytest.fixture(scope="session")
@@ -92,17 +106,17 @@ def open_page(browser, base, request):
     """Returns a function that opens a page. An error in the browser makes the test fail."""
     errors, contexts = [], []
 
-    def start(path="#/", scope="all", user="nico", **options):
+    def start(path="#/", scope="all", user="nico", at=base, **options):
         c = browser.new_context(**{"viewport": {"width": 1360, "height": 900}, **options})
         contexts.append(c)
         if user:  # In the test data, the token of a session is the name of the user.
-            c.add_cookies([{"name": "bilgewatch-session", "value": user, "url": base}])
+            c.add_cookies([{"name": "bilgewatch-session", "value": user, "url": at}])
         c.add_init_script(f"if (!localStorage.getItem('scope')) localStorage.setItem('scope', '{scope}')")
         page = c.new_page()
         page.set_default_timeout(8000)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-        page.goto(base + path)
+        page.goto(at + path)
         page.wait_for_selector("main h1:visible")
         return page
 
@@ -192,6 +206,9 @@ def test_menu_numbers(open_page):
     number = lambda name: int(page.locator(f'nav a:text-is("{name}")').get_attribute("data-n"))
     assert number("Findings") == rows(page)
     assert number("Hosts") == 4
+    problems = number("Dashboard")
+    page.click('nav a:text-is("Dashboard")')
+    expect(page.locator("#problems li")).to_have_count(problems)
     page.click('nav a:text-is("Inventory")')
     expect(page.locator("main h1")).to_have_text("Inventory")
     assert number("Inventory") == page.locator("main tbody tr").count()
@@ -472,10 +489,10 @@ def test_reader_sees_no_controls(open_page, name):
     page.wait_for_timeout(150)
     assert "did not load" not in page.inner_text("main")
     texts = page.locator("main button:not([data-sort]):not(.node)").all_inner_texts()
-    assert [t for t in texts if CHANGES.search(t)] == []
-    assert page.locator("main form:not(#account) :is(input, select, textarea, button):enabled").count() == 0
+    assert [t for t in texts if CHANGES.search(t) and t != "Print or save as PDF"] == []
+    assert page.locator("main form:not(.own) :is(input, select, textarea, button):enabled").count() == 0
     expect(page.locator("#me")).to_contain_text("guest (read only)")
-    expect(page.locator('nav a:has-text("Users")')).to_be_hidden()
+    expect(page.locator('.tabs a:has-text("Users")')).to_have_count(0)
 
 
 def test_reader_cannot_change(open_page):
@@ -499,7 +516,8 @@ def test_exclude_and_include(open_page):
     page.click('nav a:has-text("Exceptions")')
     page.click('main tr:has-text("Only for a test") button')
     expect(page.locator('main tr:has-text("Only for a test")')).to_have_count(0)
-    page.click('nav a:has-text("Audit log")')
+    page.click('nav a:has-text("Settings")')
+    page.click('.tabs a:has-text("Audit log")')
     row = page.locator('main tbody tr:has-text("shop-cache-1")')
     expect(row).to_have_count(2)
     expect(row.first).to_contain_text("included again")
@@ -798,7 +816,7 @@ def test_host_advice(open_page):
 
 
 def test_restore_command(open_page):
-    page = open_page("#/settings")
+    page = open_page("#/backup")
     expect(page.locator('main .card:has(h2:text-is("Backup"))')).to_contain_text("docker compose exec bilgewatch bilgewatch restore bilgewatch-20")
     assert page.locator('main button:has-text("Restore")').count() == 0
 
@@ -1174,10 +1192,10 @@ def test_new_user(open_page, base):
     page.click("#code button")
     expect(page.locator("#me")).to_contain_text("new.user (read only)")
 
-    page.goto(base + "#/settings")
+    page.click("#me a")
     for i, text in enumerate(["a new password for me", "the second password", "the second password"]):
-        page.locator("#account input[type=password]").nth(i).fill(text)
-    page.dblclick("#account button")  # The second click must not start a second change.
+        page.locator("#password input[type=password]").nth(i).fill(text)
+    page.dblclick("#password button")  # The second click must not start a second change.
     expect(page.locator("#toast")).to_contain_text("The password is changed")
     page.wait_for_timeout(300)
     expect(page.locator("#toast")).to_contain_text("The password is changed")
@@ -1188,8 +1206,8 @@ def test_new_user(open_page, base):
     expect(admin.locator("#toast")).to_have_text('new.user has the role "Admin" now.')
     page.evaluate("document.dispatchEvent(new Event('visibilitychange', {bubbles: true}))")  # The page asks for the status.
     expect(page.locator("#me")).not_to_contain_text("read only")
-    page.click('nav a:has-text("Hosts")')
-    expect(page.locator('nav a:has-text("Users")')).to_be_visible()  # The menu follows the new role.
+    page.click('nav a:has-text("Settings")')
+    expect(page.locator('.tabs a:has-text("Users")')).to_be_visible()  # The tabs follow the new role.
     row.locator('button:has-text("Delete")').click()
     expect(row).to_have_count(0)
     page.click('nav a:has-text("Packages")')
@@ -1213,3 +1231,55 @@ def test_reset_password(open_page):
     refused(open_page, "401")
     assert status == 401, "the first code is valid after the reset"
     assert page.locator('main tr:has-text("Your account") :is(button, select)').count() == 0
+
+
+def totp(secret):
+    """Returns the present code, as an app calculates it."""
+    key = base64.b32decode(secret.replace(" ", ""))
+    mac = hmac.new(key, int(time.time() // 30).to_bytes(8, "big"), "sha1").digest()
+    i = mac[-1] & 15
+    return f"{(int.from_bytes(mac[i:i + 4], 'big') & 0x7FFFFFFF) % 10**6:06}"
+
+
+def test_second_factor(open_page):
+    with server() as at:  # The other tests need a server without this setting.
+        second_factor(open_page, at)
+
+
+def second_factor(open_page, at):
+    admin = open_page("#/users", at=at)
+    page = open_page("#/scans", user=None, at=at)
+    sign_in(page, "guest")
+    expect(page.locator("main h1:visible")).to_have_text("Scans")
+    need = admin.locator('label:has-text("Each user needs a second factor") input')
+    need.check()
+    expect(admin.locator("main h1")).to_have_text("Set up the second factor")  # This also applies to the admin.
+    expect(admin.locator("nav")).to_be_hidden()
+    page.reload()
+    expect(page.locator("main h1")).to_have_text("Set up the second factor")
+    page.fill("main input[type=password]", PASSWORD)
+    page.click("main form button")
+    expect(page.locator("main img.qr")).to_be_visible()
+    assert page.evaluate("document.querySelector('img.qr').naturalWidth") > 50
+    page.click("main summary")
+    secret = page.locator("main code").inner_text()
+    page.fill("main input[inputmode=numeric]", "000000")
+    page.click("main form button")
+    expect(page.locator("#toast")).to_contain_text("The code is not correct")
+    refused(open_page, "400")
+    page.fill("main input[inputmode=numeric]", totp(secret))
+    page.click("main form button")
+    expect(page.locator("main h1")).to_have_text("Scans")
+    expect(page.locator("nav")).to_be_visible()
+    page.click('#me button:has-text("Sign out")')
+    sign_in(page, "guest")
+    code = page.locator("#login [name=code]")
+    expect(code).to_be_focused()
+    code.fill("000000")
+    page.click("#login button")
+    expect(page.locator("#login [role=alert]")).to_contain_text("The code is not correct")
+    refused(open_page, "400")
+    time.sleep(30 - time.time() % 30)  # Each code is valid one time.
+    code.fill(totp(secret))
+    page.click("#login button")
+    expect(page.locator("#me")).to_contain_text("guest")

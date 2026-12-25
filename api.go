@@ -106,9 +106,12 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("PATCH /api/users/{id}", a.change("Role changed", a.patchUser))
 	api.HandleFunc("POST /api/users/{id}/code", a.change("Password reset", a.postUserCode))
 	api.HandleFunc("DELETE /api/users/{id}", a.change("User deleted", a.deleteUser))
-	// Each user can use these two, but only for the own session and the own password.
+	// Each user can use these, but only for the own session and the own account.
 	api.HandleFunc("POST /api/logout", handle(a.postLogout))
 	api.HandleFunc("POST /api/password", handle(a.postPassword))
+	api.HandleFunc("POST /api/totp", handle(a.postTOTP))
+	api.HandleFunc("POST /api/totp/confirm", handle(a.postTOTPConfirm))
+	api.HandleFunc("POST /api/totp/off", handle(a.postTOTPOff))
 	api.Handle("GET /", http.FileServerFS(static))
 
 	csrf := http.NewCrossOriginProtection()
@@ -200,10 +203,12 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	queue["running"] = cur
 	queue["user"] = a.user(r)
 	queue["admin"] = a.isAdmin(r)
+	queue["totp"] = current(r).TOTP
 	if queue["hosts"], err = rows(a.db, "SELECT id,name FROM hosts WHERE accepted_at>0 ORDER BY name"); err != nil {
 		return nil, err
 	}
 	queue["label"] = a.cfg.HostLabel
+	queue["version"] = version
 	queue["feeds"] = a.cfg.Feeds
 	queue["feeds_error"] = a.setting("feeds_error")
 	if n := a.nextFullRun(); !n.IsZero() {
@@ -905,6 +910,7 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 // ---- Settings ----
 
 var settingRules = map[string]*regexp.Regexp{
+	requireTOTP:       regexp.MustCompile(`^[01]$`),
 	"rescan_hours":    regexp.MustCompile(`^(0|6|12|24|72|168)$`),
 	"rescan_time":     regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`),
 	"scan_scope":      regexp.MustCompile(`^(all|in_use)$`),

@@ -330,11 +330,11 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 		all, err := a.backups()
 		switch {
 		case err != nil:
-			add("#/settings", "Settings", "There is no backup: the backup folder is not available.")
+			add("#/backup", "Show the backups", "There is no backup: the backup folder is not available.")
 		case a.setting("backup_error") != "":
-			add("#/settings", "Settings", "The last backup failed: %s", a.setting("backup_error"))
+			add("#/backup", "Show the backups", "The last backup failed: %s", a.setting("backup_error"))
 		case len(all) > 0 && t-all[0].Time > 48*hour:
-			add("#/settings", "Settings", "The newest backup is %d days old.", (t-all[0].Time)/86400)
+			add("#/backup", "Show the backups", "The newest backup is %d days old.", (t-all[0].Time)/86400)
 		}
 	}
 	return out, nil

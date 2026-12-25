@@ -21,7 +21,7 @@ Das Image kommt von `ghcr.io/nisenbeck/bilgewatch`. Ist es privat, braucht der S
 
 Die Oberfläche läuft auf <http://127.0.0.1:8088>. Für den Zugriff von anderen Rechnern braucht es einen Reverse Proxy mit HTTPS, siehe [nginx](#nginx).
 
-Beim ersten Start liest der lokale Agent alle Images ein, die mit einem Container zuerst. Bilgewatch scannt davon die Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 10 GB auf der Platte frei sein.
+Beim ersten Start liest der lokale Agent alle Images ein, die mit einem Container zuerst. Bilgewatch scannt davon die Images, zu denen ein Container gehört, dazu Verzeichnisse und Host. Sollen auch unbenutzte Images dabei sein, unter Settings im Reiter "Scans" bei "Automatic scans include" auf "All targets" stellen. Vorher lädt Bilgewatch die Schwachstellendaten, dafür sollten etwa 10 GB auf der Platte frei sein.
 
 ## Seiten
 
@@ -33,16 +33,14 @@ Beim ersten Start liest der lokale Agent alle Images ein, die mit einem Containe
 | Actions | Neuere Images, Container mit altem Image, neuere Versionen, Paketupdates, Basis-Images, Support-Ende, nicht mehr gepflegte Images und Aufräumliste, teils mit fertigem Docker-Befehl |
 | Inventory | Alle Ziele mit Betriebssystem, Alter und Status, dazu eine Seite pro Compose-Projekt mit Update-Befehl |
 | Hosts | Alle überwachten Server. Andere Server mit Agent hinzufügen, freigeben und entfernen |
-| Host updates | Welche Pakete könnte apt auf welchem Server aktualisieren, und welche bekommen gar keine Updates mehr? Dazu Programme, die nicht von apt kommen |
+| Hosts, Missing updates | Welche Pakete könnte apt auf welchem Server aktualisieren, und welche bekommen gar keine Updates mehr? Dazu Programme, die nicht von apt kommen |
 | Findings | Suche und Filter über alle Ziele, CSV-Export |
 | Packages | In welchen Images steckt Paket X in welcher Version? |
 | Benchmark | Einstellungen aller Container im Vergleich mit dem CIS Docker Benchmark |
-| Report | Zusammenfassung für einen Host, ein Projekt oder alles, zum Drucken oder als PDF |
-| Compare | Schwachstellen zweier Images im Vergleich, zum Beispiel vor einem Versionswechsel |
 | Exceptions | Akzeptierte Risiken und ausgeschlossene Ziele mit Begründung und Ablaufdatum |
-| Third-party tools | Version, Lizenz und Stand von Trivy, Syft, Grype und den Datenquellen |
-| Audit log | Wer hat sich wann angemeldet und was geändert? |
-| Users | Benutzer anlegen, Rollen vergeben, Passwörter zurücksetzen, nur für Admins |
+| Settings | Scans, private Registries, Backup, Benutzer, Protokoll ("Audit log"), fremde Programme mit Version und Lizenz ("Third-party tools") und das eigene Konto |
+
+Der Knopf "Report" auf dem Dashboard erstellt eine Zusammenfassung für einen Host, ein Projekt oder alles, zum Drucken oder als PDF. "Compare images" im Inventory stellt die Schwachstellen zweier Images gegenüber, zum Beispiel vor einem Versionswechsel. Die rote Zahl am Dashboard zählt Probleme beim Betrieb von Bilgewatch selbst.
 
 Zu jedem Image gibt es außerdem Findings, Paketliste, Layer mit Build-Befehl, Basis-Image und eine SBOM zum Herunterladen, wahlweise als CycloneDX oder SPDX. Sie enthält die Pakete von Trivy und die Programme, die nur Syft findet. Schwachstellen stehen nicht darin, dafür gibt es die Findings und ihren CSV-Export.
 
@@ -214,7 +212,7 @@ Ob es für die Images anderer Server Neueres gibt, fragt Bilgewatch nur bei Dock
 
 ## Private Registries
 
-Zugänge unter Settings bei "Private registries" eintragen. Bilgewatch testet den Login vor dem Speichern und benutzt ihn für Scans, Tag-Vorschläge und die Suche nach neueren Images.
+Zugänge unter Settings im Reiter "Registries" eintragen. Bilgewatch testet den Login vor dem Speichern und benutzt ihn für Scans, Tag-Vorschläge und die Suche nach neueren Images.
 
 Für ghcr.io braucht es den GitHub-Benutzernamen und ein Personal Access Token (classic) mit dem Scope `read:packages`. Verlangt die Organisation SSO, muss das Token dafür freigeschaltet sein.
 
@@ -249,15 +247,17 @@ Beide Ports sind nur auf 127.0.0.1 gebunden. Läuft der Reverse Proxy auf einem 
 
 Ein Unterpfad funktioniert ebenfalls, dann mit `location /bilgewatch/` und `proxy_pass http://127.0.0.1:8088/;`. Das Limit für die Anmeldung braucht dafür eine eigene `location`. Im Link des Befehls `admin` fehlt der Unterpfad, dort von Hand ergänzen. Besser ist ein eigener Hostname, denn andere Anwendungen auf demselben Hostnamen bekommen das Sitzungs-Cookie mitgeschickt.
 
-Ein SSO kann zusätzlich davor stehen. Bilgewatch wertet dessen Benutzernamen nicht aus, man meldet sich also zweimal an.
+Ein SSO kann zusätzlich davor stehen. Bilgewatch wertet dessen Benutzernamen nicht aus, man meldet sich also zweimal an. Den zweiten Faktor von Bilgewatch kann man dann abschalten.
 
 ## Benutzer, Rollen und Protokoll
 
 Admins dürfen alles. Benutzer mit der Rolle "Read only" sehen alle Seiten außer der Benutzerverwaltung, können aber nichts ändern und auch keinen Scan starten.
 
-Neue Benutzer legt ein Admin unter Users an und schickt ihnen den angezeigten Link. Damit setzen sie ihr Passwort selbst. Genauso funktioniert "Reset", das alte Passwort und alle Sitzungen enden dabei sofort. Das eigene Passwort ändert man unter Settings.
+Neue Benutzer legt ein Admin unter Settings im Reiter "Users" an und schickt ihnen den angezeigten Link. Damit setzen sie ihr Passwort selbst. Genauso funktioniert "Reset", dabei enden das alte Passwort, der zweite Faktor und alle Sitzungen sofort. Das eigene Passwort ändert man mit einem Klick auf den Namen unten im Menü.
 
-Kommt kein Admin mehr hinein, hilft auf dem Server derselbe Befehl wie bei der Einrichtung. Er legt den Benutzer an oder setzt sein Passwort zurück und macht ihn zum Admin:
+Jeder Benutzer braucht einen zweiten Faktor (TOTP), also eine Authenticator-App oder einen Passwortmanager mit dieser Funktion. Eingerichtet wird er nach der ersten Anmeldung, vorher zeigt Bilgewatch keine Daten. Bei "Users" lässt sich die Pflicht abschalten, zum Beispiel wenn ein SSO davor schon einen zweiten Faktor verlangt. Ist das Telefon weg, setzt ein Admin das Konto mit "Reset" zurück.
+
+Kommt kein Admin mehr hinein, hilft auf dem Server derselbe Befehl wie bei der Einrichtung. Er legt den Benutzer an oder setzt Passwort und zweiten Faktor zurück und macht ihn zum Admin:
 
 ```sh
 docker compose exec bilgewatch bilgewatch admin anna
@@ -266,7 +266,7 @@ docker compose exec bilgewatch bilgewatch admin anna
 - Passwörter brauchen mindestens 15 Zeichen, bekannte Folgen wie `password` oder `123456789` zählen dabei kaum. Gespeichert wird nur ein Hash mit Argon2id.
 - Eine Sitzung endet nach zwölf Stunden ohne Klick, spätestens nach sieben Tagen.
 - Nach 20 Fehlversuchen von einer Adresse oder 50 für einen Benutzernamen ist die Anmeldung für höchstens 15 Minuten gesperrt. Bestehende Sitzungen laufen weiter. Programme auf dem Bilgewatch-Host können `X-Forwarded-For` fälschen und damit das Limit je Adresse umgehen, nicht aber das je Benutzername. Ein Fremder kann einen Benutzer auf diese Weise aussperren, dagegen hilft die Beschränkung auf eigene Netze in nginx.
-- Einen zweiten Faktor gibt es nicht. Wer ihn braucht, stellt ein SSO davor.
+- Nach fünf falschen Codes des zweiten Faktors in 15 Minuten nimmt Bilgewatch keine weiteren an und vermerkt das im Protokoll. Das Passwort ist in diesem Fall bekannt geworden und sollte geändert werden. Jeder Code gilt nur einmal.
 
 Das Protokoll unter "Audit log" hält jede Anmeldung und jede Änderung mit Benutzer, Zeit und Einzelheiten fest, zum Beispiel den alten und neuen Wert einer Einstellung. Auch abgelaufene Ausnahmen stehen dort. In der Oberfläche lässt es sich nicht ändern, und nach einem Jahr werden Einträge gelöscht. Dieselben Zeilen schreibt Bilgewatch ins Container-Log, dazu abgelehnte Versuche. Nur die Einträge der Befehle `admin` und `restore` stehen dort nicht, sondern allein im Audit log:
 
@@ -284,7 +284,7 @@ docker compose logs bilgewatch | grep audit:
 - Scanner verarbeiten fremde Dateien. Sollte ein präpariertes lokales Image eine Lücke in Trivy oder Syft ausnutzen, käme es im lokalen Agenten an den Inhalt aller lokalen Images und Verzeichnisse und ins Internet, aber nicht an die Datenbank und die Registry-Zugänge. Registry-Images und Kandidaten liest Bilgewatch selbst ein. Eine Lücke dort beträfe die Zugänge und die Datenbank, aber nicht Docker. Der lokale Agent läuft als root ohne Capabilities. Er sieht deshalb unter `/usr`, `/opt` und `/scan` auch Dateien, die nur root lesen darf. Wer in `/opt` Passwörter oder Schlüssel ablegt, kann diesen Ordner in der Compose-Datei entfernen. Dort findet Bilgewatch dann keine Programme mehr.
 - Auf anderen Servern hat ein ausgenutzter Scanner die Rechte des Agenten: Er kann lokale Images und alle Dateien lesen, die jeder Benutzer des Servers lesen darf. Er kann falsche Berichte schicken und ins Internet, den Server aber nicht verändern. Zugangsdaten sollten deshalb nie für alle lesbar sein.
 - Ohne Anmeldung liefert die Oberfläche nur die Login-Seite aus. Alle anderen Seiten, Dateien und Abfragen brauchen eine Sitzung. Eine Seite zur Ersteinrichtung gibt es nicht, damit dort niemand schneller sein kann als der Betreiber.
-- Benutzer, Passwort-Hashes und Sitzungen liegen in einer eigenen Datei im Volume. Von Sitzungen und Einmalcodes ist nur der Hash gespeichert. In Sicherungen sind sie nicht enthalten.
+- Benutzer, Passwort-Hashes und Sitzungen liegen in einer eigenen Datei im Volume. Von Sitzungen und Einmalcodes ist nur der Hash gespeichert. Die Schlüssel des zweiten Faktors stehen dort im Klartext, weil Bilgewatch die Codes damit berechnen muss. In Sicherungen sind sie nicht enthalten.
 - Der Dienst `agents` nimmt Verbindungen fremder Server an. Er hat keine Datenbank, keinen Zugriff auf Docker und kein gemeinsames Netz mit Bilgewatch. Er prüft die Berichte und legt sie in einem Ordner ab. Bilgewatch prüft sie dort noch einmal, weil es auch diesem Dienst nicht traut. Wer den Dienst übernimmt, kann trotzdem Berichte aller anderen Server fälschen. Der eigene Server ist davon nicht betroffen, weil dessen Berichte in einem anderen Ordner liegen.
 - Jeder Server hat ein eigenes Token, von dem Bilgewatch nur den Hash speichert. Es gilt nur von der Adresse, mit der sich der Server angemeldet hat. Meldet er sich von einer anderen, steht das auf dem Dashboard. Die Adresse kommt aus dem Header `X-Real-IP`, den Programme auf dem Bilgewatch-Host fälschen können.
 - Ein übernommener Server kann seine eigenen Daten verfälschen, also zum Beispiel Schwachstellen verschweigen. Findings anderer Server, Regeltexte von Bilgewatch und Ausnahmen kann er nicht ändern. Nur bei Einstellungen in Images und Dateien stammt der Text einer Regel, die Bilgewatch noch nicht kennt, vom ersten Server, der sie meldet. Berichte mit ungewöhnlich vielen Einträgen lehnt Bilgewatch ab. Befehle, die Bilgewatch für ihn anzeigt, sollten auch nur dort ausgeführt werden.
@@ -325,8 +325,24 @@ Namen selbst gebauter Images schickt Bilgewatch nicht an Docker Hub. Es erkennt 
 - **Umzug auf einen anderen Host:** Bilgewatch dort starten, die Sicherungsdatei mit `sudo` in den Ordner `backup/` legen, Namen beibehalten und wie oben wiederherstellen. Benutzer und Registry-Zugänge dort neu anlegen.
 - **Überwachung:** Das Dashboard meldet, wenn Scans fehlschlagen oder ausbleiben, eine Prüfung nicht möglich war, ein Server zwölf Stunden lang nichts schickt, die Schwachstellendaten veralten, der Plattenplatz knapp wird oder die Sicherung nicht klappt.
 - **Weniger Platz:** Ohne "Programs without a package" unter Settings entfällt die Grype-Datenbank mit etwa 4 GB.
-- **Scanner aktualisieren:** Dependabot öffnet jeden Montag Pull Requests für neue Versionen von Trivy, Syft, Grype, Go, Alpine, den Go-Modulen und den GitHub-Actions. Nach dem Merge entsteht ein neues Image, das der Server mit `docker compose pull && docker compose up -d` holt. Von Hand geht es über die `FROM`-Zeilen im `Dockerfile`. Die Schwachstellendaten holen sich die Scanner selbst.
-- **Image über GitHub bauen:** Der Workflow `.github/workflows/image.yml` baut bei jedem Push auf `main`, bei Tags wie `v1.0.0` und jeden Montag. Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Settings eintragen.
+- **Scanner aktualisieren:** Dependabot öffnet jeden Montag Pull Requests für neue Versionen von Trivy, Syft, Grype, Go, Alpine, den Go-Modulen und den GitHub-Actions. Nach dem Merge entsteht das Image `edge`. Auf dem Server kommt die Änderung mit dem nächsten Release an. Von Hand geht es über die `FROM`-Zeilen im `Dockerfile`. Die Schwachstellendaten holen sich die Scanner selbst.
+- **Versionen:** Die laufende Version steht unten im Menü. Welche Images es gibt, hängt vom Auslöser des Workflows `.github/workflows/image.yml` ab:
+
+  | Tag | Inhalt |
+  |---|---|
+  | `latest` | Neuestes Release, voreingestellt in der `docker-compose.yml` |
+  | `1.2.3`, `1.2` | Ein bestimmtes Release oder das neueste einer Reihe |
+  | `edge` | Stand von `main`, neu gebaut bei jedem Push und jeden Montag |
+
+  Auf dem Server holt `docker compose pull && docker compose up -d` den neuen Stand. Damit Bilgewatch ein privates Image selbst prüfen kann, den Zugang auch unter Registries eintragen.
+- **Release erstellen:** Ein Tag mit Nachricht genügt. Der Workflow testet, baut das Image und legt das Release auf GitHub an, die Nachricht wird zum Text des Releases:
+
+  ```sh
+  git tag -a v1.2.3 -m "Kurze Beschreibung der Änderungen"
+  git push origin v1.2.3
+  ```
+
+  Die erste Zahl steigt, wenn vor dem Update etwas von Hand zu tun ist, die zweite bei neuen Funktionen, die dritte bei Korrekturen.
 - **Aufbewahrung:** behobene Findings 90 Tage, Scans 180 Tage, verschwundene Images 30 Tage, verschwundene Container 7 Tage.
 - **Tests** laufen bei jedem Push und jedem Pull Request auf GitHub. Nur wenn alle bestehen, entsteht ein neues Image. Lokal genügt Docker:
 
