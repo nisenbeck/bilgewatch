@@ -27,7 +27,7 @@
    docker compose exec bilgewatch bilgewatch admin anna
    ```
 
-3. The command shows a link. It works only in a browser on the server itself. If the server has no browser, first open an SSH tunnel on your computer, and keep it open:
+3. The command shows a link. If it starts with `http://127.0.0.1`, it works only in a browser on the server itself. If the server has no browser, first open an SSH tunnel on your computer, and keep it open. If you changed `PORT`, use your number instead of 8088:
 
    ```sh
    ssh -L 8088:127.0.0.1:8088 user@server.example.org

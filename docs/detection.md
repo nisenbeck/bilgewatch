@@ -98,6 +98,8 @@ For IOC-001, suspicious means that the file is in a temporary folder, is hidden,
 
 The comparison with malicious packages runs locally. The names of your packages do not leave the server. The first download has approximately 270 MB. `THREAT_FEEDS=off` stops this check.
 
+An enabled service and its link in a folder such as `multi-user.target.wants` are one finding.
+
 A finding is not proof. A container that installs software at its start causes IOC-001. A program that you replaced manually causes IOC-002. Your own scripts in `/root` cause IOC-006. For known files, add an exception, if possible only for this one file.
 
 If you think that an attack occurred, do not delete the files. They are evidence.
