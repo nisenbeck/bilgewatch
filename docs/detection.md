@@ -8,11 +8,25 @@ This document describes what Bilgewatch finds, how it counts, and where its limi
 |---|---|
 | Trivy | Packages of the operating system, and libraries of languages such as Node.js, Python, PHP, Ruby, Java, Go and Rust |
 | Syft and Grype | Programs without a package, for example PHP, Node.js, Redis or nginx |
-| Grype | Packages of nginx, PostgreSQL, MariaDB, Docker and Node.js from the package sources of their makers |
+| Grype | Packages from the package sources of their makers: nginx, Apache and PHP of Sury (also the PPA of Ondřej Surý), MySQL, MariaDB, PostgreSQL, Redis, MongoDB, Elasticsearch, Kibana, Docker, containerd, Node.js, Grafana, GitLab, Jenkins, Kubernetes (`kubelet`) |
+| Grype | The same for HAProxy, RabbitMQ, Zabbix (server), Icinga, Vault, Consul and Caddy, but only on hosts |
 
-The data of a distribution does not apply to packages from other makers. Bilgewatch compares the packages in the last line with the general CVE data instead. It does the same for the main program in Docker Hardened Images. For this, "Programs without a package" must be on in the settings.
+The data of a distribution does not apply to packages from other makers. Bilgewatch compares the packages in the last two lines with the general CVE data instead. It does the same for the main program in Docker Hardened Images. For this, "Programs without a package" must be on in the settings.
 
 Nobody examines packages from other makers that are not in this list. If Bilgewatch finds such a package on a host, it shows it in the overview of the target.
+
+Some makers correct old versions without a new version number. For example, Sury adds security corrections to versions of PHP that have no support from the PHP project. The general CVE data does not know these corrections, so Bilgewatch can show too many vulnerabilities for them. The changelog of the package tells what is corrected.
+
+### Ubuntu after the end of support
+
+Canonical supports an LTS release for five years. After that, corrections are only in Ubuntu Pro, and only the data for Ubuntu Pro has the new vulnerabilities. For such a host, Bilgewatch uses this data.
+
+| Host | Result |
+|---|---|
+| With Ubuntu Pro | The vulnerabilities and the fixes that `apt-get` can install. The release does not show as end of life. |
+| Without Ubuntu Pro | The same vulnerabilities. The fixes show as "not in the package sources", and the release shows as end of life. |
+
+Bilgewatch identifies Ubuntu Pro from the package sources of the host. For an image with such a release, there is no vulnerability data for the system packages. The scan then shows as incomplete.
 
 ### How Bilgewatch counts
 

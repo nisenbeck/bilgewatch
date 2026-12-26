@@ -30,10 +30,27 @@ func TestVendorProducts(t *testing.T) {
 		{"mariadb-server", "1:11.4.2+maria~ubu2404", 1}, {"mariadb-server", "1:11.8.9+ds-0+deb13u1", 0},
 		{"docker-ce", "5:28.0.1-1~debian.13~trixie", 2}, {"docker.io", "26.1.5+dfsg1-9+deb13u1+b1", 0}, {"nodejs", "24.22.1-1nodesource1", 1}, {"nodejs", "20.19.2+dfsg-1", 0},
 		{"python-3.14", "3.14.11-0", 1}, {"python3.13", "3.13.5-2", 0}, {"libpython-3.14", "3.14.11-0", 0}, {"nodejs-26", "26.15.1-1", 1}, {"postgresql-18", "18.7-4+dhi", 1}, {"postgresql-18", "18.7-4", 0}, {"redis-8.8-server", "8.8.6-0", 1}, {"influxdb", "1.11.8-2", 0},
+		{"php7.4-common", "1:7.4.33-14+ubuntu22.04.1+deb.sury.org+1", 1}, {"php8.3-common", "8.3.14-1+0~20241121.57+debian12~1.gbp1e8ff5", 1}, {"php8.4-common", "8.4.29-1~deb13u1", 0}, {"php7.4-fpm", "7.4.33-14+ubuntu22.04.1+deb.sury.org+1", 0},
+		{"apache2-bin", "2.4.62-1+ubuntu22.04.1+deb.sury.org+1", 1}, {"apache2-bin", "2.4.65-1~deb13u1", 0}, {"mysql-community-server", "8.0.36-1ubuntu22.04", 1}, {"mysql-server-8.0", "8.0.41-0ubuntu0.22.04.1", 0},
+		{"redis-server", "6:7.2.4-1rl1~jammy1", 1}, {"redis-server", "5:7.0.15-1~deb12u5", 0}, {"haproxy", "3.0.8-1~bpo12+1", 0}, {"grafana", "11.2.0", 1}, {"gitlab-ce", "16.8.0-ce.0", 1},
 	} {
 		if n := len(vendorProducts(debPkg(x.name, x.version, ""))); n != x.want {
 			t.Errorf("%s %s: %d", x.name, x.version, n)
 		}
+	}
+}
+
+// The agent knows the source of a package. Then the version is not important.
+func TestVendorBySource(t *testing.T) {
+	if len(vendorProducts(debPkg("haproxy", "3.0.8-1~bpo12+1", "third-party"))) != 1 || vendorProducts(debPkg("curl", "8.0", "third-party")) != nil {
+		t.Error("the source does not decide")
+	}
+	rep := osReport(debPkg("php7.4-common", "7.4.33-14+ubuntu22.04.1+deb.sury.org+1", "third-party"), debPkg("php7.4-fpm", "7.4.33-14+ubuntu22.04.1+deb.sury.org+1", "third-party"), debPkg("php-redis", "6.1.0-1+ubuntu22.04.1+deb.sury.org+1", "third-party"))
+	if got := strings.Join(notChecked(rep, true), ","); got != "php-redis 6.1.0-1+ubuntu22.04.1+deb.sury.org+1" {
+		t.Error(got)
+	}
+	if s := nameSeries.FindStringSubmatch("php7.4-common"); s == nil || s[1] != "7.4" {
+		t.Error(s)
 	}
 }
 

@@ -163,8 +163,15 @@ var (
 	// 3.14.11-0 is from Docker. The packages of Debian in these images are like 3.5.10-1~deb13u1+dhi1.
 	dhiOwn     = regexp.MustCompile(`^\d+(\.\d+)+-\d+(\+dhi)?$`)
 	dhiRebuilt = regexp.MustCompile(`\+dhi\d+$`)
-	// The release series in the name of a package, for example "python-3.14"
-	nameSeries = regexp.MustCompile(`-(\d+(?:\.\d+)?)(?:-server)?$`)
+	// The release series in the name of a package, for example "python-3.14" or "php7.4-common"
+	nameSeries = regexp.MustCompile(`(?:-|^php)(\d+(?:\.\d+)?)(?:-server|-common)?$`)
+	// 7.4.33-14+ubuntu22.04.1+deb.sury.org+1 and 8.3.14-1+0~20241121.57+debian12~1.gbp1e8ff5
+	sury = regexp.MustCompile(`\+deb\.sury\.org|\+0~\d{8}\.`)
+	// 6:7.2.4-1rl1~jammy1. Debian has 5:7.0.15-1~deb12u5.
+	redisIO    = regexp.MustCompile(`-\d+rl\d+~`)
+	anyVersion = regexp.MustCompile(``)
+	// Only the source of the package tells that it is from the maker. An image has no list of the sources.
+	noVersion = regexp.MustCompile(`$^`)
 	// InfluxData uses 1.11.8-2, and Debian has 1.6.7~rc0-1.
 	influxData = regexp.MustCompile(`^\d+\.\d+\.\d+-\d+$`)
 
@@ -175,9 +182,29 @@ var (
 		{regexp.MustCompile(`^nginx$`), nginxOrg, []string{"f5:nginx"}},
 		{regexp.MustCompile(`^postgresql-\d+$`), regexp.MustCompile(`\.pgdg`), []string{"postgresql:postgresql"}},
 		{regexp.MustCompile(`^mariadb-server$`), regexp.MustCompile(`\+maria`), []string{"mariadb:mariadb"}},
-		{regexp.MustCompile(`^docker-ce$`), regexp.MustCompile(``), []string{"docker:docker", "mobyproject:moby"}},
-		{regexp.MustCompile(`^containerd\.io$`), regexp.MustCompile(``), []string{"linuxfoundation:containerd"}},
+		{regexp.MustCompile(`^docker-ce$`), anyVersion, []string{"docker:docker", "mobyproject:moby"}},
+		{regexp.MustCompile(`^containerd\.io$`), anyVersion, []string{"linuxfoundation:containerd"}},
 		{regexp.MustCompile(`^nodejs$`), regexp.MustCompile(`nodesource`), []string{"nodejs:node.js"}},
+		// Each version of PHP has many packages with the same version. All of them need this one.
+		{regexp.MustCompile(`^php\d+\.\d+-common$`), sury, []string{"php:php"}},
+		{regexp.MustCompile(`^apache2-bin$`), sury, []string{"apache:http_server"}},
+		{regexp.MustCompile(`^nginx$`), sury, []string{"f5:nginx"}},
+		{regexp.MustCompile(`^mysql-community-server$`), anyVersion, []string{"oracle:mysql"}},
+		{regexp.MustCompile(`^redis-server$`), redisIO, []string{"redis:redis"}},
+		{regexp.MustCompile(`^mongodb-org-server$`), anyVersion, []string{"mongodb:mongodb"}},
+		{regexp.MustCompile(`^elasticsearch$`), anyVersion, []string{"elastic:elasticsearch"}},
+		{regexp.MustCompile(`^kibana$`), anyVersion, []string{"elastic:kibana"}},
+		{regexp.MustCompile(`^grafana(-enterprise)?$`), anyVersion, []string{"grafana:grafana"}},
+		{regexp.MustCompile(`^gitlab-[ce]e$`), anyVersion, []string{"gitlab:gitlab"}},
+		{regexp.MustCompile(`^jenkins$`), anyVersion, []string{"jenkins:jenkins"}},
+		{regexp.MustCompile(`^kubelet$`), anyVersion, []string{"kubernetes:kubernetes"}},
+		{regexp.MustCompile(`^haproxy$`), noVersion, []string{"haproxy:haproxy"}},
+		{regexp.MustCompile(`^rabbitmq-server$`), noVersion, []string{"vmware:rabbitmq"}},
+		{regexp.MustCompile(`^zabbix-server-(mysql|pgsql)$`), noVersion, []string{"zabbix:zabbix"}},
+		{regexp.MustCompile(`^icinga2-bin$`), noVersion, []string{"icinga:icinga"}},
+		{regexp.MustCompile(`^vault$`), noVersion, []string{"hashicorp:vault"}},
+		{regexp.MustCompile(`^consul$`), noVersion, []string{"hashicorp:consul"}},
+		{regexp.MustCompile(`^caddy$`), noVersion, []string{"caddyserver:caddy"}},
 		// The hardened images of Docker (DHI) have packages of Debian, but their main program is a package of Docker.
 		{regexp.MustCompile(`^python-\d+\.\d+$`), dhiOwn, []string{"python:python"}},
 		{regexp.MustCompile(`^nodejs-\d+$`), dhiOwn, []string{"nodejs:node.js"}},
@@ -193,12 +220,12 @@ var (
 	plainVersion = regexp.MustCompile(`^(?:\d+:)?(\d+(?:\.\d+)+)`)
 )
 
-// The CVE data gives this one to all versions of PostgreSQL, but it is a problem of a script from Debian.
-const notPostgres = "CVE-2017-8806"
+// The CVE data gives these to all versions of PostgreSQL and Redis, but they are problems of the packages from Debian.
+var onlyDebian = []string{"CVE-2017-8806", "CVE-2022-0543"}
 
 func vendorProducts(p scan.Package) []string {
 	for _, v := range vendorPackages {
-		if v.name.MatchString(p.Name) && v.version.MatchString(p.FullVersion()) {
+		if v.name.MatchString(p.Name) && (p.Repository.Class == "third-party" || v.version.MatchString(p.FullVersion())) {
 			return v.products
 		}
 	}
@@ -284,7 +311,7 @@ func (a *App) matchVendor(ctx context.Context, tmp string, rep *scan.Report) err
 	}
 	for _, v := range vulns {
 		at, ok := places[v.PkgName]
-		if !ok || v.VulnerabilityID == notPostgres {
+		if !ok || slices.Contains(onlyDebian, v.VulnerabilityID) {
 			continue
 		}
 		v.FixedVersion = nextFix(v.InstalledVersion, v.FixedVersion)

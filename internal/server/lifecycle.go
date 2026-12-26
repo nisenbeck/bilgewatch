@@ -27,7 +27,14 @@ var libraryProducts = map[string]string{
 
 var libraryEcos = []string{"python-pkg", "pip", "poetry", "pipenv", "uv", "composer", "composer-vendor", "node-pkg", "npm", "yarn", "pnpm", "gemspec", "bundler"}
 
+// Only the makers have packages with these names.
+var makerProducts = map[string]string{
+	"mysql-community-server": "mysql", "mysql-community-server-minimal": "mysql", "mongodb-org-server": "mongodb", "elasticsearch": "elasticsearch", "kibana": "kibana",
+	"grafana": "grafana", "grafana-enterprise": "grafana", "gitlab-ce": "gitlab", "gitlab-ee": "gitlab", "docker-ce": "docker-engine", "kubelet": "kubernetes",
+}
+
 var (
+	phpPackage  = regexp.MustCompile(`^php\d+\.\d+-common$`)
 	pgPackage   = regexp.MustCompile(`^postgresql-\d+$`)
 	versionHead = regexp.MustCompile(`^v?\d+(\.\d+)*`)
 )
@@ -47,10 +54,14 @@ func productOf(eco, name, version string) string {
 		return "nginx"
 	case name == "mariadb-server" && strings.Contains(version, "+maria"):
 		return "mariadb"
-	case name == "mysql-community-server" || name == "mysql-community-server-minimal":
-		return "mysql"
+	case phpPackage.MatchString(name) && sury.MatchString(version):
+		return "php"
+	case name == "nodejs" && strings.Contains(version, "nodesource"):
+		return "nodejs"
+	case name == "redis-server" && redisIO.MatchString(version):
+		return "redis"
 	}
-	return ""
+	return makerProducts[name]
 }
 
 // matchCycle finds the release cycle: 8.4.28 agrees with 8.4, and 20.20.2 agrees with 20.
@@ -185,29 +196,29 @@ func refreshProducts(tx dbtx, targetID int64) error {
 	}
 	names := []any{targetID}
 	marks := ""
-	for _, m := range []map[string]string{binaryProducts, libraryProducts, {"mariadb-server": "", "mysql-community-server": "", "mysql-community-server-minimal": ""}} {
+	for _, m := range []map[string]string{binaryProducts, libraryProducts, makerProducts, {"mariadb-server": "", "nodejs": "", "redis-server": ""}} {
 		for n := range m {
 			names = append(names, n)
 			marks += ",?"
 		}
 	}
-	rs, err = tx.Query("SELECT DISTINCT target_id,name,version,eco FROM packages WHERE (?1=0 OR target_id=?1) AND (lower(name) IN("+marks[1:]+") OR name GLOB 'postgresql-[0-9]*')", names...)
+	rs, err = tx.Query("SELECT DISTINCT target_id,name,src,version,eco FROM packages WHERE (?1=0 OR target_id=?1) AND (lower(name) IN("+marks[1:]+") OR name GLOB 'postgresql-[0-9]*' OR name GLOB 'php[0-9]*-common')", names...)
 	if err != nil {
 		return err
 	}
 	type item struct {
 		target                        int64
-		name, version, product, cycle string
+		name, version, product, cycle string // The name is the one that the findings have.
 	}
 	var items []item
 	for rs.Next() {
 		var i item
-		var eco string
-		if err := rs.Scan(&i.target, &i.name, &i.version, &eco); err != nil {
+		var name, eco string
+		if err := rs.Scan(&i.target, &name, &i.name, &i.version, &eco); err != nil {
 			rs.Close()
 			return err
 		}
-		if i.product = productOf(eco, i.name, i.version); i.product != "" {
+		if i.product = productOf(eco, name, i.version); i.product != "" {
 			if i.cycle = matchCycle(i.version, cycles[i.product]); i.cycle != "" {
 				items = append(items, i)
 			}

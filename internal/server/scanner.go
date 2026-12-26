@@ -527,10 +527,14 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	var updates *agent.UpdateList
 	var system *agent.Integrity
 	var signs []agent.Sign
+	ubuntuData := ubuntuUsual
 	switch {
 	case t.Kind == "host":
 		root, from, err := a.hostRoot(t.Host, tmp)
 		if err != nil {
+			return err
+		}
+		if ubuntuData, err = useUbuntuPro(root, from, time.Now()); err != nil {
 			return err
 		}
 		kernel, updates, system, signs = from.Kernel, from.Updates, from.System, from.Signs
@@ -596,6 +600,9 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 			rep.Results = append(rep.Results, res)
 		}
 	}
+	if ubuntuData == ubuntuEnded {
+		rep.Metadata.OS.EOSL = true // The data for Ubuntu Pro hides this.
+	}
 	markForeign(updates, rep)
 	dropWrongData(rep)
 	vendors := a.setting("scan_runtimes") == "1"
@@ -610,6 +617,9 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	n.Warning = warning
 	if o := rep.Metadata.OS; o.Family == "debian" && strings.HasSuffix(o.Name, "/sid") {
 		n.Warning = strings.TrimSpace(n.Warning + " There is no vulnerability data for the packages of Debian testing and unstable.")
+	}
+	if o := rep.Metadata.OS; o.Family == "ubuntu" && o.EOSL && ubuntuData == ubuntuUsual {
+		n.Warning = strings.TrimSpace(n.Warning + " There is no vulnerability data for the system packages, because the support of this Ubuntu release ended. Change to a newer release.")
 	}
 	n.addNote(orphanNote(updates, rep))
 	if s := notChecked(rep, vendors); len(s) > 0 {
