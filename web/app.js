@@ -823,7 +823,7 @@ async function targetPage({ id, q }) {
   else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
     h('div', { class: 'm' }, h('a', { href: '#/inventory' }, 'Inventory'), ' / ', KIND[t.kind]),
-    h('div', { class: 'head' }, h('div', { class: 'title' }, h('h1', {}, t.name), h('div', {}, usage(t), t.eol || d.products.some((p) => p.past && !p.accepted) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.enabled ? null : tag('Excluded'))),
+    h('div', { class: 'head' }, h('div', { class: 'title' }, h('h1', {}, t.name), h('div', {}, usage(t), t.eol && !t.eol_accepted || d.products.some((p) => p.past && !p.accepted) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.enabled ? null : tag('Excluded'))),
       onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Show on the map') : null,
       isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null,
       ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
@@ -860,7 +860,7 @@ function overview(d, x) {
   if (!t.last_scan_at) return h('div', { class: 'card empty' }, ['image', 'dir'].includes(t.kind) && t.sbom_id !== t.image_id ? t.host_id ? 'The agent did not send the contents of this image yet. The first time can be some hours after the registration.' : 'The local agent did not read this target yet. It reads one target after the other, and the ones with a container come first.' : 'This target has no scan result yet.');
   const missing = ['container', 'host'].includes(t.kind) ? [] : [['secret', 'Secrets'], ['misconfig', 'Wrong settings']].filter(([k]) => !t.sources.split(',').includes(k));
   if (c.compromise) advice.push([true, h('a', { href: find({ class: 'compromise' }) }, `${count(c.compromise, 'sign')} of an attack.`), ' Examine these first. A finding tells what you can do, and how a false alarm occurs.']);
-  if (t.eol) advice.push([true, `${t.os} is end of life. It gets no more security updates, so the list of findings can be incomplete. Change to a supported version.`]);
+  if (t.eol && !t.eol_accepted) advice.push([true, `${t.os} is end of life. It gets no more security updates, so the list of findings can be incomplete. Change to a supported version.`]);
   for (const p of d.products.filter((x) => x.soon && !x.accepted)) advice.push([p.past, `${p.name} ${p.version}: ${p.past ? 'the support has ended' : 'the support ends on ' + day(p.eol)}. Change to a newer release series.`]);
   if (t.notice) advice.push([true, `The maker does not maintain this image anymore, so it gets no more fixes. Docker Hub has this text: "${t.notice}" Change to a different image or tag.`]);
   else if (t.stuck) advice.push([false, `The registry has no newer image for this tag. This one is from ${day(t.created)}, but `, h('a', { href: find({ class: 'vuln', fix: 'can', sev: '4,3' }) }, `${count(t.stuck, 'critical or high finding')} ${t.stuck === 1 ? 'has' : 'have'} a fix.`), ' The maker possibly does not build this tag again. Examine if there is a newer tag.']);
@@ -1083,13 +1083,13 @@ function acceptAll(filter, n) {
     $('drawer').close(); toast(`${count(r.added, 'exception')} added.`); render(); poll();
   });
   dialog('Accept the findings of this list', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
-    h('p', { style: 'margin:0' }, `The list has ${count(n, 'open finding')}. Each one gets an exception with the same reason. New findings stay open.`),
-    h('label', { class: 'chk' }, urgent, 'Also accept findings of the type "Act now"'),
+    h('p', { style: 'margin:0' }, `The list has ${count(n, 'open finding')}. Each one gets an exception with the same reason. New findings stay open. If attacks on an accepted vulnerability become known, it is open again.`),
+    h('label', { class: 'chk' }, urgent, 'Also accept signs of an attack and findings of the type "Act now", also if they become urgent later'),
     h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exceptions'))));
 }
 // The end of support of a product, or of the operating system if there is no version.
 function acceptEol(x) {
-  const reason = reasonField(), days = daysField(), os = !x.version, effect = h('p', { class: 'm', style: 'margin:0', role: 'status' }), what = os ? { rule: 'os-eol' } : { pkg: x.what, version: x.cycle };
+  const reason = reasonField(), days = daysField(), os = !x.version, effect = h('p', { class: 'm', style: 'margin:0', role: 'status' }), what = os ? { rule: 'os-eol' } : { pkg: x.what, eco: x.eco, version: x.cycle };
   const where = h('select', {}, h('option', { value: x.id }, 'Only ' + x.name + (x.host_id && x.kind !== 'host' ? ' on ' + hostName(x.host_id) : '')), h('option', { value: '0' }, 'All targets'));
   const show = act(async () => { effect.textContent = os ? 'This accepts only the end of support. The findings stay open.' : await packageEffect({ ...what, target: where.value }); });
   const submit = act(async () => { await api('ignores', 'POST', { ...what, target: +where.value, reason: reason.value, days: +days.value }); $('drawer').close(); toast('The exception is active.'); render(); poll(); });
@@ -1410,8 +1410,8 @@ async function scans() {
 
 // ---- Exceptions ----
 async function exceptions() {
-  const [all, out] = (await Promise.all([api('ignores'), api('exclusions')])).map((l) => l.filter((x) => onHost(x) || x.target === null));
-  const batches = Map.groupBy(all.filter((x) => x.batch), (x) => x.batch), items = [...all.filter((x) => !x.batch), ...[...batches.values()].map((l) => ({ ...l[0], all: l, findings: l.reduce((n, x) => n + x.findings, 0) }))].sort((a, b) => b.id - a.id);
+  const shown = (x) => onHost(x) || x.target === null, [all, out] = await Promise.all([api('ignores'), api('exclusions')]);
+  const batches = Map.groupBy(all.filter((x) => x.batch), (x) => x.batch), items = [...all.filter((x) => !x.batch && shown(x)), ...[...batches.values()].filter((l) => l.some(shown)).map((l) => ({ ...l[0], all: l, findings: l.reduce((n, x) => n + x.findings, 0) }))].sort((a, b) => b.id - a.id);
   return [head('Exceptions'), h('p', { class: 'sub' }, 'An exception accepts the risk of a finding, or of all vulnerabilities of a package. When it ends, the findings are open again. To add one, open a finding. To accept many findings with one reason, use "Accept all" in the list with one row per finding.'),
     h('div', { class: 'card' }, table([
       { h: 'Finding', s: (i) => i.all ? '' : i.rule, f: (i) => i.all ? [h('b', {}, count(i.all.length, 'finding')), h('details', {}, h('summary', {}, 'Show them'), h('ul', { class: 'list' }, i.all.slice(0, 200).map((x) => h('li', {}, ruleLink(x.rule), ' ', h('span', { class: 'm' }, [x.pkg, x.target].filter(Boolean).join(' on '))))), i.all.length > 200 ? h('p', { class: 'm' }, `${num(i.all.length - 200)} more`) : null)]
@@ -1428,7 +1428,7 @@ async function exceptions() {
       { h: 'Added', desc: 1, s: (t) => t.excluded_at || null, f: (t) => [day(t.excluded_at), h('div', { class: 'm' }, t.excluded_by)] },
       { h: 'End date', c: 'nw', s: (t) => t.excluded_until || null, f: (t) => t.excluded_until ? day(t.excluded_until) : 'None' },
       me.admin && { h: '', c: 'do keep', f: (t) => h('button', { onclick: act(async () => { await api('targets/' + t.id, 'PATCH', { enabled: true }); toast('The target is included again.'); render(); poll(); }) }, 'Include') },
-    ].filter(Boolean), out, { id: 'out', empty: 'No excluded targets.' }))];
+    ].filter(Boolean), out.filter(shown), { id: 'out', empty: 'No excluded targets.' }))];
 }
 
 // ---- Audit log ----

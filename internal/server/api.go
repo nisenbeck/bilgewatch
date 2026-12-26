@@ -347,11 +347,11 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	diff := t["diff_ids"].(string)
 	delete(t, "diff_ids")
 	t["containers"] = json.RawMessage(t["containers"].(string))
-	more, err := row(a.db, "SELECT "+notice+" notice,"+stuck+" stuck FROM targets t WHERE t.id=?", id)
+	more, err := row(a.db, "SELECT "+notice+" notice,"+stuck+" stuck,"+acceptedOS+" eol_accepted FROM targets t WHERE t.id=?", id)
 	if err != nil {
 		return nil, err
 	}
-	t["notice"], t["stuck"] = more["notice"], more["stuck"]
+	t["notice"], t["stuck"], t["eol_accepted"] = more["notice"], more["stuck"], more["eol_accepted"]
 	products, err := rows(a.db, "SELECT p.name,p.version,l.eol,l.latest,l.eol<>'' AND l.eol<=date('now') past,l.eol<>'' AND l.eol<=date('now','+180 days') soon,"+acceptedEOL+" accepted FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=? ORDER BY l.eol='',l.eol", id)
 	if err != nil {
 		return nil, err

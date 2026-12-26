@@ -54,10 +54,14 @@ func naturalCompare(a, b string) int {
 const firstSchema = 10
 
 var dbSteps = []string{
-	// An exception without a rule is for all vulnerabilities of a package. A batch is the exceptions of one form.
+	// An exception without a rule is for all vulnerabilities of a package. A batch is the exceptions of one form,
+	// each for exactly one finding. If urgent is 0, the exception does not apply while the finding is urgent.
 	`ALTER TABLE ignores ADD COLUMN version TEXT NOT NULL DEFAULT '';
 	ALTER TABLE ignores ADD COLUMN eco TEXT NOT NULL DEFAULT '';
 	ALTER TABLE ignores ADD COLUMN batch INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE ignores ADD COLUMN location TEXT NOT NULL DEFAULT '';
+	ALTER TABLE ignores ADD COLUMN urgent INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE target_products ADD COLUMN eco TEXT NOT NULL DEFAULT '';
 	CREATE INDEX ignores_rule ON ignores(rule,pkg);`,
 }
 

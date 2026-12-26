@@ -34,7 +34,7 @@ func TestVendorProducts(t *testing.T) {
 		{"apache2-bin", "2.4.62-1+ubuntu22.04.1+deb.sury.org+1", 1}, {"apache2-bin", "2.4.65-1~deb13u1", 0}, {"mysql-community-server", "8.0.36-1ubuntu22.04", 1}, {"mysql-server-8.0", "8.0.41-0ubuntu0.22.04.1", 0},
 		{"redis-server", "6:7.2.4-1rl1~jammy1", 1}, {"redis-server", "5:7.0.15-1~deb12u5", 0}, {"haproxy", "3.0.8-1~bpo12+1", 0}, {"grafana", "11.2.0", 1}, {"gitlab-ce", "16.8.0-ce.0", 1},
 	} {
-		if n := len(vendorProducts(debPkg(x.name, x.version, ""))); n != x.want {
+		if n := len(vendorProducts(debPkg(x.name, x.version, ""), "debian")); n != x.want {
 			t.Errorf("%s %s: %d", x.name, x.version, n)
 		}
 	}
@@ -42,8 +42,11 @@ func TestVendorProducts(t *testing.T) {
 
 // The agent knows the source of a package. Then the version is not important.
 func TestVendorBySource(t *testing.T) {
-	if len(vendorProducts(debPkg("haproxy", "3.0.8-1~bpo12+1", "third-party"))) != 1 || vendorProducts(debPkg("curl", "8.0", "third-party")) != nil {
+	if len(vendorProducts(debPkg("haproxy", "3.0.8-1~bpo12+1", "third-party"), "debian")) != 1 || vendorProducts(debPkg("curl", "8.0", "third-party"), "debian") != nil {
 		t.Error("the source does not decide")
+	}
+	if vendorProducts(debPkg("grafana", "9.2.10-18.el9_4", ""), "rocky") != nil || vendorProducts(debPkg("docker-ce", "28.0.1-1.el9", ""), "rocky") == nil {
+		t.Error("Rocky Linux has data for its own package")
 	}
 	rep := osReport(debPkg("php7.4-common", "7.4.33-14+ubuntu22.04.1+deb.sury.org+1", "third-party"), debPkg("php7.4-fpm", "7.4.33-14+ubuntu22.04.1+deb.sury.org+1", "third-party"), debPkg("php-redis", "6.1.0-1+ubuntu22.04.1+deb.sury.org+1", "third-party"))
 	if got := strings.Join(notChecked(rep, true), ","); got != "php-redis 6.1.0-1+ubuntu22.04.1+deb.sury.org+1" {

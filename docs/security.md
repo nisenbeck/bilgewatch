@@ -81,6 +81,10 @@ The agent sends build commands of images without the values of variables and bui
 
 The installation command runs as root on the new server. It compares the checksum of the agent. A person who controls Bilgewatch could show a changed command there. Existing agents load only files with the checksums that are built into them.
 
+### Exceptions
+
+An exception for a package on all targets also applies to targets that come later. It hides new vulnerabilities until they are of the type "Act now". This type needs the data about known attacks and attack probabilities. If you turn off this data, or if it is old, such a vulnerability stays hidden until the exception ends.
+
 ## Stored data
 
 | Data | Protection |

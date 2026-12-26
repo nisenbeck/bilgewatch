@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,13 +51,14 @@ func ignoreApp(t *testing.T) (*App, func(string, string, string, int) string, fu
 
 func TestIgnorePackage(t *testing.T) {
 	a, api, open := ignoreApp(t)
-	for _, b := range []string{`{"pkg":"php7.4","reason":"x"}`, `{"pkg":"php7.4","reason":"x","days":400}`, `{"pkg":"php7.4","reason":"","days":30}`, `{"reason":"x","days":30}`, `{"pkg":"php","version":"7.%","reason":"x","days":30}`} {
+	for _, b := range []string{`{"pkg":"php7.4","reason":"x"}`, `{"pkg":"php7.4","reason":"x","days":400}`, `{"pkg":"php7.4","reason":"","days":30}`, `{"reason":"x","days":30}`, `{"rule":"os-eol","target":2,"reason":"x"}`, `{"rule":"CVE-1","target":-1,"reason":"x"}`, `{"pkg":"php","version":"7.%","reason":"x","days":30}`} {
 		api("POST", "/api/ignores", b, 400)
 	}
 	if s := api("GET", "/api/ignores/preview?pkg=php7.4&eco=system&target=1", "", 200); s != `{"findings":1,"targets":1,"urgent":1}`+"\n" {
 		t.Error(s)
 	}
 	api("POST", "/api/ignores", `{"pkg":"php7.4","eco":"system","target":1,"reason":"old shop","days":90}`, 200)
+	api("POST", "/api/ignores", `{"pkg":"php7.4","eco":"system","target":1,"reason":"again","days":90}`, 409)
 	if got := open(); got != "2 3 4 5 6 7 8" { // CVE-3 has known attacks.
 		t.Error(got)
 	}
@@ -130,7 +133,7 @@ func TestIgnoreFilter(t *testing.T) {
 		t.Error(got)
 	}
 	// Findings that come later stay open.
-	a.db.Exec("INSERT INTO findings(id,target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(9,1,'9','secret','private-key',3,1,1)")
+	a.db.Exec("INSERT INTO findings(id,target_id,fp,class,rule,location,sev,first_seen,last_seen) VALUES(9,3,'9','secret','private-key','/new.key',3,1,1)")
 	if err := applyIgnores(a.db); err != nil || open() != "1 2 4 5 6 7 9" {
 		t.Error(err, open())
 	}
@@ -139,7 +142,7 @@ func TestIgnoreFilter(t *testing.T) {
 func TestIgnoreEOL(t *testing.T) {
 	a, api, _ := ignoreApp(t)
 	a.db.Exec("UPDATE targets SET eol=1 WHERE id=2; INSERT INTO lifecycles VALUES('php','7.4','2022-11-28','7.4.33'),('php','8.1','2025-12-31','8.1.34')")
-	a.db.Exec("INSERT INTO target_products VALUES(1,'php7.4','1:7.4.33-14','php','7.4'),(1,'php8.1','8.1.30-1','php','8.1'),(3,'php','7.4.33','php','7.4')")
+	a.db.Exec("INSERT INTO target_products(target_id,name,version,product,cycle) VALUES(1,'php7.4','1:7.4.33-14','php','7.4'),(1,'php8.1','8.1.30-1','php','8.1'),(3,'php','7.4.33','php','7.4')")
 	a.db.Exec("INSERT INTO targets(id,kind,name,image_name,running,exposed,first_seen,last_seen) VALUES(4,'container','app','app:1',1,1,1,1)")
 	eol := func() string {
 		t.Helper()
@@ -170,6 +173,60 @@ func TestIgnoreEOL(t *testing.T) {
 	}
 	if s := api("GET", "/api/actions", "", 200); strings.Count(s, `"accepted":1`) != 4 {
 		t.Error("the list must show accepted software", s)
+	}
+}
+
+// A package of the system and a program can have the same name, and one of them can be urgent.
+func TestIgnoreExact(t *testing.T) {
+	a, api, open := ignoreApp(t)
+	a.db.Exec(`DELETE FROM findings; UPDATE rules SET epss=0.5 WHERE id='CVE-1';
+		INSERT INTO findings(id,target_id,fp,class,rule,pkg,eco,installed,location,sev,first_seen,last_seen) VALUES(1,3,'1','vuln','CVE-1','redis','debian','7','',2,1,1),(2,3,'2','vuln','CVE-1','redis','binary','7','redis-server',4,1,1)`)
+	api("POST", "/api/ignores", `{"filter":"target=3","number":2,"reason":"x","days":30}`, 200)
+	if got := open(); got != "2" {
+		t.Error(got)
+	}
+	a.db.Exec("INSERT INTO rules(id,class) VALUES('IOC-001','compromise'); INSERT INTO findings(id,target_id,fp,class,rule,pkg,sev,first_seen,last_seen) VALUES(3,2,'3','compromise','IOC-001','/tmp/x',2,1,1)")
+	api("POST", "/api/ignores", `{"filter":"target=2","number":1,"reason":"x","days":30}`, 400) // A sign of an attack
+	a.db.Exec("DELETE FROM findings WHERE id=3")
+	// Attacks on the accepted vulnerability become known.
+	a.db.Exec("UPDATE rules SET kev=1 WHERE id='CVE-1'")
+	if err := applyIgnores(a.db); err != nil || open() != "1 2" {
+		t.Error(err, open())
+	}
+	api("POST", "/api/ignores", `{"filter":"target=3","number":2,"urgent":true,"reason":"x","days":30}`, 200)
+	if got := open(); got != "" {
+		t.Error(got)
+	}
+	a.db.Exec("UPDATE ignores SET expires_at=5")
+	a.db.Exec("DELETE FROM audit")
+	if err := a.endBatches(10); err != nil {
+		t.Fatal(err)
+	}
+	var n, left int
+	if a.db.QueryRow("SELECT (SELECT COUNT(*) FROM audit),(SELECT COUNT(*) FROM ignores)").Scan(&n, &left); n != 2 || left != 0 {
+		t.Error("one entry for each form:", n, left)
+	}
+}
+
+func TestIgnoreEOLOfPackage(t *testing.T) {
+	a, api, _ := ignoreApp(t)
+	a.db.Exec("INSERT INTO lifecycles VALUES('redis','6.2','2024-01-01','6.2.9'),('traefik','2.10','2024-01-01','2.10.9')")
+	a.db.Exec("INSERT INTO target_products(target_id,name,version,product,cycle,eco) VALUES(1,'redis','6.2.1','redis','6.2','system'),(2,'redis','6.2.1','redis','6.2','binary'),(3,'traefik','v2.10.4','traefik','2.10','binary')")
+	api("POST", "/api/ignores", `{"pkg":"redis","eco":"system","reason":"x","days":30}`, 200)
+	api("POST", "/api/ignores", `{"pkg":"traefik","eco":"binary","version":"2.10","reason":"x","days":30}`, 200)
+	var got string
+	if err := a.db.QueryRow("SELECT GROUP_CONCAT(t.id) FROM targets t WHERE " + eolPast).Scan(&got); err != nil || got != "2" {
+		t.Error(err, got)
+	}
+}
+
+// Without its dates, a product never shows as end of life.
+func TestAllProducts(t *testing.T) {
+	all := allProducts()
+	for _, p := range append(slices.Collect(maps.Values(makerProducts)), "php", "nodejs", "redis") {
+		if !slices.Contains(all, p) {
+			t.Error(p)
+		}
 	}
 }
 

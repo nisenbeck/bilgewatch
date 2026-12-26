@@ -24,7 +24,7 @@ Canonical supports an LTS release for five years. After that, corrections are on
 | Host | Result |
 |---|---|
 | With Ubuntu Pro | The vulnerabilities and the fixes that `apt-get` can install. The release does not show as end of life. |
-| Without Ubuntu Pro | The same vulnerabilities. The fixes show as "not in the package sources", and the release shows as end of life. |
+| Without Ubuntu Pro | The same vulnerabilities. The fixes show as "only with Ubuntu Pro", and the release shows as end of life. |
 
 Bilgewatch identifies Ubuntu Pro from the package sources of the host. For an image with such a release, there is no vulnerability data for the system packages. The scan then shows as incomplete.
 

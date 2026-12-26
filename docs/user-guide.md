@@ -125,7 +125,7 @@ An exception for a package also accepts vulnerabilities that become known later,
 - Vulnerabilities of the type "Act now" stay open. If attacks on an accepted vulnerability become known, it is open again.
 - It does not accept secrets, wrong settings or signs of an attack.
 
-"Accept all" applies to each type of finding, but only to the findings that are in the list now. Findings of the type "Act now" are only included if you select this.
+"Accept all" applies to each type of finding, but only to the findings that are in the list now. Signs of an attack and findings of the type "Act now" are only included if you select this. If you do not select it, and attacks on an accepted vulnerability become known, it is open again.
 
 To exclude a full target from the scans, open the target in the inventory.
 

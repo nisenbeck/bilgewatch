@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -26,7 +27,7 @@ const (
 // ignoreVersion compares the start of a version: 7.4 agrees with 7.4.33, but not with 7.40. Packages can have an
 // epoch before the version. A finding with two versions of a package is only in an exception without a version.
 func ignoreVersion(col string) string {
-	v := "substr(" + col + ",instr(" + col + ",':')+1)"
+	v := "ltrim(substr(" + col + ",instr(" + col + ",':')+1),'v')"
 	return "(i.version='' OR instr(" + col + ",',')=0 AND (" + v + "=i.version OR substr(" + v + ",1,length(i.version)+1)=i.version||'.'))"
 }
 
@@ -34,7 +35,7 @@ func ignoreVersion(col string) string {
 // Thus the exceptions have a different name here.
 var (
 	acceptedOS  = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='" + osEOL + "' AND (g.target_id IS NULL OR g.target_id=t.id) AND " + forG(activeIgnore) + ")"
-	acceptedEOL = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='' AND g.pkg=p.name AND (g.target_id IS NULL OR g.target_id=p.target_id) AND " + forG(ignoreVersion("p.version")) + " AND " + forG(activeIgnore) + ")"
+	acceptedEOL = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='' AND g.pkg=p.name AND (g.target_id IS NULL OR g.target_id=p.target_id) AND (g.eco='' OR p.eco='' OR g.eco=p.eco) AND " + forG(ignoreVersion("p.version")) + " AND " + forG(activeIgnore) + ")"
 )
 
 func forG(sql string) string { return strings.ReplaceAll(sql, "i.", "g.") }
@@ -42,7 +43,10 @@ func forG(sql string) string { return strings.ReplaceAll(sql, "i.", "g.") }
 // ignoreText describes a row of the table ignores.
 const ignoreText = "CASE rule WHEN '' THEN 'All vulnerabilities of '||trim(pkg||' '||version) WHEN '" + osEOL + "' THEN 'End of support of the system' ELSE trim(rule||' '||pkg) END||' for '||COALESCE((" + fullName + " WHERE t.id=target_id),'all targets')||'. Reason: '||reason"
 
-const maxBatch = 2000
+const (
+	maxBatch    = 2000
+	maxPackages = 500
+)
 
 var seriesVersion = regexp.MustCompile(`^\d+(\.\d+){0,3}$`)
 
@@ -88,6 +92,10 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	what := strings.TrimSpace(in.Rule + " " + in.Pkg)
 	switch {
+	case in.Target < 0:
+		return nil, bad("The target is not valid.")
+	case in.Rule == osEOL && (in.Days < 1 || in.Days > 366):
+		return nil, bad("An exception for the end of support needs an end date in a maximum of one year.")
 	case in.Rule == osEOL:
 		what, in.Pkg = "End of support of the system", ""
 	case in.Rule != "":
@@ -111,6 +119,20 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
+	if in.Rule == "" {
+		// Each scan compares all of these exceptions with the findings of their package.
+		var same, all int
+		if err := a.db.QueryRow("SELECT COUNT(CASE WHEN pkg=? AND eco=? AND version=? AND COALESCE(target_id,0)=? THEN 1 END),COUNT(*) FROM ignores WHERE rule='' AND (expires_at=0 OR expires_at>unixepoch())",
+			in.Pkg, in.Eco, in.Version, in.Target).Scan(&same, &all); err != nil {
+			return nil, err
+		}
+		if same > 0 {
+			return nil, common.Fail(409, "This exception exists. To change it, delete it first.")
+		}
+		if all >= maxPackages {
+			return nil, bad("Bilgewatch can have a maximum of %d exceptions for packages.", maxPackages)
+		}
+	}
 	if _, err := a.db.Exec("INSERT INTO ignores(rule,pkg,eco,version,target_id,reason,created_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)", in.Rule, in.Pkg, in.Eco, in.Version, tid, in.Reason, a.user(r), common.Now(), exp); err != nil {
 		return nil, err
 	}
@@ -119,6 +141,23 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	return okay, a.snapshot()
+}
+
+// endBatches writes one entry for each form. A long list of entries would hide the other ones in the audit log.
+func (a *App) endBatches(now int64) error {
+	bs, err := rows(a.db, "SELECT batch,reason,COUNT(*) n FROM ignores WHERE batch>0 AND expires_at>0 AND expires_at<? GROUP BY batch", now)
+	if err != nil {
+		return err
+	}
+	for _, b := range bs {
+		if _, err := a.db.Exec("DELETE FROM ignores WHERE batch=?", b["batch"]); err != nil {
+			return err
+		}
+		if err := a.audit(byItself, "Exception ended", fmt.Sprintf("%d exceptions that were added together. Reason: %s", b["n"], b["reason"])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ignoreFilter adds one exception for each open finding of a filter. New findings stay open.
@@ -147,14 +186,15 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 		return nil, common.Fail(409, "The list of findings changed. Look at it again.")
 	}
 	if !in.Urgent {
-		w += " AND NOT " + urgent
+		// Some signs of an attack have a medium severity, so they are not urgent.
+		w += " AND f.class<>'compromise' AND NOT " + urgent
 	}
 	var batch int64
 	if err := tx.QueryRow("SELECT COALESCE(MAX(id),0)+1 FROM ignores").Scan(&batch); err != nil {
 		return nil, err
 	}
-	res, err := tx.Exec("INSERT INTO ignores(rule,pkg,target_id,batch,reason,created_by,created_at,expires_at) SELECT DISTINCT f.rule,f.pkg,f.target_id,?,?,?,?,?"+fromFor(q)+w,
-		append([]any{batch, in.Reason, a.user(r), common.Now(), exp}, args...)...)
+	res, err := tx.Exec("INSERT INTO ignores(rule,pkg,eco,location,target_id,batch,urgent,reason,created_by,created_at,expires_at) SELECT f.rule,f.pkg,f.eco,f.location,f.target_id,?,?,?,?,?,?"+fromFor(q)+w,
+		append([]any{batch, common.BoolInt(in.Urgent), in.Reason, a.user(r), common.Now(), exp}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +228,8 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, err
 	}
 	if r.URL.Query().Get("batch") == "1" {
+		var reason, by string
+		a.db.QueryRow("SELECT reason,created_by FROM ignores WHERE batch=? AND batch>0", id).Scan(&reason, &by) // Without a row, the next step gives the error.
 		res, err := a.db.Exec("DELETE FROM ignores WHERE batch=? AND batch>0", id)
 		if err != nil {
 			return nil, err
@@ -199,7 +241,7 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 		if n == 0 {
 			return nil, common.Fail(404, "The exceptions do not exist anymore.")
 		}
-		note(r, "%d exceptions that were added together", n)
+		note(r, "%d exceptions that %s added together. Reason: %s", n, by, reason)
 	} else {
 		i, err := row(a.db, "DELETE FROM ignores WHERE id=? RETURNING "+ignoreText+" detail", id)
 		if err != nil {

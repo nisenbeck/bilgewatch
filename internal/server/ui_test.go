@@ -157,7 +157,7 @@ func uiData(a *App) error {
 	add(exec("INSERT INTO vectors VALUES('CVE-2026-0001','N'),('CVE-2026-0003','L')"))
 	add(exec("INSERT INTO kev VALUES('CVE-2026-0001','2026-03-01',1,'Apply the update.')"))
 	add(exec("INSERT INTO lifecycles VALUES('nodejs','20',?,'20.20.2'),('redis','7',?,'7.4.0')", date(-90), date(60)))
-	add(exec("INSERT INTO target_products VALUES(2,'Node.js','20.1.0','nodejs','20'),(3,'Redis','7.0.1','redis','7')"))
+	add(exec("INSERT INTO target_products(target_id,name,version,product,cycle) VALUES(2,'Node.js','20.1.0','nodejs','20'),(3,'Redis','7.0.1','redis','7')"))
 	add(exec("INSERT INTO upgrades VALUES(2,'node:24',0),(2,'node:22',1)"))
 	add(finding(11, "vuln", "CVE-2026-0009", "openssl", "debian", "3.5.1", "", 2, "", "c1", n-day, 0))
 	for i := -20; i < 0; i++ {

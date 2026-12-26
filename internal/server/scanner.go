@@ -213,7 +213,7 @@ func (a *App) recoverScans() error {
 }
 
 // engine changes when a new version of this program finds more. All targets then get a new scan.
-const engine = "5"
+const engine = "6"
 
 func (a *App) scheduler(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
@@ -289,7 +289,10 @@ func (a *App) housekeeping() error {
 			return err
 		}
 	}
-	if _, err := a.automatic("Exception ended", "DELETE FROM ignores WHERE expires_at>0 AND expires_at<? RETURNING "+ignoreText+" detail", t); err != nil {
+	if _, err := a.automatic("Exception ended", "DELETE FROM ignores WHERE batch=0 AND expires_at>0 AND expires_at<? RETURNING "+ignoreText+" detail", t); err != nil {
+		return err
+	}
+	if err := a.endBatches(t); err != nil {
 		return err
 	}
 	sboms, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "sbom", "*.json"))
@@ -331,7 +334,7 @@ type execer interface {
 // An exception for a finding is more exact than one for a package, so it is first.
 func applyIgnores(x execer) error {
 	_, err := x.Exec(`UPDATE findings SET ignore_id=n.v FROM (SELECT f.id fid, COALESCE((SELECT i.id FROM ignores i WHERE i.rule=f.rule
-		AND (i.pkg='' OR i.pkg=f.pkg) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND ` + activeIgnore + ` LIMIT 1),
+		AND (i.batch=0 AND (i.pkg='' OR i.pkg=f.pkg) OR i.batch>0 AND i.pkg=f.pkg AND i.eco=f.eco AND i.location=f.location) AND (i.urgent=1 OR NOT ` + urgent + `) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND ` + activeIgnore + ` LIMIT 1),
 		CASE WHEN ` + packageIgnorable + ` THEN (SELECT i.id FROM ignores i WHERE i.rule='' AND i.pkg=f.pkg AND (i.target_id IS NULL OR i.target_id=f.target_id)
 			AND ` + ignoreEco + ` AND ` + ignoreVersion("f.installed") + ` AND ` + activeIgnore + ` LIMIT 1) END,0) v
 		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores) OR f.pkg IN(SELECT pkg FROM ignores WHERE rule='')) n
@@ -617,6 +620,9 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		}
 	}
 	limitFixes(updates, rep)
+	if ubuntuData == ubuntuEnded {
+		dropProFixes(rep)
+	}
 	n := normalize(rep, kernel)
 	n.Warning = warning
 	if o := rep.Metadata.OS; o.Family == "debian" && strings.HasSuffix(o.Name, "/sid") {

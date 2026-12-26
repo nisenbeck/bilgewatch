@@ -477,7 +477,7 @@ def end_exceptions(page):
     """Deletes all exceptions of the test, so that the other tests have the same data."""
     page.click('nav a:has-text("Exceptions")')
     mine = page.locator('main tr:has-text("Test of the interface") button:has-text("Delete")')
-    expect(page.locator("main h1")).to_have_text("Exceptions")
+    expect(mine).not_to_have_count(0)
     page.on("dialog", lambda d: d.accept())
     while n := mine.count():
         mine.first.click()

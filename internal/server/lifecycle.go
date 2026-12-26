@@ -111,15 +111,19 @@ func parseCycles(product string, r io.Reader) ([]cycle, error) {
 	return out, nil
 }
 
-func (a *App) updateLifecycles(ctx context.Context) error {
+func allProducts() []string {
 	set := map[string]bool{}
-	for _, m := range []map[string]string{binaryProducts, libraryProducts, repoProducts} {
+	for _, m := range []map[string]string{binaryProducts, libraryProducts, makerProducts, repoProducts} {
 		for p := range maps.Values(m) {
 			set[p] = true
 		}
 	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+func (a *App) updateLifecycles(ctx context.Context) error {
 	var all []cycle
-	for _, p := range slices.Sorted(maps.Keys(set)) {
+	for _, p := range allProducts() {
 		if err := fetch(ctx, "https://endoflife.date/api/"+p+".json", func(r io.Reader) error {
 			cs, err := parseCycles(p, r)
 			all = append(all, cs...)
@@ -202,19 +206,19 @@ func refreshProducts(tx dbtx, targetID int64) error {
 			marks += ",?"
 		}
 	}
-	rs, err = tx.Query("SELECT DISTINCT target_id,name,src,version,eco FROM packages WHERE (?1=0 OR target_id=?1) AND (lower(name) IN("+marks[1:]+") OR name GLOB 'postgresql-[0-9]*' OR name GLOB 'php[0-9]*-common')", names...)
+	rs, err = tx.Query("SELECT DISTINCT target_id,name,src,version,eco,CASE WHEN location='' THEN 'system' ELSE eco END FROM packages WHERE (?1=0 OR target_id=?1) AND (lower(name) IN("+marks[1:]+") OR name GLOB 'postgresql-[0-9]*' OR name GLOB 'php[0-9]*-common')", names...)
 	if err != nil {
 		return err
 	}
 	type item struct {
-		target                        int64
-		name, version, product, cycle string // The name is the one that the findings have.
+		target                              int64
+		name, version, product, cycle, kind string // The name is the one that the findings have.
 	}
 	var items []item
 	for rs.Next() {
 		var i item
 		var name, eco string
-		if err := rs.Scan(&i.target, &name, &i.name, &i.version, &eco); err != nil {
+		if err := rs.Scan(&i.target, &name, &i.name, &i.version, &eco, &i.kind); err != nil {
 			rs.Close()
 			return err
 		}
@@ -231,7 +235,7 @@ func refreshProducts(tx dbtx, targetID int64) error {
 		return err
 	}
 	for _, i := range items {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO target_products VALUES(?,?,?,?,?)", i.target, i.name, i.version, i.product, i.cycle); err != nil {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO target_products(target_id,name,version,product,cycle,eco) VALUES(?,?,?,?,?,?)", i.target, i.name, i.version, i.product, i.cycle, i.kind); err != nil {
 			return err
 		}
 	}

@@ -170,6 +170,8 @@ var (
 	// 6:7.2.4-1rl1~jammy1. Debian has 5:7.0.15-1~deb12u5.
 	redisIO    = regexp.MustCompile(`-\d+rl\d+~`)
 	anyVersion = regexp.MustCompile(``)
+	// Debian and Ubuntu do not have the package. Other distributions have their own one, for example Rocky Linux has Grafana.
+	notInDebian = regexp.MustCompile(``)
 	// Only the source of the package tells that it is from the maker. An image has no list of the sources.
 	noVersion = regexp.MustCompile(`$^`)
 	// InfluxData uses 1.11.8-2, and Debian has 1.6.7~rc0-1.
@@ -191,13 +193,13 @@ var (
 		{regexp.MustCompile(`^nginx$`), sury, []string{"f5:nginx"}},
 		{regexp.MustCompile(`^mysql-community-server$`), anyVersion, []string{"oracle:mysql"}},
 		{regexp.MustCompile(`^redis-server$`), redisIO, []string{"redis:redis"}},
-		{regexp.MustCompile(`^mongodb-org-server$`), anyVersion, []string{"mongodb:mongodb"}},
-		{regexp.MustCompile(`^elasticsearch$`), anyVersion, []string{"elastic:elasticsearch"}},
-		{regexp.MustCompile(`^kibana$`), anyVersion, []string{"elastic:kibana"}},
-		{regexp.MustCompile(`^grafana(-enterprise)?$`), anyVersion, []string{"grafana:grafana"}},
-		{regexp.MustCompile(`^gitlab-[ce]e$`), anyVersion, []string{"gitlab:gitlab"}},
-		{regexp.MustCompile(`^jenkins$`), anyVersion, []string{"jenkins:jenkins"}},
-		{regexp.MustCompile(`^kubelet$`), anyVersion, []string{"kubernetes:kubernetes"}},
+		{regexp.MustCompile(`^mongodb-org-server$`), notInDebian, []string{"mongodb:mongodb"}},
+		{regexp.MustCompile(`^elasticsearch$`), notInDebian, []string{"elastic:elasticsearch"}},
+		{regexp.MustCompile(`^kibana$`), notInDebian, []string{"elastic:kibana"}},
+		{regexp.MustCompile(`^grafana(-enterprise)?$`), notInDebian, []string{"grafana:grafana"}},
+		{regexp.MustCompile(`^gitlab-[ce]e$`), notInDebian, []string{"gitlab:gitlab"}},
+		{regexp.MustCompile(`^jenkins$`), notInDebian, []string{"jenkins:jenkins"}},
+		{regexp.MustCompile(`^kubelet$`), notInDebian, []string{"kubernetes:kubernetes"}},
 		{regexp.MustCompile(`^haproxy$`), noVersion, []string{"haproxy:haproxy"}},
 		{regexp.MustCompile(`^rabbitmq-server$`), noVersion, []string{"vmware:rabbitmq"}},
 		{regexp.MustCompile(`^zabbix-server-(mysql|pgsql)$`), noVersion, []string{"zabbix:zabbix"}},
@@ -223,9 +225,9 @@ var (
 // The CVE data gives these to all versions of PostgreSQL and Redis, but they are problems of the packages from Debian.
 var onlyDebian = []string{"CVE-2017-8806", "CVE-2022-0543"}
 
-func vendorProducts(p scan.Package) []string {
+func vendorProducts(p scan.Package, system string) []string {
 	for _, v := range vendorPackages {
-		if v.name.MatchString(p.Name) && (p.Repository.Class == "third-party" || v.version.MatchString(p.FullVersion())) {
+		if v.name.MatchString(p.Name) && (p.Repository.Class == "third-party" || v.version.MatchString(p.FullVersion()) && (v.version != notInDebian || system == "debian" || system == "ubuntu")) {
 			return v.products
 		}
 	}
@@ -247,7 +249,7 @@ func dropWrongData(rep *scan.Report) {
 		}
 		wrong := map[string]bool{}
 		for _, p := range r.Packages {
-			if p.Repository.Class == "third-party" || dataMissing(p) || vendorProducts(p) != nil {
+			if p.Repository.Class == "third-party" || dataMissing(p) || vendorProducts(p, r.Type) != nil {
 				wrong[p.Name] = true
 			}
 		}
@@ -279,7 +281,7 @@ func (a *App) matchVendor(ctx context.Context, tmp string, rep *scan.Report) err
 			if v == nil {
 				continue
 			}
-			for _, product := range vendorProducts(p) {
+			for _, product := range vendorProducts(p, res.Type) {
 				list = append(list, component{"application", fmt.Sprint(len(list)), p.Name, v[1], "cpe:2.3:a:" + product + ":" + v[1] + ":*:*:*:*:*:*:*"})
 				places[p.Name] = place{i, p}
 			}
@@ -344,12 +346,12 @@ func notChecked(rep *scan.Report, vendors bool) (out []string) {
 		dhi := slices.ContainsFunc(res.Packages, func(p scan.Package) bool { return dhiRebuilt.MatchString(p.FullVersion()) })
 		checked := map[string]bool{} // For example, the modules of nginx with the same version are parts of nginx.
 		for _, p := range res.Packages {
-			if vendors && vendorProducts(p) != nil {
+			if vendors && vendorProducts(p, res.Type) != nil {
 				checked[p.FullVersion()] = true
 			}
 		}
 		for _, p := range res.Packages {
-			known := vendorProducts(p) != nil
+			known := vendorProducts(p, res.Type) != nil
 			foreign := known || p.Repository.Class == "third-party" || dataMissing(p) || dhi && dhiOwn.MatchString(p.FullVersion())
 			if !foreign || checked[p.FullVersion()] {
 				continue
