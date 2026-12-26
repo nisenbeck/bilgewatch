@@ -20,7 +20,7 @@
 | Hosts | All monitored servers, and the tab "Missing updates" |
 | Packages | Which targets contain a package, and in which version |
 | Benchmark | The settings of all containers, compared with the CIS Docker Benchmark |
-| Scans | The queue and the history of the scans |
+| Scans | The scan that runs, the queue in the order of the work, and the history |
 | Exceptions | Accepted risks and excluded targets |
 | Settings | Scans, registries, backup, users, audit log, third-party tools and your account |
 

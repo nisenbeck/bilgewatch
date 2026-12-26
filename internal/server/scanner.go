@@ -381,12 +381,18 @@ func (a *App) worker(ctx context.Context) {
 	}
 }
 
+// queueSQL gives the waiting scans in the order in which runNext takes them: scans that a user started, then this server,
+// then newer versions of images, then the other hosts. These hosts take turns, so that a large host does not block the others.
+const queueSQL = ` FROM (SELECT s.*,t.name,t.kind,t.host_id,t.image_id,t.size,t.running>0 run,t.in_use,t.host_id>0 OR t.kind='candidate' later,COALESCE(h.scanned_at,0) host_scan,
+		ROW_NUMBER() OVER(PARTITION BY s.trigger='manual',t.host_id>0 OR t.kind='candidate',t.host_id ORDER BY t.running>0 DESC,t.in_use DESC,s.id) turn
+		FROM scans s JOIN targets t ON t.id=s.target_id LEFT JOIN hosts h ON h.id=t.host_id WHERE s.status='queued')
+	ORDER BY trigger='manual' DESC,later,host_id>0,turn,host_scan,run DESC,in_use DESC,id`
+
 // runNext scans one target at a time. Trivy locks its cache, and one scan keeps the load low.
 func (a *App) runNext(ctx context.Context) bool {
 	var id int64
 	var t target
-	err := a.db.QueryRow(`SELECT s.id,t.id,t.kind,t.name,t.image_id,t.size,t.host_id FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='queued'
-		ORDER BY s.trigger='manual' DESC,(t.host_id>0 OR t.kind='candidate'),COALESCE((SELECT scanned_at FROM hosts WHERE id=t.host_id),0),t.running>0 DESC,t.in_use DESC,s.id LIMIT 1`).Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
+	err := a.db.QueryRow("SELECT id,target_id,kind,name,image_id,size,host_id"+queueSQL+" LIMIT 1").Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("queue: %v", err)

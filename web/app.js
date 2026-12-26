@@ -1392,20 +1392,29 @@ function acceptHost(x) {
 
 // ---- Scans ----
 const STATE = { done: 'Done', failed: 'Failed', running: 'Runs', queued: 'In queue', canceled: 'Canceled' };
+const cancelCol = { h: '', c: 'do keep', f: (s) => s.status === 'queued' || s.status === 'running' ? h('button', { onclick: act(async () => { await api('scans/' + s.id, 'DELETE'); setTimeout(() => { render(); poll(); }, 500); }) }, 'Cancel') : null };
+const targetCol = { h: 'Target', s: (s) => s.name, f: (s) => [h('a', { href: '#/target/' + s.target_id }, s.name), h('div', {}, hostTag(s))] };
+const reasonCol = { h: 'Reason', s: (s) => s.trigger, f: (s) => [s.trigger, s.requested_by ? h('div', { class: 'm' }, s.requested_by) : null] };
 function scanTable(items, withTarget) {
   return table([
-    ...(withTarget ? [{ h: 'Target', s: (s) => s.name, f: (s) => [h('a', { href: '#/target/' + s.target_id }, s.name), h('div', {}, hostTag(s))] }] : []),
+    ...(withTarget ? [targetCol] : []),
     { h: 'Status', s: (s) => STATE[s.status], f: (s) => [tag(STATE[s.status], s.status === 'failed' ? 'bad' : s.status === 'running' ? 'acc' : ''), s.error ? h('div', { class: 'm mono desc' }, cut(s.error, 400)) : null] },
-    { h: 'Reason', s: (s) => s.trigger, f: (s) => [s.trigger, s.requested_by ? h('div', { class: 'm' }, s.requested_by) : null] },
+    reasonCol,
     { h: 'Finished', c: 'nw', desc: 1, s: (s) => s.finished_at || null, f: (s) => time(s.finished_at) },
     { h: 'Duration', n: 1, s: (s) => s.finished_at && s.started_at ? s.finished_at - s.started_at : null, f: (s) => s.finished_at && s.started_at ? s.finished_at - s.started_at + ' s' : '–' },
     ...['critical', 'high', 'new', 'resolved'].map((k) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, s: (s) => s.status === 'done' ? s[k] : null, f: (s) => s.status === 'done' ? num(s[k]) : '–' })),
-    me.admin && { h: '', c: 'do keep', f: (s) => s.status === 'queued' || s.status === 'running' ? h('button', { onclick: act(async () => { await api('scans/' + s.id, 'DELETE'); setTimeout(render, 500); }) }, 'Cancel') : null },
+    me.admin && cancelCol,
   ].filter(Boolean), items, { id: 'scans', empty: 'No scans yet.' });
 }
 async function scans() {
   const s = await api('scans' + view());
-  return [head('Scans', scanAll()), h('div', { class: 'card' }, scanTable(s, true))];
+  const open = [...s.running, ...s.queue.map((x, i) => ({ ...x, place: i + 1 }))], plain = (c) => ({ ...c, s: null }); // The order of the queue is fixed.
+  return [head('Scans', scanAll()),
+    section('Queue', h('span', { class: 'm' }, `${num(s.running.length)} running, ${num(s.queued)} waiting`),
+      h('p', { class: 'sub2' }, 'Bilgewatch scans one target at a time, in this order. The list shows the scans of all hosts.', s.queued > s.queue.length ? ` It shows only the first ${num(s.queue.length)} waiting scans.` : ''),
+      table([plain(targetCol), { h: 'Type', f: (x) => KIND[x.kind] }, { h: 'Place', f: (x) => x.place ? num(x.place) : tag('Runs', 'acc') }, plain(reasonCol),
+        { h: 'Since', c: 'nw', f: (x) => ago(x.started_at || x.queued_at) }, me.admin && cancelCol].filter(Boolean), open, { empty: 'No scan runs, and no scan waits.' })),
+    section('History', null, scanTable(s.history, true))];
 }
 
 // ---- Exceptions ----
@@ -1661,14 +1670,14 @@ async function poll() {
     menuNumbers();
     if (cur || s.queued || s.reading) wait = 10000;
     $('status').replaceChildren(...[
-      cur ? h('p', {}, h('b', {}, 'Scan runs: '), h('a', { href: '#/target/' + cur.target_id }, cur.name), on(cur), s.queued ? ` (${num(s.queued)} in queue)` : '') : h('p', {}, 'No scan runs.'),
+      cur ? h('p', {}, h('b', {}, 'Scan runs: '), h('a', { href: '#/target/' + cur.target_id }, cur.name), on(cur), s.queued ? [' (', h('a', { href: '#/scans' }, `${num(s.queued)} in queue`), ')'] : '') : h('p', {}, 'No scan runs.'),
       s.reading ? h('p', {}, `The local agent still reads ${count(s.reading, 'target')}.`) : null,
       s.next_run && !cur ? h('p', {}, 'Next rescan: ' + time(s.next_run)) : null,
       s.db_updated ? h('p', {}, 'Vulnerability data: ' + ago(s.db_updated)) : null,
       s.feeds_error ? h('p', { title: s.feeds_error }, 'The threat data update failed.') : null,
       h('p', {}, 'Bilgewatch ' + s.version)].filter(Boolean));
-    const changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== cur?.id);
-    lastFinished = s.last_finished; wasBusy = cur?.id;
+    const busy = `${cur?.id} ${s.queued}`, changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== busy);
+    lastFinished = s.last_finished; wasBusy = busy;
     const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
     if (changed && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) { background = true; try { await render(); } finally { background = false; } }
   } catch { $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.'))); } finally {

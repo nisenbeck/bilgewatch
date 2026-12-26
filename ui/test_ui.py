@@ -1333,6 +1333,24 @@ def test_sign_in_and_out(open_page, base):
     expect(page).to_have_url(base + "login")
 
 
+def test_queue(open_page):
+    with server() as at:  # The other tests need an empty queue.
+        page = open_page("#/scans", at=at)
+        queue = page.locator('section:has(h2:text-is("Queue"))')
+        expect(queue).to_contain_text("No scan runs, and no scan waits.")
+        page.click('main button:has-text("Scan all now")')
+        rows = queue.locator("tbody tr")
+        expect(rows.first).to_contain_text("manual (all)")
+        n = rows.count()
+        expect(queue).to_contain_text(f"0 running, {n} waiting")
+        rows.first.locator("button").click()
+        expect(rows).to_have_count(n - 1)
+        expect(page.locator('section:has(h2:text-is("History")) tbody tr').first).to_contain_text("Canceled")
+        guest = open_page("#/scans", user="guest", at=at)
+        expect(guest.locator('section:has(h2:text-is("Queue")) tbody tr')).to_have_count(n - 1)
+        expect(guest.locator("main button:has-text(\"Cancel\")")).to_have_count(0)
+
+
 def test_session_ends(open_page, base):
     page = open_page("#/scans")
     page.context.clear_cookies()

@@ -755,8 +755,23 @@ func (a *App) getPackages(_ http.ResponseWriter, r *http.Request) (any, error) {
 // ---- Scans ----
 
 func (a *App) getScans(_ http.ResponseWriter, r *http.Request) (any, error) {
-	return rows(a.db, `SELECT s.*,t.name,t.host_id,t.kind FROM scans s JOIN targets t ON t.id=s.target_id WHERE 1=1`+hostSQL(r.URL.Query())+`
-		ORDER BY CASE s.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,CASE WHEN s.status='queued' THEN s.id END,s.finished_at DESC,s.id DESC LIMIT 300`)
+	// All hosts share one queue. For this reason the filter for a host changes only the history.
+	const from = "SELECT s.*,t.name,t.host_id,t.kind FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status"
+	out := map[string]any{}
+	var err error
+	if out["running"], err = rows(a.db, from+"='running' ORDER BY s.id"); err != nil {
+		return nil, err
+	}
+	if out["queue"], err = rows(a.db, "SELECT id,target_id,name,kind,host_id,status,trigger,requested_by,queued_at"+queueSQL+" LIMIT 300"); err != nil {
+		return nil, err
+	}
+	var queued int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM scans WHERE status='queued'").Scan(&queued); err != nil {
+		return nil, err
+	}
+	out["queued"] = queued
+	out["history"], err = rows(a.db, from+" NOT IN('running','queued')"+hostSQL(r.URL.Query())+" ORDER BY s.finished_at DESC,s.id DESC LIMIT 300")
+	return out, err
 }
 
 func (a *App) postScan(_ http.ResponseWriter, r *http.Request) (any, error) {
