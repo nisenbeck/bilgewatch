@@ -498,6 +498,7 @@ def test_exception_for_a_package(open_page):
     page.click('dialog button:has-text("Add exception")')
     expect(page.locator("dialog[open]")).to_have_count(0)
     page.goto(page.url.split("#")[0] + "#/findings?pkg=zlib&group=none&urgent=1")
+    expect(page.locator("main .pager")).not_to_contain_text(f"of {before}")  # The old list stays until the new one is there.
     expect(page.locator("main tbody tr").first).to_contain_text("Known attacks")
     urgent = rows(page)
     page.goto(page.url.split("#")[0] + "#/findings?pkg=zlib&group=none")
