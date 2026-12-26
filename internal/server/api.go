@@ -84,6 +84,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("POST /api/scans", a.change("Scan started", a.postScan))
 	api.HandleFunc("DELETE /api/scans/{id}", a.change("Scan canceled", a.cancelScan))
 	api.HandleFunc("GET /api/ignores", handle(a.getIgnores))
+	api.HandleFunc("GET /api/ignores/preview", handle(a.previewIgnore))
 	api.HandleFunc("POST /api/ignores", a.change("Exception added", a.addIgnore))
 	api.HandleFunc("DELETE /api/ignores/{id}", a.change("Exception removed", a.deleteIgnore))
 	api.HandleFunc("GET /api/exclusions", handle(a.getExclusions))
@@ -238,7 +239,7 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 // the ones that a usual upgrade installs.
 func (a *App) menuCounts(q url.Values) (map[string]any, error) {
 	c, err := row(a.db, `SELECT (SELECT COUNT(DISTINCT f.rule)`+fromOpen+open+viewSQL(q)+`) findings,(SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1`+viewSQL(q)+`) inventory,
-		(SELECT COUNT(*) FROM hosts WHERE state='active')+1 hosts,(SELECT COUNT(*) FROM ignores i LEFT JOIN targets t ON t.id=i.target_id WHERE t.id IS NULL OR 1=1`+hostSQL(q)+`) exceptions`)
+		(SELECT COUNT(*) FROM hosts WHERE state='active')+1 hosts,(SELECT COUNT(DISTINCT CASE WHEN i.batch=0 THEN -i.id ELSE i.batch END) FROM ignores i LEFT JOIN targets t ON t.id=i.target_id WHERE t.id IS NULL OR 1=1`+hostSQL(q)+`) exceptions`)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +352,7 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	t["notice"], t["stuck"] = more["notice"], more["stuck"]
-	products, err := rows(a.db, "SELECT p.name,p.version,l.eol,l.latest,l.eol<>'' AND l.eol<=date('now') past,l.eol<>'' AND l.eol<=date('now','+180 days') soon FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=? ORDER BY l.eol='',l.eol", id)
+	products, err := rows(a.db, "SELECT p.name,p.version,l.eol,l.latest,l.eol<>'' AND l.eol<=date('now') past,l.eol<>'' AND l.eol<=date('now','+180 days') soon,"+acceptedEOL+" accepted FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=? ORDER BY l.eol='',l.eol", id)
 	if err != nil {
 		return nil, err
 	}
@@ -822,9 +823,6 @@ func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 // ---- Exceptions ----
 
-// ignoreText describes a row of the table ignores.
-const ignoreText = "trim(rule||' '||pkg)||' for '||COALESCE((" + fullName + " WHERE t.id=target_id),'all targets')||'. Reason: '||reason"
-
 // endDate examines the reason and the duration of an exception or an exclusion. 0 is no end date.
 func endDate(reason *string, days int64) (int64, error) {
 	*reason = strings.TrimSpace(*reason)
@@ -857,63 +855,6 @@ func (a *App) targetName(id int64) (name string, err error) {
 
 func (a *App) getExclusions(http.ResponseWriter, *http.Request) (any, error) {
 	return rows(a.db, "SELECT id,kind,name,host_id,excluded_reason,excluded_by,excluded_at,excluded_until FROM targets WHERE enabled=0 AND present=1 ORDER BY name")
-}
-
-func (a *App) getIgnores(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.db, `SELECT i.*,t.name target,t.host_id,t.kind,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
-		FROM ignores i LEFT JOIN targets t ON t.id=i.target_id LEFT JOIN rules r ON r.id=i.rule ORDER BY i.id DESC`)
-}
-
-func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
-	var in struct {
-		Rule   string `json:"rule"`
-		Pkg    string `json:"pkg"`
-		Target int64  `json:"target"`
-		Reason string `json:"reason"`
-		Days   int64  `json:"days"`
-	}
-	if err := body(r, &in); err != nil {
-		return nil, err
-	}
-	if in.Rule == "" {
-		return nil, bad("An exception needs a finding.")
-	}
-	exp, err := endDate(&in.Reason, in.Days)
-	if err != nil {
-		return nil, err
-	}
-	var tid any
-	where := "all targets"
-	if in.Target > 0 {
-		tid = in.Target
-		if where, err = a.targetName(in.Target); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := a.db.Exec("INSERT INTO ignores(rule,pkg,target_id,reason,created_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?)", in.Rule, in.Pkg, tid, in.Reason, a.user(r), common.Now(), exp); err != nil {
-		return nil, err
-	}
-	note(r, "%s for %s, %s. Reason: %s", strings.TrimSpace(in.Rule+" "+in.Pkg), where, untilText(exp), in.Reason)
-	if err := applyIgnores(a.db); err != nil {
-		return nil, err
-	}
-	return okay, a.snapshot()
-}
-
-func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
-	id, err := pathID(r)
-	if err != nil {
-		return nil, err
-	}
-	i, err := row(a.db, "DELETE FROM ignores WHERE id=? RETURNING "+ignoreText+" detail", id)
-	if err != nil {
-		return nil, err
-	}
-	note(r, "%s", i["detail"])
-	if err := applyIgnores(a.db); err != nil {
-		return nil, err
-	}
-	return okay, a.snapshot()
 }
 
 // ---- Settings ----

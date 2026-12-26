@@ -406,7 +406,7 @@ const pick = (checked, update) => ({ h: '', label: 'Select', f: (i) => h('input'
 async function actions({ q }) {
   const fixes = (x, o) => allFindings({ pkg: x.pkg, eco: x.eco, class: 'vuln', fix: 'yes', sev: '4,3', ...o });
   const d = await api('actions' + view()), tab = q.get('tab') || 'updates', c = d.cleanup;
-  const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Package fixes', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.length + d.abandoned.length], ['cleanup', 'Clean up', c.items.length]];
+  const tabs = [['updates', 'Newer images', d.updates.length], ['stale', 'Old containers', d.stale.length], ['upgrades', 'Newer versions', d.upgrades.length], ['packages', 'Package fixes', d.packages.length], ['bases', 'Base images', d.bases.length], ['eol', 'End of life', d.eol.filter((x) => !x.accepted).length + d.abandoned.length], ['cleanup', 'Clean up', c.items.length]];
   let content;
   if (tab === 'updates') {
     const checked = new Set(d.updates.map((x) => x.id)), cmd = commandBox((n) => n.map((x) => 'docker pull ' + x).join('\n'), d.updates, checked);
@@ -440,11 +440,12 @@ async function actions({ q }) {
         { h: 'Inherited findings', n: 1, s: (x) => x.findings, f: (x) => num(x.findings) }, { h: 'Critical and high', n: 1, s: (x) => x.high, f: (x) => num(x.high) }, mapCol(mapTarget),
       ], d.bases, { id: 'bases', empty: 'No image uses a different local image as its base.' }))];
   } else if (tab === 'eol') {
-    content = [h('p', { class: 'sub2' }, 'This software gets no more security updates, or its support ends in less than 180 days. Change to a newer version.'),
+    content = [h('p', { class: 'sub2' }, 'This software gets no more security updates, or its support ends in less than 180 days. Change to a newer version. If you accept the risk, the software stays in this list, but not in the counts.'),
       h('div', { class: 'card' }, table([
         { h: 'Target', s: (x) => x.name, f: targetCell }, { h: 'Software', s: (x) => x.what, f: (x) => h('b', {}, x.what + ' ' + x.version) },
         { h: 'Support', s: (x) => x.eol, f: (x) => x.eol <= new Date().toISOString().slice(0, 10) ? tag(eolText(x.eol), 'bad') : tag(eolText(x.eol), 'acc') },
-        { h: 'Last version of this series', f: (x) => x.latest || '–' }, mapCol(mapTarget),
+        { h: 'Last version of this series', f: (x) => x.latest || '–' },
+        ...(me.admin ? [{ h: '', c: 'do', f: (x) => x.accepted ? tag('Exception') : h('button', { onclick: () => acceptEol(x) }, 'Accept') }] : [{ h: 'Status', f: (x) => x.accepted ? tag('Exception') : null }]), mapCol(mapTarget),
       ], d.eol, { id: 'eol', empty: 'No old software found.' })),
       d.abandoned.length ? h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', {}, 'Images without new builds'),
         h('p', { class: 'm' }, 'These images are the newest ones of their tags, so a pull does not help. For "Not maintained", the text is from Docker Hub: change to a different image or tag. For "No new build", the image is older than 45 days, and critical or high findings have a fix: examine if there is a newer tag.'),
@@ -822,7 +823,7 @@ async function targetPage({ id, q }) {
   else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
     h('div', { class: 'm' }, h('a', { href: '#/inventory' }, 'Inventory'), ' / ', KIND[t.kind]),
-    h('div', { class: 'head' }, h('div', { class: 'title' }, h('h1', {}, t.name), h('div', {}, usage(t), t.eol || d.products.some((p) => p.past) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.enabled ? null : tag('Excluded'))),
+    h('div', { class: 'head' }, h('div', { class: 'title' }, h('h1', {}, t.name), h('div', {}, usage(t), t.eol || d.products.some((p) => p.past && !p.accepted) ? tag('End of life', 'bad') : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.enabled ? null : tag('Excluded'))),
       onMap ? h('a', { class: 'btn', href: link('map', { sel: 't:' + id }) }, 'Show on the map') : null,
       isImage && t.last_scan_at ? h('a', { class: 'btn', href: link('compare', { a: id }) }, 'Compare') : null,
       ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
@@ -860,7 +861,7 @@ function overview(d, x) {
   const missing = ['container', 'host'].includes(t.kind) ? [] : [['secret', 'Secrets'], ['misconfig', 'Wrong settings']].filter(([k]) => !t.sources.split(',').includes(k));
   if (c.compromise) advice.push([true, h('a', { href: find({ class: 'compromise' }) }, `${count(c.compromise, 'sign')} of an attack.`), ' Examine these first. A finding tells what you can do, and how a false alarm occurs.']);
   if (t.eol) advice.push([true, `${t.os} is end of life. It gets no more security updates, so the list of findings can be incomplete. Change to a supported version.`]);
-  for (const p of d.products.filter((x) => x.soon)) advice.push([p.past, `${p.name} ${p.version}: ${p.past ? 'the support has ended' : 'the support ends on ' + day(p.eol)}. Change to a newer release series.`]);
+  for (const p of d.products.filter((x) => x.soon && !x.accepted)) advice.push([p.past, `${p.name} ${p.version}: ${p.past ? 'the support has ended' : 'the support ends on ' + day(p.eol)}. Change to a newer release series.`]);
   if (t.notice) advice.push([true, `The maker does not maintain this image anymore, so it gets no more fixes. Docker Hub has this text: "${t.notice}" Change to a different image or tag.`]);
   else if (t.stuck) advice.push([false, `The registry has no newer image for this tag. This one is from ${day(t.created)}, but `, h('a', { href: find({ class: 'vuln', fix: 'can', sev: '4,3' }) }, `${count(t.stuck, 'critical or high finding')} ${t.stuck === 1 ? 'has' : 'have'} a fix.`), ' The maker possibly does not build this tag again. Examine if there is a newer tag.']);
   if (d.base?.notice) advice.push([true, 'The base image ', h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is not maintained anymore. Docker Hub has this text: "${d.base.notice}" ${t.origin === 'local' ? 'Change the base image and build this image again.' : 'The maker of this image must change it.'}`]);
@@ -888,7 +889,7 @@ function overview(d, x) {
     section('Details', null, h('dl', {}, [
       t.kind === 'container' ? ['Image', d.related.length ? d.related.map((x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', { class: 'm' }, `${count(x.findings, 'finding')}, ${num(x.critical)} critical`)]) : t.image_name] : null,
       t.kind !== 'container' ? ['System', [osLogo(t.os), t.os || 'Not found']] : null, t.kind !== 'container' ? ['Packages', d.ecosystems.map((e) => `${num(e.n)} ${e.eco}`).join(', ') || 'None'] : null,
-      d.products.length ? ['Software', d.products.map((p) => h('div', {}, `${p.name} ${p.version} `, p.eol ? tag(eolText(p.eol), p.past ? 'bad' : p.soon ? 'acc' : '') : null))] : null,
+      d.products.length ? ['Software', d.products.map((p) => h('div', {}, `${p.name} ${p.version} `, p.eol ? tag(eolText(p.eol), p.accepted ? '' : p.past ? 'bad' : p.soon ? 'acc' : '') : null, p.accepted ? tag('Exception') : null))] : null,
       t.project ? ['Project', h('a', { href: projectLink(t) }, t.project)] : null,
       t.origin === 'local' ? ['Origin', 'Built here'] : t.origin === 'registry' ? ['Origin', { current: t.notice ? 'Registry, this is the newest image, but the maker does not maintain it anymore' : 'Registry, this is the newest image', available: 'Registry, a newer image is available', no_access: 'Registry, no access', error: 'Registry, the last check failed', not_checked: 'Registry. Bilgewatch does not ask it for new images, because only another host uses it. To permit this, add a login for it in the settings' }[t.update_state] || 'Registry'] : null,
       t.size ? ['Size', size(t.size)] : null, t.created > 315532800 ? ['Image built', `${day(t.created)} (${ago(t.created)})`] : null,
@@ -954,6 +955,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
       h('span', { class: 'sp' }),
       fixed.target ? null : h('select', { 'aria-label': 'Grouping', onchange: (e) => setQuery({ group: e.target.value, sort: '', dir: '' }) }, h('option', { value: '' }, 'Group by CVE'), h('option', { value: 'none', selected: !grouped }, 'One row per finding')),
+      me.admin && !grouped && r.total.n && !['resolved', 'ignored'].includes(q.get('state')) ? h('button', { onclick: () => acceptAll(csv.toString(), r.total.n) }, 'Accept all') : null,
       h('a', { class: 'btn', href: 'api/findings.csv?' + csv, download: true }, 'CSV')),
     h('div', { class: 'card' }, table([
       { h: 'Finding', k: 'rule', f: (f) => [ruleLink(f.rule, f), h('div', { class: 'm' }, cut(f.title, 130))] },
@@ -1066,6 +1068,36 @@ ${parts.join('\n\n')}
 
 const reasonField = () => h('textarea', { required: true, maxlength: 2000 });
 const daysField = () => h('select', {}, [['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['0', 'No end date']].map(([v, l]) => h('option', { value: v, selected: v === '90' }, l)));
+const needEnd = (days, on) => { const o = days.querySelector('[value="0"]'); o.disabled = o.hidden = on; if (on && days.value === '0') days.value = '90'; };
+const ignoreEco = (f) => f.location ? f.eco : 'system';
+async function packageEffect(o) {
+  const p = await api('ignores/preview?' + new URLSearchParams(o));
+  return `This accepts ${count(p.findings, 'open finding')} on ${count(p.targets, 'target')}, new vulnerabilities of this package, and the end of its support. `
+    + (p.urgent ? `${count(p.urgent, 'finding')} of the type "Act now" ${p.urgent === 1 ? 'stays' : 'stay'} open.` : 'Vulnerabilities of the type "Act now" stay open.');
+}
+// One reason for all findings of the current filter.
+function acceptAll(filter, n) {
+  const reason = reasonField(), days = daysField(), urgent = h('input', { type: 'checkbox' });
+  const submit = act(async () => {
+    const r = await api('ignores', 'POST', { filter, number: n, urgent: urgent.checked, reason: reason.value, days: +days.value });
+    $('drawer').close(); toast(`${count(r.added, 'exception')} added.`); render(); poll();
+  });
+  dialog('Accept the findings of this list', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
+    h('p', { style: 'margin:0' }, `The list has ${count(n, 'open finding')}. Each one gets an exception with the same reason. New findings stay open.`),
+    h('label', { class: 'chk' }, urgent, 'Also accept findings of the type "Act now"'),
+    h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exceptions'))));
+}
+// The end of support of a product, or of the operating system if there is no version.
+function acceptEol(x) {
+  const reason = reasonField(), days = daysField(), os = !x.version, effect = h('p', { class: 'm', style: 'margin:0', role: 'status' }), what = os ? { rule: 'os-eol' } : { pkg: x.what, version: x.cycle };
+  const where = h('select', {}, h('option', { value: x.id }, 'Only ' + x.name + (x.host_id && x.kind !== 'host' ? ' on ' + hostName(x.host_id) : '')), h('option', { value: '0' }, 'All targets'));
+  const show = act(async () => { effect.textContent = os ? 'This accepts only the end of support. The findings stay open.' : await packageEffect({ ...what, target: where.value }); });
+  const submit = act(async () => { await api('ignores', 'POST', { ...what, target: +where.value, reason: reason.value, days: +days.value }); $('drawer').close(); toast('The exception is active.'); render(); poll(); });
+  needEnd(days, true); where.addEventListener('change', show); show();
+  dialog('Accept the end of support', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
+    h('p', { style: 'margin:0' }, h('b', {}, `${x.what} ${x.version}`.trim())), effect,
+    h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception'))));
+}
 // The path from the network through a container. Bilgewatch knows the ports, but not the rules of a reverse proxy.
 // So the user can decide for each container. "maybe" is a dashed line.
 function routeOf(c, rest, all, vertical, changed) {
@@ -1125,8 +1157,27 @@ async function openRule(id, ctx = {}) {
   // An exception for all files would also hide the next attack, so the user must select it.
   const files = r.class === 'compromise' ? [...new Set((ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id) : openF).map((f) => f.pkg))] : [];
   const what = h('select', { required: true }, files.length > 1 && !ctx.pkg ? h('option', { value: '' }, 'Select a file or package') : null, files.map((p) => h('option', { value: p, selected: p === ctx.pkg }, 'Only ' + p)), h('option', { value: '*' }, 'All files and packages with this finding'));
+  // For one package, one exception can accept all its vulnerabilities, also the ones of the future.
+  const packages = r.class === 'vuln' ? [...new Map((ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id && (!ctx.pkg || f.pkg === ctx.pkg)) : openF).filter((f) => f.pkg).map((f) => [f.pkg + ' ' + ignoreEco(f), f])).values()] : [];
+  const cover = h('select', {}, h('option', { value: '' }, 'Only ' + r.id), packages.map((f, i) => h('option', { value: String(i) }, `All vulnerabilities of ${f.pkg}${f.location ? ` (${f.eco})` : ''}`)));
+  const series = h('select'), seriesBox = h('label', { class: 'f' }, 'Version', series), effect = h('p', { class: 'm', style: 'margin:0', role: 'status' });
+  const wide = () => cover.value === '' ? null : { pkg: packages[+cover.value].pkg, eco: ignoreEco(packages[+cover.value]), version: series.value };
+  const showEffect = async () => {
+    const w = wide();
+    if (!w) { effect.textContent = 'The finding goes out of the counts until the end date.'; return; }
+    effect.textContent = await packageEffect({ ...w, target: where.value });
+  };
+  const newCover = () => {
+    const f = cover.value !== '' && packages[+cover.value], found = f && f.location ? [...new Set(openF.filter((x) => x.pkg === f.pkg && x.eco === f.eco).map((x) => /^\d+\.\d+(?=\.|$)/.exec(x.installed)?.[0]).filter(Boolean))].sort() : [];
+    series.replaceChildren(h('option', { value: '' }, 'All versions'), ...found.map((v) => h('option', { value: v }, `Only ${v}`)));
+    seriesBox.hidden = !found.length;
+    needEnd(days, !!f);
+    return showEffect();
+  };
+  cover.addEventListener('change', act(newCover)); series.addEventListener('change', act(showEffect)); where.addEventListener('change', act(showEffect));
+  newCover();
   const submit = act(async () => {
-    await api('ignores', 'POST', { rule: r.id, pkg: files.length ? what.value.replace(/^\*$/, '') : ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
+    await api('ignores', 'POST', wide() ? { ...wide(), target: +where.value, reason: reason.value, days: +days.value } : { rule: r.id, pkg: files.length ? what.value.replace(/^\*$/, '') : ctx.target_id && r.class === 'vuln' ? ctx.pkg || '' : '', target: +where.value, reason: reason.value, days: +days.value });
     dlg.close(); toast('The exception is active.'); render(); poll();
   });
   const mine = ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id) : openF, steps = ruleSteps(r, mine), n = new Set(r.findings.map((f) => f.target_id)).size;
@@ -1147,7 +1198,7 @@ async function openRule(id, ctx = {}) {
       r.description ? h('p', { class: 'desc' }, r.description) : null, openF.length ? aiText : null,
       r.refs.length || r.url ? h('details', {}, h('summary', {}, 'References'), [r.url, ...r.refs.filter((u) => u !== r.url)].filter(Boolean).slice(0, 25).map((u) => h('div', { class: 'm' }, ext(u)))) : null,
       me.admin && openF.length ? h('details', {}, h('summary', {}, 'Add an exception (accept the risk)'), h('form', { class: 'form', style: 'margin-top:12px', onsubmit: (e) => { e.preventDefault(); submit(e); } },
-        h('p', { class: 'm', style: 'margin:0' }, 'The finding goes out of the counts until the end date.'),
+        packages.length ? h('label', { class: 'f' }, 'Accept', cover) : null, seriesBox, effect,
         h('label', { class: 'f' }, 'Reason', reason), files.length ? h('label', { class: 'f' }, 'File or package', what) : null, h('label', { class: 'f' }, 'Applies to', where), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exception')))) : null)));
   showDrawer(id + ' ' + (ctx.id || ''), 'Finding details', innerWidth >= 1600 && ['findings', 'target'].includes(route().page));
 }
@@ -1359,14 +1410,16 @@ async function scans() {
 
 // ---- Exceptions ----
 async function exceptions() {
-  const [items, out] = (await Promise.all([api('ignores'), api('exclusions')])).map((l) => l.filter((x) => onHost(x) || x.target === null));
-  return [head('Exceptions'), h('p', { class: 'sub' }, 'An exception accepts the risk of a finding. When it ends, the finding is open again. To add one, open a finding.'),
+  const [all, out] = (await Promise.all([api('ignores'), api('exclusions')])).map((l) => l.filter((x) => onHost(x) || x.target === null));
+  const batches = Map.groupBy(all.filter((x) => x.batch), (x) => x.batch), items = [...all.filter((x) => !x.batch), ...[...batches.values()].map((l) => ({ ...l[0], all: l, findings: l.reduce((n, x) => n + x.findings, 0) }))].sort((a, b) => b.id - a.id);
+  return [head('Exceptions'), h('p', { class: 'sub' }, 'An exception accepts the risk of a finding, or of all vulnerabilities of a package. When it ends, the findings are open again. To add one, open a finding. To accept many findings with one reason, use "Accept all" in the list with one row per finding.'),
     h('div', { class: 'card' }, table([
-      { h: 'Finding', s: (i) => i.rule, f: (i) => [ruleLink(i.rule), h('div', { class: 'm' }, cut(i.title, 110))] },
-      { h: 'Applies to', s: (i) => i.target || 'All targets', f: (i) => [i.target || 'All targets', h('div', {}, hostTag(i)), i.pkg ? h('div', { class: 'm' }, i.pkg) : null] },
+      { h: 'Finding', s: (i) => i.all ? '' : i.rule, f: (i) => i.all ? [h('b', {}, count(i.all.length, 'finding')), h('details', {}, h('summary', {}, 'Show them'), h('ul', { class: 'list' }, i.all.slice(0, 200).map((x) => h('li', {}, ruleLink(x.rule), ' ', h('span', { class: 'm' }, [x.pkg, x.target].filter(Boolean).join(' on '))))), i.all.length > 200 ? h('p', { class: 'm' }, `${num(i.all.length - 200)} more`) : null)]
+        : i.rule === 'os-eol' ? h('b', {}, 'End of support') : i.rule ? [ruleLink(i.rule), h('div', { class: 'm' }, cut(i.title, 110))] : [h('b', {}, `${i.pkg} ${i.version}`.trim()), h('div', { class: 'm' }, 'All vulnerabilities, but not "Act now"')] },
+      { h: 'Applies to', s: (i) => i.all ? '' : i.target || 'All targets', f: (i) => i.all ? count(new Set(i.all.map((x) => x.target_id)).size, 'target') : [i.target || 'All targets', h('div', {}, hostTag(i)), i.rule && i.pkg ? h('div', { class: 'm' }, i.pkg) : null] },
       { h: 'Reason', s: (i) => i.reason, f: (i) => i.reason }, { h: 'Added', desc: 1, s: (i) => i.created_at, f: (i) => [day(i.created_at), h('div', { class: 'm' }, i.created_by)] },
       { h: 'End date', c: 'nw', s: (i) => i.expires_at || null, f: (i) => i.expires_at ? day(i.expires_at) : 'None' }, { h: 'Findings', n: 1, s: (i) => i.findings, f: (i) => num(i.findings) },
-      me.admin && { h: '', c: 'do keep', f: (i) => deleteBtn(`Delete the exception for ${i.rule}? Its findings are then open again.`, async () => { await api('ignores/' + i.id, 'DELETE'); toast('The exception is deleted.'); render(); poll(); }) },
+      me.admin && { h: '', c: 'do keep', f: (i) => deleteBtn(`Delete the exception for ${i.all ? count(i.all.length, 'finding') : i.rule === 'os-eol' ? 'the end of support' : i.rule || i.pkg}? Its findings are then open again.`, async () => { await api('ignores/' + (i.all ? i.batch + '?batch=1' : i.id), 'DELETE'); toast('The exception is deleted.'); render(); poll(); }) },
     ].filter(Boolean), items, { id: 'ex', empty: 'No exceptions.' })),
     h('h2', { style: 'margin-top:24px' }, 'Excluded targets'), h('p', { class: 'sub' }, 'Bilgewatch does not scan these targets. To exclude one, open it in the inventory.'),
     h('div', { class: 'card' }, table([

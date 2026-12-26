@@ -53,7 +53,13 @@ func naturalCompare(a, b string) int {
 // at the end of dbSteps. A new database gets the same steps, so all databases are equal.
 const firstSchema = 10
 
-var dbSteps = []string{}
+var dbSteps = []string{
+	// An exception without a rule is for all vulnerabilities of a package. A batch is the exceptions of one form.
+	`ALTER TABLE ignores ADD COLUMN version TEXT NOT NULL DEFAULT '';
+	ALTER TABLE ignores ADD COLUMN eco TEXT NOT NULL DEFAULT '';
+	ALTER TABLE ignores ADD COLUMN batch INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX ignores_rule ON ignores(rule,pkg);`,
+}
 
 const schema = `
 -- host_id 0 is the server on which Bilgewatch runs. An ID must never come back for a different host or target.

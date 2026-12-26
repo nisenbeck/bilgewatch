@@ -181,7 +181,7 @@ func (a *App) updateFeeds(ctx context.Context) error {
 	if _, err := tx.Exec("UPDATE rules SET kev=EXISTS(SELECT 1 FROM kev WHERE cve=rules.id),epss=COALESCE((SELECT score FROM epss WHERE cve=rules.id),0) WHERE class='vuln'"); err != nil {
 		return err
 	}
-	if err := noteUrgent(tx); err != nil {
+	if err := applyIgnores(tx); err != nil { // An exception for a package ends for a CVE that is urgent now.
 		return err
 	}
 	return tx.Commit()

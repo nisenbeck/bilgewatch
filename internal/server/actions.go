@@ -13,9 +13,9 @@ import (
 
 // This file turns findings into work: what to pull, update, replace or delete.
 
-const (
-	eolPast = "(t.eol=1 OR EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=t.id AND l.eol<>'' AND l.eol<=date('now')))"
-	eolSoon = "EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=t.id AND l.eol>date('now') AND l.eol<=date('now','+180 days'))"
+var (
+	eolPast = "(t.eol=1 AND NOT " + acceptedOS + " OR EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=t.id AND l.eol<>'' AND l.eol<=date('now') AND NOT " + acceptedEOL + "))"
+	eolSoon = "EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=t.id AND l.eol>date('now') AND l.eol<=date('now','+180 days') AND NOT " + acceptedEOL + ")"
 	present = " FROM targets t WHERE t.present=1 AND t.enabled=1 "
 )
 
@@ -87,8 +87,8 @@ func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
 		fromOpen+open+scope+" AND f.class='vuln' AND f.fixed<>'' AND f.sev>=3 GROUP BY f.pkg,f.eco ORDER BY urgent DESC,findings DESC LIMIT 100"); err != nil {
 		return nil, err
 	}
-	if out["eol"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,p.name what,p.version,l.eol,l.latest FROM target_products p JOIN targets t ON t.id=p.target_id JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
-		WHERE t.present=1 AND t.enabled=1 AND l.eol<>'' AND l.eol<=date('now','+180 days')`+scope+` UNION ALL SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.os,'','1970-01-01',''`+present+"AND t.eol=1"+scope+" ORDER BY l.eol,t.name"); err != nil {
+	if out["eol"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,p.name what,p.version,l.eol,l.latest,p.cycle,`+acceptedEOL+` accepted FROM target_products p JOIN targets t ON t.id=p.target_id JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
+		WHERE t.present=1 AND t.enabled=1 AND l.eol<>'' AND l.eol<=date('now','+180 days')`+scope+` UNION ALL SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.os,'','1970-01-01','','',`+acceptedOS+` accepted`+present+"AND t.eol=1"+scope+" ORDER BY l.eol,t.name"); err != nil {
 		return nil, err
 	}
 	if out["upgrades"], err = a.upgradeList(scope, 0); err != nil {

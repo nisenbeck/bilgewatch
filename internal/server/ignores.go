@@ -1,0 +1,214 @@
+package server
+
+import (
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"bilgewatch/internal/common"
+)
+
+// There are three types of exceptions:
+//   - rule: one finding, optionally only for one package or file.
+//   - no rule: all vulnerabilities of a package, also the ones that nobody knows yet, and the end of its support.
+//   - osEOL: the end of support of an operating system.
+const osEOL = "os-eol"
+
+const (
+	activeIgnore = "(i.expires_at=0 OR i.expires_at>unixepoch())"
+	// An exception for a package never hides an urgent vulnerability. The user must accept that one separately.
+	packageIgnorable = "(f.class='vuln' AND NOT " + urgent + ")"
+	// A library can have the same name as a package of the system.
+	ignoreEco = "(i.eco='' OR i.eco=f.eco OR i.eco='system' AND f.location='')"
+)
+
+// ignoreVersion compares the start of a version: 7.4 agrees with 7.4.33, but not with 7.40. Packages can have an
+// epoch before the version. A finding with two versions of a package is only in an exception without a version.
+func ignoreVersion(col string) string {
+	v := "substr(" + col + ",instr(" + col + ",':')+1)"
+	return "(i.version='' OR instr(" + col + ",',')=0 AND (" + v + "=i.version OR substr(" + v + ",1,length(i.version)+1)=i.version||'.'))"
+}
+
+// These are for the queries with the end of support. One of them replaces the name of the table t by i, see issues.
+// Thus the exceptions have a different name here.
+var (
+	acceptedOS  = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='" + osEOL + "' AND (g.target_id IS NULL OR g.target_id=t.id) AND " + forG(activeIgnore) + ")"
+	acceptedEOL = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='' AND g.pkg=p.name AND (g.target_id IS NULL OR g.target_id=p.target_id) AND " + forG(ignoreVersion("p.version")) + " AND " + forG(activeIgnore) + ")"
+)
+
+func forG(sql string) string { return strings.ReplaceAll(sql, "i.", "g.") }
+
+// ignoreText describes a row of the table ignores.
+const ignoreText = "CASE rule WHEN '' THEN 'All vulnerabilities of '||trim(pkg||' '||version) WHEN '" + osEOL + "' THEN 'End of support of the system' ELSE trim(rule||' '||pkg) END||' for '||COALESCE((" + fullName + " WHERE t.id=target_id),'all targets')||'. Reason: '||reason"
+
+const maxBatch = 2000
+
+var seriesVersion = regexp.MustCompile(`^\d+(\.\d+){0,3}$`)
+
+func (a *App) getIgnores(http.ResponseWriter, *http.Request) (any, error) {
+	return rows(a.db, `SELECT i.*,t.name target,t.host_id,t.kind,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
+		FROM ignores i LEFT JOIN targets t ON t.id=i.target_id LEFT JOIN rules r ON r.id=i.rule ORDER BY i.id DESC`)
+}
+
+// previewIgnore tells how many open findings an exception for a package accepts, before the user adds it.
+func (a *App) previewIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
+	q := r.URL.Query()
+	return row(a.db, "SELECT COUNT(CASE WHEN "+packageIgnorable+" THEN 1 END) findings,COUNT(CASE WHEN "+urgent+" THEN 1 END) urgent,COUNT(DISTINCT f.target_id) targets"+
+		strings.Replace(fromOpen, " WHERE ", " JOIN (SELECT ? pkg,? eco,? version,? target_id) i WHERE ", 1)+open+
+		"AND f.class='vuln' AND i.pkg=f.pkg AND (i.target_id IN('','0') OR i.target_id=f.target_id||'') AND "+ignoreEco+" AND "+ignoreVersion("f.installed"),
+		q.Get("pkg"), q.Get("eco"), q.Get("version"), q.Get("target"))
+}
+
+type ignoreForm struct {
+	Rule    string `json:"rule"`
+	Pkg     string `json:"pkg"`
+	Eco     string `json:"eco"`
+	Version string `json:"version"`
+	Target  int64  `json:"target"`
+	Reason  string `json:"reason"`
+	Days    int64  `json:"days"`
+	// The exceptions are for all open findings of this filter. Number is what the user saw.
+	Filter string `json:"filter"`
+	Number int64  `json:"number"`
+	Urgent bool   `json:"urgent"`
+}
+
+func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in ignoreForm
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	exp, err := endDate(&in.Reason, in.Days)
+	if err != nil {
+		return nil, err
+	}
+	if in.Filter != "" {
+		return a.ignoreFilter(r, in, exp)
+	}
+	what := strings.TrimSpace(in.Rule + " " + in.Pkg)
+	switch {
+	case in.Rule == osEOL:
+		what, in.Pkg = "End of support of the system", ""
+	case in.Rule != "":
+	case in.Pkg == "":
+		return nil, bad("An exception needs a finding or a package.")
+	case in.Days < 1 || in.Days > 366:
+		return nil, bad("An exception for a package needs an end date in a maximum of one year.")
+	case in.Version != "" && !seriesVersion.MatchString(in.Version):
+		return nil, bad("The version is not valid.")
+	default:
+		what = "All vulnerabilities of " + strings.TrimSpace(in.Pkg+" "+in.Version)
+	}
+	if in.Rule != "" {
+		in.Eco, in.Version = "", ""
+	}
+	var tid any
+	where := "all targets"
+	if in.Target > 0 {
+		tid = in.Target
+		if where, err = a.targetName(in.Target); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := a.db.Exec("INSERT INTO ignores(rule,pkg,eco,version,target_id,reason,created_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)", in.Rule, in.Pkg, in.Eco, in.Version, tid, in.Reason, a.user(r), common.Now(), exp); err != nil {
+		return nil, err
+	}
+	note(r, "%s for %s, %s. Reason: %s", what, where, untilText(exp), in.Reason)
+	if err := applyIgnores(a.db); err != nil {
+		return nil, err
+	}
+	return okay, a.snapshot()
+}
+
+// ignoreFilter adds one exception for each open finding of a filter. New findings stay open.
+func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, error) {
+	q, err := url.ParseQuery(strings.TrimPrefix(in.Filter, "?"))
+	if err != nil {
+		return nil, bad("The filter is not valid.")
+	}
+	if s := q.Get("state"); s == "resolved" || s == "ignored" {
+		return nil, bad("Only open findings can get an exception.")
+	}
+	w, args, err := filter(q)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var n int64
+	if err := tx.QueryRow("SELECT COUNT(*)"+fromFor(q)+w, args...).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n != in.Number {
+		return nil, common.Fail(409, "The list of findings changed. Look at it again.")
+	}
+	if !in.Urgent {
+		w += " AND NOT " + urgent
+	}
+	var batch int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(id),0)+1 FROM ignores").Scan(&batch); err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec("INSERT INTO ignores(rule,pkg,target_id,batch,reason,created_by,created_at,expires_at) SELECT DISTINCT f.rule,f.pkg,f.target_id,?,?,?,?,?"+fromFor(q)+w,
+		append([]any{batch, in.Reason, a.user(r), common.Now(), exp}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	added, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if added == 0 {
+		return nil, bad("No finding agrees with the selection.")
+	}
+	if added > maxBatch {
+		return nil, bad("One form can add a maximum of %d exceptions. Use a filter, or add an exception for a package.", maxBatch)
+	}
+	if err := applyIgnores(tx); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"group", "page", "sort", "dir"} {
+		q.Del(k)
+	}
+	note(r, "%d findings of the filter %.500q, %s. Reason: %s", added, q.Encode(), untilText(exp), in.Reason)
+	return map[string]any{"added": added}, a.snapshot()
+}
+
+// deleteIgnore removes one exception. With batch=1, it removes all exceptions of the same form.
+func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	if r.URL.Query().Get("batch") == "1" {
+		res, err := a.db.Exec("DELETE FROM ignores WHERE batch=? AND batch>0", id)
+		if err != nil {
+			return nil, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, common.Fail(404, "The exceptions do not exist anymore.")
+		}
+		note(r, "%d exceptions that were added together", n)
+	} else {
+		i, err := row(a.db, "DELETE FROM ignores WHERE id=? RETURNING "+ignoreText+" detail", id)
+		if err != nil {
+			return nil, err
+		}
+		note(r, "%s", i["detail"])
+	}
+	if err := applyIgnores(a.db); err != nil {
+		return nil, err
+	}
+	return okay, a.snapshot()
+}

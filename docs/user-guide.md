@@ -111,6 +111,22 @@ The button "Report" on the dashboard makes a summary for one host, one project o
 
 To accept a risk, open a finding and add an exception. It can apply to one target or to all targets, and to one package or file. When it ends, the finding is open again.
 
+There are three ways to accept many findings with one reason:
+
+| Task | How |
+|---|---|
+| Accept all vulnerabilities of a package, for example an old version of PHP | Open one of its findings. In the form, select "All vulnerabilities of ..." |
+| Accept all findings of a list | On the page Findings, select "One row per finding", set the filters, and click "Accept all" |
+| Accept the end of support | On the page Actions, open "End of life" and click "Accept" |
+
+An exception for a package also accepts vulnerabilities that become known later, and the end of support of the package. For this reason, it has limits:
+
+- It needs an end date in a maximum of one year.
+- Vulnerabilities of the type "Act now" stay open. If attacks on an accepted vulnerability become known, it is open again.
+- It does not accept secrets, wrong settings or signs of an attack.
+
+"Accept all" applies to each type of finding, but only to the findings that are in the list now. Findings of the type "Act now" are only included if you select this.
+
 To exclude a full target from the scans, open the target in the inventory.
 
 ## Copy for AI

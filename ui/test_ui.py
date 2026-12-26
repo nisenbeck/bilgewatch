@@ -473,6 +473,77 @@ def test_exception(open_page):
     expect(page.locator('main tbody a:has-text("CTR-002")')).to_have_count(1)
 
 
+def end_exceptions(page):
+    """Deletes all exceptions of the test, so that the other tests have the same data."""
+    page.click('nav a:has-text("Exceptions")')
+    mine = page.locator('main tr:has-text("Test of the interface") button:has-text("Delete")')
+    expect(page.locator("main h1")).to_have_text("Exceptions")
+    page.on("dialog", lambda d: d.accept())
+    while n := mine.count():
+        mine.first.click()
+        expect(mine).to_have_count(n - 1)
+
+
+def test_exception_for_a_package(open_page):
+    page = open_page("#/findings?pkg=zlib&group=none")
+    before = rows(page)
+    page.click('main tbody a:has-text("CVE-2026-0004")')
+    page.click('dialog summary:has-text("exception")')
+    page.select_option('dialog label:has-text("Accept") select', label="All vulnerabilities of zlib")
+    form = page.locator("dialog form")
+    expect(form.get_by_role("status")).to_contain_text("new vulnerabilities of this package")
+    assert form.locator('label:has-text("Valid for") option[value="0"]').is_disabled(), "it needs an end date"
+    page.select_option('dialog label:has-text("Applies to") select', "0")
+    page.fill("dialog textarea", "Test of the interface")
+    page.click('dialog button:has-text("Add exception")')
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    page.goto(page.url.split("#")[0] + "#/findings?pkg=zlib&group=none&urgent=1")
+    expect(page.locator("main tbody tr").first).to_contain_text("Known attacks")
+    urgent = rows(page)
+    page.goto(page.url.split("#")[0] + "#/findings?pkg=zlib&group=none")
+    expect(page.locator("main .pager")).to_contain_text(f"of {urgent}")
+    assert 0 < urgent < before
+    page.click('nav a:has-text("Exceptions")')
+    expect(page.locator('main tr:has-text("Test of the interface")')).to_contain_text("All vulnerabilities")
+    end_exceptions(page)
+
+
+def test_accept_all(open_page):
+    page = open_page("#/findings?class=misconfig")
+    expect(page.locator("main .pager")).to_contain_text("of 1")
+    assert page.locator('main button:has-text("Accept all")').count() == 0, "a group does not show each finding"
+    page.goto(page.url.split("#")[0] + "#/findings?target=5&sev=1&group=none")
+    expect(page.locator('main button:has-text("Accept all")')).to_be_visible()
+    before = rows(page)
+    page.click('main button:has-text("Accept all")')
+    expect(page.locator("dialog")).to_contain_text(f"{before} open findings")
+    page.fill("dialog textarea", "Test of the interface")
+    page.click('dialog button:has-text("Add exceptions")')
+    expect(page.locator("main")).to_contain_text("No finding agrees with the filter")
+    page.click('nav a:has-text("Exceptions")')
+    row = page.locator('main tr:has-text("Test of the interface")')
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text(f"{before} findings")
+    page.click('main tr:has-text("Test of the interface") summary')
+    expect(row.locator("li")).to_have_count(before)
+    end_exceptions(page)
+
+
+def test_accept_end_of_support(open_page):
+    page = open_page("#/actions?tab=eol")
+    row = page.locator('main tr:has-text("Node.js 20")')
+    tab = page.locator('main a:has-text("End of life")').first
+    before = tab.inner_text()
+    row.locator('button:has-text("Accept")').click()
+    expect(page.locator("dialog").get_by_role("status")).to_contain_text("end of its support")
+    page.fill("dialog textarea", "Test of the interface")
+    page.click('dialog button:has-text("Add exception")')
+    expect(row).to_contain_text("Exception")
+    expect(row.locator('button:has-text("Accept")')).to_have_count(0)
+    expect(tab).not_to_have_text(before)
+    end_exceptions(page)
+
+
 def test_map_from_host_to_cve(open_page):
     page = open_page("#/map")
     page.click('.node:has-text("node:20")')

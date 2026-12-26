@@ -328,10 +328,14 @@ type execer interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
+// An exception for a finding is more exact than one for a package, so it is first.
 func applyIgnores(x execer) error {
 	_, err := x.Exec(`UPDATE findings SET ignore_id=n.v FROM (SELECT f.id fid, COALESCE((SELECT i.id FROM ignores i WHERE i.rule=f.rule
-		AND (i.pkg='' OR i.pkg=f.pkg) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND (i.expires_at=0 OR i.expires_at>?) LIMIT 1),0) v
-		FROM findings f WHERE f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores)) n WHERE findings.id=n.fid AND findings.ignore_id<>n.v`, common.Now())
+		AND (i.pkg='' OR i.pkg=f.pkg) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND ` + activeIgnore + ` LIMIT 1),
+		CASE WHEN ` + packageIgnorable + ` THEN (SELECT i.id FROM ignores i WHERE i.rule='' AND i.pkg=f.pkg AND (i.target_id IS NULL OR i.target_id=f.target_id)
+			AND ` + ignoreEco + ` AND ` + ignoreVersion("f.installed") + ` AND ` + activeIgnore + ` LIMIT 1) END,0) v
+		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores) OR f.pkg IN(SELECT pkg FROM ignores WHERE rule='')) n
+		WHERE findings.id=n.fid AND findings.ignore_id<>n.v`)
 	if err != nil {
 		return err
 	}

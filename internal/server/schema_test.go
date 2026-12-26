@@ -126,13 +126,14 @@ func TestUpdateOfDatabase(t *testing.T) {
 
 // The program and the command "admin" can start at the same time. Only one of them does the update and the copy.
 func TestUpdateAtTheSameTime(t *testing.T) {
+	defer func(old []string) { dbSteps = old }(dbSteps)
+	dbSteps = nil
 	path := filepath.Join(t.TempDir(), "t.db")
 	db, err := openDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
-	defer func(old []string) { dbSteps = old }(dbSteps)
 	dbSteps = []string{"ALTER TABLE targets ADD COLUMN color TEXT NOT NULL DEFAULT 'red'"}
 	errs := make(chan error)
 	for range 8 {
