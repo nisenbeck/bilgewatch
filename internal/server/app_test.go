@@ -377,6 +377,12 @@ func TestCheckContainer(t *testing.T) {
 	if strings.Join(got, "|") != want {
 		t.Errorf("%s", strings.Join(got, "|"))
 	}
+	// Each new installation has these findings for the services of Bilgewatch.
+	for _, id := range []string{"CTR-002", "CTR-003"} {
+		if r := containerReport(c).Rules[id].Resolution; !strings.Contains(r, "docker-proxy") || !strings.Contains(r, "only this container") {
+			t.Errorf("%s does not explain the services of Bilgewatch: %s", id, r)
+		}
+	}
 	h := c.Hash()
 	if c.State.Status = "running"; c.Hash() != h {
 		t.Error("the state must not change the hash")

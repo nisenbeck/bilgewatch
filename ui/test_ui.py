@@ -440,6 +440,19 @@ def test_sort(open_page):
     expect(page.locator("main tbody tr").first).to_contain_text("ghcr.io/example/api:2")
 
 
+def test_dashboard_explains_its_numbers(open_page):
+    page = open_page("#/")
+    card = page.locator('main section:has(h2:text-matches("open findings"))')
+    total = int(card.locator("h2").inner_text().split()[0].replace(",", ""))
+    entry = page.locator('nav a[data-page="findings"]')
+    expect(entry).to_have_attribute("data-n", re.compile(r"\d"))
+    menu = entry.get_attribute("data-n")
+    assert int(menu.replace(",", "")) < total
+    expect(card).to_contain_text(f"{menu} different problems. The menu counts a problem only one time")
+    # The image of an open container is not a second open service.
+    expect(page.locator('#also li:has(a:text-is("Container settings"))')).to_contain_text("1 container open to the network")
+
+
 def test_exception(open_page):
     page = open_page("#/findings?class=container&group=none")
     assert rows(page) == 1

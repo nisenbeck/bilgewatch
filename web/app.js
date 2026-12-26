@@ -265,6 +265,7 @@ async function dashboard() {
           { h: 'Next step', f: (f) => { const [a, b] = nextStep(f); return [a, h('div', { class: 'm' }, b)]; } }, mapCol((f) => [{ cve: f.rule }, f.rule]),
         ], s.fix_first, { id: 'fix', click: (f) => openRule(f.rule), empty: 'No urgent findings.' })),
       section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c),
+        c.rules < c.total ? h('p', { class: 'm' }, `${count(c.rules, 'different problem')}. The menu counts a problem only one time, also if it is in more than one place.`) : null,
         table([
           { h: 'Target', s: (x) => x.name, f: (x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', {}, usage(x), x.eol ? tag('End of life', 'bad') : null)] },
           marksCol(s.top_targets), ...sevCols, mapCol(mapTarget),
@@ -277,7 +278,7 @@ async function dashboard() {
         line('Missing updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : unknown ? `Not known for ${count(unknown, 'host')}` : 'No security updates are missing', '#/updates'),
         line('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
         line('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
-        line('Container settings', c.container, `${count(t.exposed, 'target')} open to the network`, link('findings', { class: 'container', group: 'none' })),
+        line('Container settings', c.container, `${count(t.exposed, 'container')} open to the network`, link('findings', { class: 'container', group: 'none' })),
         line('Secrets', c.secrets, 'Keys and passwords in files', link('findings', { class: 'secret', group: 'none' })),
         line('New in 7 days', c.new, `${num(c.new_high)} critical or high`, link('findings', { state: 'new', group: 'none' })),
         line('Resolved in 7 days', s.resolved.n, 'After an update', link('findings', { state: 'resolved', group: 'none' })))))),

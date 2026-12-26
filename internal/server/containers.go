@@ -13,9 +13,11 @@ var containerRules = map[string]Rule{
 	"CTR-001": {Title: "The container is privileged", Description: "A privileged container has almost all rights of the root user on the host. An attacker in the container can take control of the host.",
 		Resolution: "Remove \"privileged: true\". Give only the necessary capabilities or devices with cap_add or devices."},
 	"CTR-002": {Title: "The Docker socket is in the container", Description: "The Docker socket gives full control of Docker, and thus root rights on the host. A read-only mount does not prevent this.",
-		Resolution: "Remove the mount. If the software needs Docker data, put a socket proxy between them that permits only the necessary calls."},
+		Resolution: "Remove the mount. If the software needs Docker data, put a socket proxy between them that permits only the necessary calls. " +
+			"The service docker-proxy of Bilgewatch is such a proxy and needs the mount. If this is your docker-proxy, add an exception for only this container."},
 	"CTR-003": {Title: "A sensitive host directory is in the container", Description: "The container can read or change important files of the host.",
-		Resolution: "Mount only the necessary subdirectory, and use \":ro\" if the container does not write."},
+		Resolution: "Mount only the necessary subdirectory, and use \":ro\" if the container does not write. " +
+			"The services docker-proxy (/etc) and local-agent (/usr) of Bilgewatch need these mounts for their checks, and only read them. If this is one of them, add an exception for only this container."},
 	"CTR-004": {Title: "The container shares a namespace with the host", Description: "Without a separate namespace, the container can see the network, the processes or the shared memory of the host.",
 		Resolution: "Remove network_mode, pid or ipc with the value \"host\". Publish the necessary ports instead."},
 	"CTR-005": {Title: "The container has dangerous capabilities", Description: "With these capabilities, an attacker can get around the isolation of the container.",

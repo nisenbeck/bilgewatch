@@ -71,7 +71,7 @@ Bilgewatch examines the settings of all containers:
 | CTR-006 | A port is open to the network |
 | CTR-007 | Seccomp or AppArmor is off |
 
-The service `docker-proxy` of Bilgewatch also shows here, because it needs the Docker socket. If you accept this, add an exception.
+Two services of Bilgewatch also show here. `docker-proxy` needs the Docker socket and reads `/etc`, and `local-agent` reads `/usr`. If you accept this, add an exception for each of these containers.
 
 The page Benchmark examines 24 more controls with the numbers of the CIS Docker Benchmark 1.6.0. The texts and severities are from Bilgewatch. The page does not examine Docker itself or the host, and it does not replace a certification.
 
