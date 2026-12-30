@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"bilgewatch/internal/agent"
@@ -22,6 +23,10 @@ var hardeningRules = map[string]struct {
 		Resolution: "Remove the line \"PermitEmptyPasswords yes\" from the settings of SSH. Examine the result with \"sudo sshd -t\" and load it with \"sudo systemctl reload ssh\"."}},
 	"HST-004": {sevLow, Rule{Title: "A protection of the kernel is off", Description: "Debian and Ubuntu turn most of these protections on. They make it more difficult for a program without rights to get the rights of root. A value of 0 usually means that somebody changed the setting, or that the distribution does not set it.",
 		Resolution: "Write the setting with the good value into a file such as /etc/sysctl.d/90-hardening.conf, for example \"kernel.kptr_restrict = 1\". Load it with \"sudo sysctl --system\". Some tools that measure programs or the kernel need a lower value. If you use such a tool, add an exception."}},
+	"HST-005": {sevHigh, Rule{Title: "A database of the server is open to the network", Description: "Other computers can connect directly to the service. A database often has weak passwords or none, and a vulnerability in it is then sufficient to get the data. Bilgewatch knows the service from its usual port. It does not know the rules of a firewall.",
+		Resolution: "If only programs on this server use the service, let it listen only on 127.0.0.1. The name of the setting is \"bind-address\" for MySQL and MariaDB, \"listen_addresses\" for PostgreSQL and \"bind\" for Redis. If other servers need it, permit only their addresses in a firewall, and then add an exception for this port."}},
+	"HST-006": {sevCritical, Rule{Title: "The Docker API is open to the network", Description: "Port 2375 is the usual port of the Docker API without encryption and without a login. Each computer that can connect to it can start a container with all rights, and thus gets the rights of root on the server. Automatic attacks look for this port all the time.",
+		Resolution: "Remove \"tcp://\" from the option \"hosts\" in /etc/docker/daemon.json and from the options of docker.service, then restart Docker. To use Docker from a different computer, use SSH: \"docker -H ssh://user@server\"."}},
 }
 
 var kernelTexts = map[string]string{
@@ -32,10 +37,13 @@ var kernelTexts = map[string]string{
 	"kernel.unprivileged_bpf_disabled": "The good value is 1 or 2. Without it, each user can load BPF programs into the kernel. This part of the kernel often had vulnerabilities.",
 }
 
-// hardeningSource tells which check a finding is from. One of the two can fail, and the findings of the other must not change then.
+// hardeningSource tells which check a finding is from. One can fail, and the findings of the others must not change then.
 func hardeningSource(rule string) string {
-	if rule == "HST-004" {
+	switch rule {
+	case "HST-004":
 		return "kernel"
+	case "HST-005", "HST-006":
+		return "services"
 	}
 	return "ssh"
 }
@@ -70,13 +78,7 @@ func (n *Normalized) addHardening(h *agent.Hardening) (on []string) {
 			if s.Match {
 				f.Sev = sevLow
 			}
-			f.FP = strings.Join([]string{f.Class, f.Rule, f.Pkg}, "|")
-			if slices.ContainsFunc(n.Findings, func(o Finding) bool { return o.FP == f.FP }) {
-				continue
-			}
-			rule := r.Rule
-			rule.ID, rule.Class = s.Rule, "hardening"
-			n.Findings, n.Rules[s.Rule] = append(n.Findings, f), rule
+			n.addSetting(f)
 		}
 	}
 	if len(h.Unread) > 0 {
@@ -90,6 +92,53 @@ func (n *Normalized) addHardening(h *agent.Hardening) (on []string) {
 		n.addNote("The agent found a setting that this version of Bilgewatch does not know. Install the newest version.")
 	}
 	return on
+}
+
+// addSetting adds a finding one time and completes its rule.
+func (n *Normalized) addSetting(f Finding) {
+	f.FP = strings.Join([]string{f.Class, f.Rule, f.Pkg}, "|")
+	if slices.ContainsFunc(n.Findings, func(o Finding) bool { return o.FP == f.FP }) {
+		return
+	}
+	rule := hardeningRules[f.Rule].Rule
+	rule.ID, rule.Class = f.Rule, "hardening"
+	n.Findings, n.Rules[f.Rule] = append(n.Findings, f), rule
+}
+
+// openDatabases finds the services that only programs of the owner should use, from their usual ports.
+func openDatabases(l []agent.Service) (out []Finding) {
+	for _, s := range l {
+		name := databasePorts[strconv.Itoa(s.Port)]
+		if name == "" || !s.Open || s.Proto != "tcp" {
+			continue
+		}
+		f := Finding{Class: "hardening", Rule: "HST-005", Pkg: fmt.Sprintf("%d/%s", s.Port, s.Proto)}
+		if s.Port == 2375 {
+			f.Rule = "HST-006"
+		}
+		f.Sev, f.Message = hardeningRules[f.Rule].sev, "This is the usual port of "+name+"."
+		switch {
+		case s.Unit == "container":
+			f.Message += " A container in the network of the server opens it."
+		case s.Unit != "":
+			f.Message += " The service " + s.Unit + " opens it."
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// addServices works like addHardening.
+func (n *Normalized) addServices(l []agent.Service) (on []string) {
+	if l == nil {
+		n.Missing = append(n.Missing, "services")
+		n.addNote("Bilgewatch did not examine the open ports of this host. The tab \"Services\" tells the reason.")
+		return nil
+	}
+	for _, f := range openDatabases(l) {
+		n.addSetting(f)
+	}
+	return []string{"services"}
 }
 
 func settingText(s agent.Setting) string {

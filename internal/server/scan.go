@@ -109,6 +109,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	var system *agent.Integrity
 	var signs []agent.Sign
 	var hardening *agent.Hardening
+	var services []agent.Service
 	ubuntuData := ubuntuUsual
 	switch {
 	case t.Kind == "host":
@@ -119,7 +120,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		if ubuntuData, err = useUbuntuPro(root, from, time.Now()); err != nil {
 			return err
 		}
-		kernel, updates, system, signs, hardening = from.Kernel, from.Updates, from.System, from.Signs, from.Hardening
+		kernel, updates, system, signs, hardening, services = from.Kernel, from.Updates, from.System, from.Signs, from.Hardening, from.Services
 		args = append(append([]string{"rootfs"}, trivyCommon(out)...), "--scanners", "vuln", "--pkg-types", "os", root)
 	case !listed:
 		args = registryArgs(t.Name, on, out)
@@ -225,6 +226,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 	}
 	if t.Kind == "host" {
 		on = append(on, n.addHardening(hardening)...)
+		on = append(on, n.addServices(services)...)
 	}
 	if t.Host != 0 {
 		n.ownTexts()

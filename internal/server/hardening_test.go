@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -70,6 +71,63 @@ func TestHardening(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Only the usual ports of databases count, and only if other computers can connect.
+func TestOpenDatabases(t *testing.T) {
+	a, _ := testApp(t)
+	service := func(port int, open bool, unit string) agent.Service {
+		return agent.Service{Proto: "tcp", Port: port, Open: open, Unit: unit}
+	}
+	list := []agent.Service{service(22, true, "ssh.service"), service(3306, true, "mariadb.service"), service(5432, false, "postgresql@17-main.service"), service(6379, true, "container"),
+		service(2375, true, "docker.service"), service(2376, true, "docker.service"), {Proto: "udp", Port: 3306, Open: true}}
+	got := ""
+	for _, f := range openDatabases(list) {
+		got += fmt.Sprintf("%s:%s:%d ", f.Rule, f.Pkg, f.Sev)
+	}
+	if got != "HST-005:3306/tcp:3 HST-005:6379/tcp:3 HST-006:2375/tcp:4 " {
+		t.Error(got)
+	}
+	n := Normalized{Rules: map[string]Rule{}}
+	if on := n.addServices(nil); len(on) > 0 || !strings.Contains(n.Note, "did not examine the open ports") || source("hardening", "", "HST-005") != "services" {
+		t.Error("a missing list must not close the findings", on, n.Note)
+	}
+	if on := n.addServices([]agent.Service{}); len(on) != 1 || len(n.Findings) > 0 {
+		t.Error(on, n.Findings)
+	}
+	if contentOf(agent.Report{Services: list[:1]}) == contentOf(agent.Report{Services: list[:2]}) || contentOf(agent.Report{Services: list[:1]}) != contentOf(agent.Report{Services: []agent.Service{}}) {
+		t.Error("only a change of a database starts a scan")
+	}
+
+	n.addServices(list)
+	if _, err := a.db.Exec("INSERT INTO targets(id,kind,name,host_id,first_seen,last_seen) VALUES(1,'host','server',0,1,1),(2,'host','other',3,1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range n.Findings {
+		if _, err := a.db.Exec("INSERT OR IGNORE INTO rules(id,class) VALUES(?1,'hardening'); INSERT INTO findings(target_id,fp,class,rule,pkg,sev,first_seen,last_seen) VALUES(1,?2,'hardening',?1,?3,?4,?5,1)", f.Rule, f.FP, f.Pkg, f.Sev, 10+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(scope, want string) {
+		t.Helper()
+		l, err := a.issues(scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, x := range l {
+			got = append(got, fmt.Sprintf("%s:%d:%s:%s", x.ID, x.Sev, x.Service, x.Ports))
+		}
+		if s := strings.Join(got, " | "); s != want {
+			t.Errorf("issues: %q, want %q", s, want)
+		}
+	}
+	check("", "port-1-HST-006:4:Docker API:2375/tcp | port-1-HST-005:3:2 databases:3306/tcp, 6379/tcp")
+	check(" AND t.host_id=3", "")
+	if _, err := a.db.Exec("UPDATE findings SET ignore_id=1 WHERE pkg='3306/tcp'; UPDATE findings SET resolved_at=1 WHERE pkg='2375/tcp'; INSERT INTO host_ratings VALUES(0,'internet','')"); err != nil {
+		t.Fatal(err)
+	}
+	check("", "port-1-HST-005:4:Redis or Valkey:6379/tcp")
 }
 
 func settingKey(h *agent.Hardening) string {

@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -54,7 +55,7 @@ const issueFindings = `WITH hit AS MATERIALIZED (SELECT f.id FROM rules r CROSS 
 const issueNumbers = issueFindings + `,x AS MATERIALIZED (SELECT f.target_id,f.rule,f.sev,f.first_seen,f.class='compromise' AND f.sev>=3 sign,
 		f.class='vuln' AND ` + urgent + ` urgent,f.class='vuln' AND ` + remote + ` remote,f.fixed<>'' fix,f.sev=4 worst,` + urgentAt + ` urgent_at,
 		f.class='secret' secret,` + control + ` control,f.rule='CTR-006' AND f.sev>=3 db,
-		f.class='hardening' AND f.rule<>'HST-004' AND f.sev>=2 login
+		f.rule IN('HST-001','HST-002','HST-003') AND f.sev>=2 login
 		FROM hit CROSS JOIN findings f ON f.id=hit.id JOIN rules r ON r.id=f.rule)
 	SELECT target_id,COUNT(CASE WHEN sign THEN 1 END) signs,MIN(CASE WHEN sign THEN first_seen END) signs_at,
 	COUNT(DISTINCT CASE WHEN urgent AND remote THEN rule END) urgent,MIN(CASE WHEN urgent AND remote THEN urgent_at END) urgent_at,
@@ -133,6 +134,31 @@ func (a *App) issues(scope string) ([]issue, error) {
 				"Install the package updates on the host. The page \"Missing updates\" shows them.",
 				evidence{plural(n, "urgent CVE") + " with a fix", id, map[string]string{"urgent": "1", "class": "vuln", "fix": "yes"}})
 		}
+	}
+	dbs, err := rows(a.db, `SELECT f.target_id,f.rule,GROUP_CONCAT(f.pkg) ports,COUNT(*) n,MIN(f.first_seen) since
+		FROM findings f INDEXED BY findings_other WHERE f.class<>'vuln' AND f.rule IN('HST-005','HST-006')`+open+" GROUP BY 1,2 ORDER BY 2 DESC")
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range dbs {
+		i := slices.IndexFunc(single, func(t map[string]any) bool { return t["id"] == f["target_id"] })
+		if i < 0 {
+			continue // Not in the filter
+		}
+		t, id, rule, n := maps.Clone(single[i]), i64(f["target_id"]), f["rule"].(string), i64(f["n"])
+		t["reach"] = "open"
+		title, text, next, service := "A database of the host is open to the network", "Other computers can connect directly to the service. Bilgewatch does not know the rules of a firewall.",
+			"Let the service listen only on 127.0.0.1, or permit only the necessary addresses in a firewall.", plural(n, "database")
+		if n == 1 {
+			service = databasePorts[strings.TrimSuffix(f["ports"].(string), "/tcp")]
+		}
+		if rule == "HST-006" {
+			title, text = "An attacker can control the host through the Docker API", "Each computer that can connect to this port can start a container with all rights. Bilgewatch does not know the rules of a firewall."
+			next, service = "Turn off the port of the Docker API. To use Docker from a different computer, use SSH.", "Docker API"
+		}
+		add(t, "port", hardeningRules[rule].sev, i64(f["since"]), title, text, next, evidence{plural(n, "open port"), id, map[string]string{"rule": rule}})
+		x := &out[len(out)-1]
+		x.ID, x.Service, x.Ports = x.ID+"-"+rule, service, portText(f["ports"].(string))
 	}
 	ports, err := a.sshPorts()
 	if err != nil {
@@ -225,7 +251,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 }
 
 // issueKinds has the most dangerous kind first.
-var issueKinds = []string{"attack", "takeover", "entry", "service", "control", "secret", "database", "login", "host", "eol"}
+var issueKinds = []string{"attack", "takeover", "entry", "service", "control", "secret", "port", "database", "login", "host", "eol"}
 
 func plural(n int64, word string) string {
 	if n == 1 {
@@ -241,7 +267,7 @@ func (a *App) getIssues(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	near := map[int64]map[string][]neighbor{}
 	for i, x := range list {
-		if x.Reach == "" || x.Kind == "service" || x.Kind == "login" {
+		if x.Reach == "" || x.Service != "" { // The issue is about a service of a host.
 			continue
 		}
 		if near[x.HostID] == nil {

@@ -297,7 +297,7 @@ async function dashboard() {
         line('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
         line('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
         line('Container settings', c.container, `${count(t.exposed, 'container')} open to the network`, link('findings', { class: 'container', group: 'none' })),
-        line('Server settings', c.hardening, 'SSH and the kernel of the hosts', link('findings', { class: 'hardening', group: 'none' })),
+        line('Server settings', c.hardening, 'SSH, the kernel and open databases of the hosts', link('findings', { class: 'hardening', group: 'none' })),
         line('Secrets', c.secrets, 'Keys and passwords in files', link('findings', { class: 'secret', group: 'none' })),
         line('New in 7 days', c.new, `${num(c.new_high)} critical or high`, link('findings', { state: 'new', group: 'none' })),
         line('Resolved in 7 days', s.resolved.n, 'After an update', link('findings', { state: 'resolved', group: 'none' })))))),
@@ -305,13 +305,13 @@ async function dashboard() {
   ];
 }
 // ---- Issues ----
-const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', service: 'Way into a service', control: 'Control of the host', login: 'Login with a password', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
+const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', service: 'Way into a service', control: 'Control of the host', login: 'Login with a password', port: 'Open port of the host', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
 const evidenceLink = (e) => h('a', { href: Object.keys(e.query || {}).length ? inTarget(e.target_id, e.query) : '#/target/' + e.target_id, onclick: closeDrawer }, e.text);
 const evidenceList = (x) => x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)]);
-const aboutHost = (x) => ['host', 'service', 'login'].includes(x.kind);
+const aboutHost = (x) => ['host', 'service', 'login', 'port'].includes(x.kind);
 function issueRoute(x, vertical) {
   if (!x.reach) return null;
-  const steps = [['Network', 'other computers', x.reach], ...(['service', 'login'].includes(x.kind) ? [[x.service, 'service on ' + x.ports], [x.target, 'host']] : [[x.target, 'container']])];
+  const steps = [['Network', 'other computers', x.reach], ...(x.service ? [[x.service, 'service on ' + x.ports], [x.target, 'host']] : [[x.target, 'container']])];
   if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
   else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
   else if (x.onward?.length) steps.push([count(x.onward.length, 'more container'), 'in the same Docker network']);

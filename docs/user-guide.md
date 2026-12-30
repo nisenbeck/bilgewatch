@@ -42,7 +42,9 @@ A finding is one problem. An issue combines findings into a possible path for an
 | Service of a host with an open port and a critical CVE that has a fix | High |
 | Open container with control of the host, without a dangerous CVE | High |
 | Open container with secrets in its image | High |
-| Database or administration port that is open to the network | High |
+| Container with a database or administration port that is open to the network | High |
+| Host with an open port of the Docker API without encryption | Critical |
+| Host with an open port of a database | High |
 | Host that you rated as open to the internet, with an open SSH port and a login with a password | High, or Critical if root can use a password or empty passwords are permitted |
 | Host with other urgent CVEs for which an update is available | High |
 | Open container with software without support | Medium |

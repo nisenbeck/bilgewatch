@@ -114,17 +114,20 @@ These checks look for settings of a Debian or Ubuntu server that make an attack 
 | HST-002 | Root can log in through SSH with a password. A login of root with a key is not a finding | High |
 | HST-003 | SSH permits users with an empty password | High |
 | HST-004 | A protection of the kernel is off: `fs.protected_hardlinks`, `fs.protected_symlinks`, `kernel.kptr_restrict`, `kernel.randomize_va_space` or `kernel.unprivileged_bpf_disabled` | Low |
+| HST-005 | Other computers can connect to the usual port of a database: 1433, 3306, 5432, 6379, 9200, 11211 or 27017 | High |
+| HST-006 | Other computers can connect to the Docker API without encryption on port 2375 | Critical |
 
 A setting of SSH that is only for some users or addresses, from a line with `Match`, has the severity Low. A second user with the ID 0 is a [sign of an attack](#signs-of-an-attack).
 
-If SSH permits passwords, has an open port, and you [rated the host](user-guide.md#rate-a-host) as open to the internet, Bilgewatch shows an issue.
+If SSH permits passwords, has an open port, and you [rated the host](user-guide.md#rate-a-host) as open to the internet, Bilgewatch shows an issue. HST-005 and HST-006 always give an issue.
 
 Some limits apply here:
 
 - The agent has no special rights. Some cloud providers write settings of SSH into a file that only root can read, for example `50-cloud-init.conf`. The host then shows that its SSH settings are not examined. This does not occur if an earlier file, for example `00-hardening.conf`, turns off `PasswordAuthentication` and `KbdInteractiveAuthentication`. On the server with Bilgewatch, `docker-proxy` can read these files.
 - Bilgewatch reads the files, not the SSH server that runs. It does not see options of the command line, or a change that the server did not load yet.
 - It does not examine which users can log in, and it cannot see if PAM asks for a second factor.
-- It does not examine a firewall or automatic updates.
+- It knows a database only from its port. It does not find a database on a different port.
+- It does not know the rules of a firewall, and it does not examine automatic updates. If a firewall closes a port, add an exception for this port.
 
 ## Secrets and settings
 

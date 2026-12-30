@@ -32,7 +32,8 @@ var (
 	highCaps       = []string{"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_RAWIO", "DAC_READ_SEARCH", "BPF"}
 	mediumCaps     = []string{"NET_ADMIN", "SYS_BOOT", "SYS_TIME"}
 	sensitivePaths = []string{"/", "/boot", "/dev", "/etc", "/home", "/proc", "/root", "/run", "/sys", "/usr", "/var", "/var/lib/docker", "/var/lib/containerd", "/var/lib/containers", "/var/run"}
-	databasePorts  = []string{"1433", "2375", "3306", "5432", "6379", "9200", "11211", "27017"}
+	databasePorts  = map[string]string{"1433": "Microsoft SQL Server", "2375": "the Docker API", "3306": "MySQL or MariaDB", "5432": "PostgreSQL", "6379": "Redis or Valkey",
+		"9200": "Elasticsearch or OpenSearch", "11211": "Memcached", "27017": "MongoDB"}
 )
 
 func checkContainer(c docker.Container) []Finding {
@@ -82,7 +83,7 @@ func checkContainer(c docker.Container) []Finding {
 	for _, p := range c.PublicPorts() {
 		sev, port := sevMedium, strings.Split(p[strings.LastIndex(p, " ")+1:], "/")[0]
 		msg := "Host port " + p
-		if slices.Contains(databasePorts, port) {
+		if databasePorts[port] != "" {
 			sev, msg = sevHigh, msg+". This is a usual port of a database or an administration service."
 		}
 		add("CTR-006", p, msg, sev)

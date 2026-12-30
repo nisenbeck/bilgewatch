@@ -1312,7 +1312,20 @@ def test_settings_of_a_host(open_page):
     page = open_page("#/")
     page.locator("#also").get_by_role("link", name="Server settings").click()
     page.wait_for_selector("main .pager")
-    expect(page.locator("main tbody tr")).to_have_count(3)
+    expect(page.locator("main tbody tr")).to_have_count(4)
+
+
+def test_open_database_of_a_host(open_page):
+    page = open_page("#/issues?kind=port")
+    row = page.locator("main tbody tr")
+    expect(row).to_have_count(1)
+    row.locator("[data-rule]").click()
+    panel = page.locator("dialog[open]")
+    expect(panel.locator(".route.open li")).to_have_text(["Networkother computers", "MySQL or MariaDBservice on 3306/tcp", "mailhost"])
+    panel.get_by_role("link", name="1 open port").click()
+    page.wait_for_selector("main .pager")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    expect(page.locator("main tbody tr")).to_contain_text("3306/tcp")
 
 
 def test_issue_of_the_login(open_page):

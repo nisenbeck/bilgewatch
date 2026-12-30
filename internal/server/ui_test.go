@@ -142,7 +142,7 @@ func uiData(a *App) error {
 	add(exec("INSERT INTO rules(id,class,title,description,resolution) VALUES('IOC-001','compromise','A program in the container is not in its image','Somebody added it.','Examine it.')"))
 	add(finding(10, "compromise", "IOC-001", "/usr/local/bin/tool", "", "", "", 2, "", "", n-30*day, 0))
 	add(finding(10, "compromise", "IOC-001", "/tmp/.x/miner", "", "", "", 3, "", "", n-30*day, 0))
-	add(exec("INSERT INTO rules(id,class,title,description,resolution) VALUES('HST-001','hardening','SSH permits a login with a password','Attackers try usual passwords.','Permit only keys.'),('HST-004','hardening','A protection of the kernel is off','It makes attacks more difficult.','Set the good value.')"))
+	add(exec("INSERT INTO rules(id,class,title,description,resolution) VALUES('HST-001','hardening','SSH permits a login with a password','Attackers try usual passwords.','Permit only keys.'),('HST-004','hardening','A protection of the kernel is off','It makes attacks more difficult.','Set the good value.'),('HST-005','hardening','A database of the server is open to the network','Other computers can connect.','Use 127.0.0.1.')"))
 	add(finding(1, "hardening", "HST-001", "PasswordAuthentication", "", "", "", 2, "", "", n-30*day, 0))
 	add(finding(1, "hardening", "HST-004", "kernel.kptr_restrict", "", "", "", 1, "", "", n-30*day, 0))
 	add(finding(1, "hardening", "HST-004", "fs.protected_symlinks", "", "", "", 1, "", "", n-30*day, 0))
@@ -177,6 +177,7 @@ func uiData(a *App) error {
 	add(exec("INSERT INTO hosts(id,name,hostname,token,ip,last_ip,os,kernel,code_by,enrolled_at,last_report) VALUES(3,'db1','db1','t3','192.0.2.9','192.0.2.9','Debian GNU/Linux 12 (bookworm)','6.1.0-30-amd64','nico',?1,?1)", n-120))
 	add(exec("INSERT INTO targets(id,kind,name,host_id,os,in_use,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES(21,'host','web1',1,'debian 13',1,?1,?1,?1,412,'vuln'),(22,'host','mail',2,'ubuntu 24.04',1,?1,?1,?1,633,'vuln')", n-5*day))
 	add(exec("INSERT INTO packages VALUES(21,'openssl','3.5.1','debian','','Apache-2.0','','openssl')"))
+	add(finding(22, "hardening", "HST-005", "3306/tcp", "", "", "", 3, "", "", n-day, 0))
 	// The host web1 has Docker, and a project and an image with the same names as this server.
 	add(exec("UPDATE hosts SET docker=1,version=?,dangling=3,dangling_size=900000000 WHERE id=1", agent.Version()))
 	add(exec(`INSERT INTO targets(id,kind,name,host_id,os,image_id,sbom_id,image_name,project,service,workdir,wanted_image,diff_ids,containers,running,in_use,update_state,origin,size,created,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES
