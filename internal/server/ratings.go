@@ -61,7 +61,7 @@ func (r hostRating) rate(kind string, sev int) (int, string) {
 	}
 	change, why := 0, []string{}
 	switch {
-	case r.exposure == "internet" && (kind == "host" || kind == "service"):
+	case r.exposure == "internet" && (kind == "host" || kind == "service" || kind == "login"):
 		change, why = change+1, append(why, "other computers can get to the host from the internet")
 	case r.exposure == "internal":
 		change, why = change-1, append(why, "the host is only in your own network")

@@ -327,6 +327,10 @@ func contentOf(rep agent.Report) string {
 	if len(rep.Signs) > 0 {
 		updates += fmt.Sprint(rep.Signs)
 	}
+	if rep.Hardening != nil {
+		updates += fmt.Sprintf("%+v", *rep.Hardening)
+		updates += fmt.Sprint(rep.Hardening.SSH != nil, rep.Hardening.Kernel != nil)
+	}
 	return common.HashOf(rep.Kernel + "\x00" + string(rep.Files["etc/os-release"]) + "\x00" + string(rep.Files["etc/debian_version"]) + "\x00" + string(rep.Files[agent.DpkgStatus]) + updates)
 }
 

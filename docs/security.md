@@ -32,6 +32,8 @@ The proxy removes environment variables, commands and labels from the container 
 
 The proxy also looks for backdoors in `/etc`. It does this instead of the agent, because `/etc` has password hashes and private keys. It gives only the names and paths of its results.
 
+The proxy also reads the settings of the SSH server in `/etc/ssh`. It gives only the name, the value and the file of each setting that is not good, and the names of files that it could not read. It does not give the text of a file, users, addresses or keys.
+
 ### Open ports of the server
 
 Only a program in the network of the server can see its ports. For this reason, `host-ports` uses the network of the server. This service has no other task, no capabilities and no data of Bilgewatch. It opens no port. It asks the kernel for the ports and gives only the number, the protocol, the service of systemd, and if other computers can connect. The local agent gets this list through a socket in a volume. An attacker in `host-ports` could connect to the local services of the server. But `host-ports` reads no data from strangers, except the names of the services.

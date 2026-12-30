@@ -45,6 +45,8 @@ type Report struct {
 
 	Services []Service `json:"services,omitzero"` // Services that wait for connections. Missing: not examined.
 
+	Hardening *Hardening `json:"hardening,omitempty"` // Settings that make an attack easier. Missing: not examined.
+
 	Docker      bool              `json:"docker"`
 	DockerError string            `json:"docker_error,omitempty"`
 	Inventory   *docker.Inventory `json:"inventory,omitempty"` // Empty if there is no Docker, or if it does not answer.
@@ -150,7 +152,7 @@ var (
 
 var (
 	// Only Bilgewatch makes these rules. If a host could send one with a harmless title, an exception for it would hide attacks.
-	ownRule = regexp.MustCompile(`^(AVD-)?(IOC|CTR|MAL|CVE)-`)
+	ownRule = regexp.MustCompile(`^(AVD-)?(IOC|CTR|HST|MAL|CVE)-`)
 )
 
 // check refuses data that an agent never sends. Bilgewatch calls it again and does not trust the ingest.
@@ -165,7 +167,7 @@ func (r *Report) Check(local bool) error {
 	if err := checkPrograms(r.Programs); err != nil {
 		return err
 	}
-	if err := errors.Join(r.System.Check(), CheckSigns(r.Signs), checkServices(r.Services)); err != nil {
+	if err := errors.Join(r.System.Check(), CheckSigns(r.Signs), checkServices(r.Services), r.Hardening.check()); err != nil {
 		return err
 	}
 	if len(r.Failed) > MaxTargets {

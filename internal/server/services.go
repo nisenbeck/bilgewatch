@@ -44,6 +44,29 @@ func (a *App) openServices() (list string, known map[int64]bool, err error) {
 	return string(b), known, err
 }
 
+// sshPorts has the open ports of the SSH server for each host.
+func (a *App) sshPorts() (map[int64]string, error) {
+	list, _, err := a.openServices()
+	if err != nil {
+		return nil, err
+	}
+	var l []openService
+	if err := json.Unmarshal([]byte(list), &l); err != nil {
+		return nil, err
+	}
+	ports := map[int64][]string{}
+	for _, s := range l {
+		if s.Package == "openssh-server" && !slices.Contains(ports[s.Host], s.Port) {
+			ports[s.Host] = append(ports[s.Host], s.Port)
+		}
+	}
+	out := map[int64]string{}
+	for h, p := range ports {
+		out[h] = portText(strings.Join(p, ","))
+	}
+	return out, nil
+}
+
 // exposedService is a service of a host with a dangerous vulnerability.
 type exposedService struct {
 	target                  int64

@@ -43,6 +43,7 @@ A finding is one problem. An issue combines findings into a possible path for an
 | Open container with control of the host, without a dangerous CVE | High |
 | Open container with secrets in its image | High |
 | Database or administration port that is open to the network | High |
+| Host that you rated as open to the internet, with an open SSH port and a login with a password | High, or Critical if root can use a password or empty passwords are permitted |
 | Host with other urgent CVEs for which an update is available | High |
 | Open container with software without support | Medium |
 

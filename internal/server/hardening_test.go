@@ -1,0 +1,138 @@
+package server
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"bilgewatch/internal/agent"
+	"bilgewatch/internal/scan"
+)
+
+func TestHardening(t *testing.T) {
+	a, _ := testApp(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := a.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO targets(id,kind,name,image_id,last_scan_at,first_seen,last_seen,sources) VALUES(5,'host','web1','x',1,1,1,'vuln')")
+	id := int64(0)
+	save := func(h *agent.Hardening) (open, note string) {
+		t.Helper()
+		id++
+		exec("INSERT INTO scans(id,target_id,trigger,status,queued_at) VALUES(?,5,'x','running',1)", id)
+		n := Normalized{Rules: map[string]Rule{}}
+		on := n.addHardening(h)
+		if err := a.save(id, target{ID: 5, Kind: "host", Name: "web1", ImageID: "x"}, &scan.Report{}, n, on, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.db.QueryRow("SELECT COALESCE((SELECT GROUP_CONCAT(x,' ') FROM (SELECT rule||':'||pkg||':'||sev x FROM findings WHERE target_id=5 AND resolved_at=0 ORDER BY rule)),''),note FROM targets WHERE id=5").Scan(&open, &note); err != nil {
+			t.Fatal(err)
+		}
+		return open, note
+	}
+	password := agent.Setting{Rule: "HST-001", Name: "PasswordAuthentication", Value: "yes"}
+	kernel := agent.Setting{Rule: "HST-004", Name: "kernel.kptr_restrict", Value: "0"}
+	const both = "HST-001:PasswordAuthentication:2 HST-004:kernel.kptr_restrict:1"
+	if open, note := save(&agent.Hardening{SSH: []agent.Setting{password}, Kernel: []agent.Setting{kernel}}); open != both || note != "" {
+		t.Error(open, note)
+	}
+	if n, _ := row(a.db, "SELECT COUNT(*) n FROM findings WHERE baseline=0"); n["n"] != int64(0) {
+		t.Error("the first result after an update must not look like new problems")
+	}
+	// A check without a result keeps its findings, and the page shows the reason.
+	if open, note := save(nil); open != both || !strings.Contains(note, "Update the agent") {
+		t.Error(open, note)
+	}
+	if open, note := save(&agent.Hardening{Kernel: []agent.Setting{}, Unread: []string{"/etc/ssh/x.conf"}}); open != "HST-001:PasswordAuthentication:2" || !strings.Contains(note, "did not examine the settings of SSH") || !strings.Contains(note, "\n- /etc/ssh/x.conf") {
+		t.Error(open, note)
+	}
+	if s, _ := row(a.db, "SELECT sources FROM targets WHERE id=5"); s["sources"] != "vuln,kernel" {
+		t.Error(s)
+	}
+	if open, note := save(&agent.Hardening{SSH: []agent.Setting{}}); open != "" || !strings.Contains(note, "could not examine the settings of the kernel") {
+		t.Error(open, note)
+	}
+	password.Match = true
+	if open, _ := save(&agent.Hardening{SSH: []agent.Setting{password}, Kernel: []agent.Setting{}}); open != "HST-001:PasswordAuthentication:1" {
+		t.Error(open)
+	}
+	// The agent can be newer than the server, and a list can have a rule of the other check.
+	if open, note := save(&agent.Hardening{SSH: []agent.Setting{kernel, {Rule: "HST-900", Name: "x", Value: "1"}}, Kernel: []agent.Setting{}}); open != "" || !strings.Contains(note, "newest version") {
+		t.Error(open, note)
+	}
+	for _, h := range []*agent.Hardening{nil, {}, {SSH: []agent.Setting{}}, {SSH: []agent.Setting{}, Kernel: []agent.Setting{}}, {SSH: []agent.Setting{password}, Kernel: []agent.Setting{}}} {
+		for _, o := range []*agent.Hardening{nil, {}, {SSH: []agent.Setting{}}, {SSH: []agent.Setting{}, Kernel: []agent.Setting{}}, {SSH: []agent.Setting{password}, Kernel: []agent.Setting{}}} {
+			if same := contentOf(agent.Report{Hardening: h}) == contentOf(agent.Report{Hardening: o}); same != (h == o || settingKey(h) == settingKey(o)) {
+				t.Error("a change must start a scan:", settingKey(h), settingKey(o))
+			}
+		}
+	}
+}
+
+func settingKey(h *agent.Hardening) string {
+	if h == nil {
+		return "missing"
+	}
+	s := ""
+	for _, l := range [][]agent.Setting{h.SSH, h.Kernel} {
+		if l == nil {
+			s += "missing "
+		} else {
+			s += string(rune('0'+len(l))) + " "
+		}
+	}
+	return s
+}
+
+func TestLoginIssue(t *testing.T) {
+	a, _ := testApp(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := a.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := func(l []agent.Service) {
+		t.Helper()
+		if err := a.keepUpdates(0, agent.Report{Services: l}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		list, err := a.issues("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, x := range list {
+			got += x.ID + ":" + string(rune('0'+x.Sev)) + ":" + x.Ports
+		}
+		if got != want {
+			t.Errorf("issues: %q, want %q", got, want)
+		}
+	}
+	if err := os.MkdirAll(a.hostDir(0), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(1,'host','server',1,1)")
+	exec("INSERT INTO rules(id,class) VALUES('HST-001','hardening'),('HST-002','hardening'),('HST-004','hardening')")
+	exec("INSERT INTO findings(id,target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(1,1,'1','hardening','HST-001',2,1,1),(2,1,'2','hardening','HST-004',1,1,1)")
+	open := []agent.Service{{Proto: "tcp", Port: 22, Open: true, Unit: "ssh.socket", Package: "openssh-server"}}
+	keep(open)
+	check("") // The user did not say that the internet can get to the host.
+	exec("INSERT INTO host_ratings VALUES(0,'internet','')")
+	check("login-1:3:22/tcp")
+	keep([]agent.Service{{Proto: "tcp", Port: 22, Unit: "ssh.service", Package: "openssh-server"}})
+	check("")
+	keep(open)
+	exec("INSERT INTO findings(id,target_id,fp,class,rule,sev,first_seen,last_seen) VALUES(3,1,'3','hardening','HST-002',3,1,1)")
+	check("login-1:4:22/tcp")
+	exec("UPDATE findings SET sev=1 WHERE id IN(1,3)") // Only for some users
+	check("")
+	exec("UPDATE findings SET sev=2,ignore_id=1 WHERE id=1")
+	check("")
+}

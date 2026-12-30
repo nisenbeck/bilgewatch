@@ -62,7 +62,7 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	if out["counts"], err = row(a.db, "SELECT "+sevCount+`,COUNT(*) total,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,
 		COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN f.class='compromise' THEN 1 END) compromise,
-		COUNT(CASE WHEN f.class='container' THEN 1 END) container,
+		COUNT(CASE WHEN f.class='container' THEN 1 END) container,COUNT(CASE WHEN f.class='hardening' THEN 1 END) hardening,
 		COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,COUNT(CASE WHEN `+isNew+` THEN 1 END) new,
 			COUNT(DISTINCT CASE WHEN f.class='vuln' AND `+urgent+` THEN f.rule END) urgent
 		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open, id); err != nil {

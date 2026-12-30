@@ -42,6 +42,7 @@ The dashboard also shows problems of Bilgewatch, often with a link to the cause.
 | The host has an incomplete check | One of the mounts `/usr` or `/etc` is missing in `docker-compose.yml` |
 | Bilgewatch shows fewer vulnerabilities than `trivy` | This is normal. See [How Bilgewatch counts](detection.md#how-bilgewatch-counts) |
 | The host shows that the agent must not read `/snap` | [Turn on the mount for snaps](configuration.md#files-of-the-server) |
+| A host shows that its SSH settings are not examined | The agent must not read a file in `/etc/ssh/sshd_config.d`. See [Settings of a server](detection.md#settings-of-a-server). For the server with Bilgewatch, `docker-proxy` needs the mount of `/etc` |
 | The tab "Services" of a host shows "not examined" | For the server with Bilgewatch, use the current Compose file. It has the service `host-ports`. For a different server, update the agent. If this does not help, read the log of the agent |
 | A finding stays after an update | Scan the target again. For an image, also create the container again with the new image |
 

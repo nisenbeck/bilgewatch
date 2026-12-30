@@ -124,7 +124,8 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	one("counts", "SELECT "+sevCount+`,COUNT(*) total,COUNT(DISTINCT f.rule) rules,
 		COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable,COUNT(CASE WHEN f.fixed<>'' AND f.sev>=3 THEN 1 END) fixable_high,`+
 		`COUNT(CASE WHEN f.fixed='' AND f.class='vuln' THEN 1 END) nofix,
-			COUNT(CASE WHEN f.class='compromise' THEN 1 END) compromise,COUNT(CASE WHEN f.class='container' THEN 1 END) container,`+
+			COUNT(CASE WHEN f.class='compromise' THEN 1 END) compromise,COUNT(CASE WHEN f.class='container' THEN 1 END) container,
+			COUNT(CASE WHEN f.class='hardening' THEN 1 END) hardening,`+
 		"COUNT(DISTINCT CASE WHEN "+urgent+" THEN f.rule END) urgent,COUNT(DISTINCT CASE WHEN r.kev=1 THEN f.rule END) kev,"+
 		"COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,COUNT(CASE WHEN f.class='misconfig' THEN 1 END) misconfigs,"+
 		"COUNT(CASE WHEN f.class='vuln' THEN 1 END) vulns,COUNT(CASE WHEN "+isNew+" THEN 1 END) new,COUNT(CASE WHEN "+isNew+" AND f.sev>=3 THEN 1 END) new_high"+fromOpen+open+scope)

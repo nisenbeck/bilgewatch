@@ -160,7 +160,7 @@ func TestIssueFindings(t *testing.T) {
 	}
 	exec("INSERT INTO ignores(id,rule,reason,created_at) VALUES(1,'x','x',1)")
 	pick := func(i, step int, l ...any) any { return l[i/step%len(l)] }
-	classes := []string{"vuln", "vuln", "compromise", "secret", "container", "misconfig"}
+	classes := []string{"vuln", "vuln", "compromise", "secret", "container", "misconfig", "hardening"}
 	for i := range 24 {
 		exec("INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(?,'image',?,1,1)", 500+i, fmt.Sprint("t", i))
 	}
@@ -171,6 +171,9 @@ func TestIssueFindings(t *testing.T) {
 			rule := fmt.Sprintf("R-%d-%d", i, c)
 			if class == "container" {
 				rule = fmt.Sprintf("CTR-%03d", i+1)
+			}
+			if class == "hardening" {
+				rule = fmt.Sprintf("HST-%03d", i+1)
 			}
 			exec("INSERT INTO rules(id,class,kev,epss,cvss) VALUES(?,?,?,?,?)", rule, class, pick(i, 1, 0, 1), pick(i, 2, 0.05, 0.1, 0.9), pick(i, 6, 5, 9.5))
 			exec("INSERT INTO vectors VALUES(?,?)", rule, pick(i, 1, "N", "L", "A"))

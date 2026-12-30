@@ -21,7 +21,7 @@ import (
 // Only these calls pass. Trivy needs inspect, history and export of images.
 // "signs" is not a call of Docker: the proxy answers it itself (see backdoors.go). The inventory needs the image list, the container list, the container configuration, the new programs in containers and
 // the volumes.
-var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|signs|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/(json|changes)|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
+var proxyAllowed = regexp.MustCompile(`^(/v[0-9.]+)?/(_ping|version|signs|ssh|volumes|system/df|images/json|containers/json|containers/[A-Za-z0-9][A-Za-z0-9_.-]*/(json|changes)|images/get|images/[A-Za-z0-9._:/@-]+/(json|get|history))$`)
 
 func proxyPermits(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -52,6 +52,10 @@ func RunProxy(ctx context.Context, upstream, listen, hostRoot string, mode os.Fi
 		}
 		if strings.HasSuffix(r.URL.Path, "/signs") {
 			serveSigns(w, r, hostRoot)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/ssh") {
+			serveSSH(w, hostRoot)
 			return
 		}
 		if _, p, ok := strings.Cut(r.URL.Path, "/containers/"); ok {

@@ -1298,6 +1298,42 @@ def test_services_of_a_host(open_page):
     expect(page.locator("main table")).to_have_count(0)
 
 
+def test_settings_of_a_host(open_page):
+    page = open_page("#/target/1")
+    page.get_by_role("link", name="3 settings of this host").click()
+    page.wait_for_selector("main .pager")
+    expect(page.locator("main tbody tr")).to_have_count(3)
+    page.locator('main [data-rule^="HST-004"]').first.click()
+    panel = page.locator("dialog[open]")
+    expect(panel).to_contain_text("Server setting")
+    expect(panel).to_contain_text("fs.protected_symlinks")
+    # An exception can be for only one of the settings.
+    expect(panel.locator("option", has_text="Only kernel.kptr_restrict")).to_have_count(1)
+    page = open_page("#/")
+    page.locator("#also").get_by_role("link", name="Server settings").click()
+    page.wait_for_selector("main .pager")
+    expect(page.locator("main tbody tr")).to_have_count(3)
+
+
+def test_issue_of_the_login(open_page):
+    page = open_page("#/hosts")
+    rate = lambda value: page.evaluate("""async (exposure) => (await fetch('/api/hosts/0/rating', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({exposure, weight: ''})})).status""", value)
+    assert rate("internet") == 200
+    try:
+        page.goto(page.url.split("#")[0] + "#/issues?kind=login")
+        row = page.locator("main tbody tr")
+        expect(row).to_have_count(1)
+        expect(row).to_contain_text("High")
+        row.locator("[data-rule]").click()
+        panel = page.locator("dialog[open]")
+        expect(panel.locator(".route.open li")).to_have_text([re.compile("Network"), "SSHservice on 22/tcp", re.compile("host$")])
+        expect(panel).to_contain_text("accepts passwords")
+        panel.get_by_role("link", name="1 setting of SSH").click()
+        page.wait_for_selector("main .pager")
+    finally:
+        rate("")
+
+
 def test_issue_with_a_decision(open_page):
     page = open_page("#/issues")
     row = page.locator('main tbody tr:has-text("shop-cache-1")')

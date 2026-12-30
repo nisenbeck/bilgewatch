@@ -51,9 +51,10 @@ const issueFindings = `WITH hit AS MATERIALIZED (SELECT f.id FROM rules r CROSS 
 
 // issueNumbers has one line for each target with such findings. The table x has the conditions, so that SQLite calculates
 // each one only one time for each finding.
-const issueNumbers = issueFindings + `,x AS MATERIALIZED (SELECT f.target_id,f.rule,f.first_seen,f.class='compromise' AND f.sev>=3 sign,
+const issueNumbers = issueFindings + `,x AS MATERIALIZED (SELECT f.target_id,f.rule,f.sev,f.first_seen,f.class='compromise' AND f.sev>=3 sign,
 		f.class='vuln' AND ` + urgent + ` urgent,f.class='vuln' AND ` + remote + ` remote,f.fixed<>'' fix,f.sev=4 worst,` + urgentAt + ` urgent_at,
-		f.class='secret' secret,` + control + ` control,f.rule='CTR-006' AND f.sev>=3 db
+		f.class='secret' secret,` + control + ` control,f.rule='CTR-006' AND f.sev>=3 db,
+		f.class='hardening' AND f.rule<>'HST-004' AND f.sev>=2 login
 		FROM hit CROSS JOIN findings f ON f.id=hit.id JOIN rules r ON r.id=f.rule)
 	SELECT target_id,COUNT(CASE WHEN sign THEN 1 END) signs,MIN(CASE WHEN sign THEN first_seen END) signs_at,
 	COUNT(DISTINCT CASE WHEN urgent AND remote THEN rule END) urgent,MIN(CASE WHEN urgent AND remote THEN urgent_at END) urgent_at,
@@ -61,7 +62,8 @@ const issueNumbers = issueFindings + `,x AS MATERIALIZED (SELECT f.target_id,f.r
 	COUNT(DISTINCT CASE WHEN worst AND fix AND remote THEN rule END) critical,MIN(CASE WHEN worst AND fix AND remote THEN first_seen END) critical_at,
 	COUNT(CASE WHEN secret THEN 1 END) secrets,MIN(CASE WHEN secret THEN first_seen END) secrets_at,
 	COUNT(CASE WHEN control THEN 1 END) control,MIN(CASE WHEN control THEN first_seen END) control_at,
-	COUNT(CASE WHEN db THEN 1 END) db,MIN(CASE WHEN db THEN first_seen END) db_at
+	COUNT(CASE WHEN db THEN 1 END) db,MIN(CASE WHEN db THEN first_seen END) db_at,
+	COUNT(CASE WHEN login THEN 1 END) login,MIN(CASE WHEN login THEN first_seen END) login_at,MAX(CASE WHEN login AND sev>=3 THEN 1 ELSE 0 END) root_login
 	FROM x GROUP BY target_id`
 
 func (a *App) issues(scope string) ([]issue, error) {
@@ -131,6 +133,27 @@ func (a *App) issues(scope string) ([]issue, error) {
 				"Install the package updates on the host. The page \"Missing updates\" shows them.",
 				evidence{plural(n, "urgent CVE") + " with a fix", id, map[string]string{"urgent": "1", "class": "vuln", "fix": "yes"}})
 		}
+	}
+	ports, err := a.sshPorts()
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range single {
+		id, host := i64(t["id"]), i64(t["host_id"])
+		found := numbers[id]
+		n := i64(found["login"])
+		if t["kind"] != "host" || n == 0 || ports[host] == "" || ratings[host].exposure != "internet" {
+			continue
+		}
+		sev := sevMedium // The rating "internet" adds one level.
+		if i64(found["root_login"]) == 1 {
+			sev = sevHigh
+		}
+		t["reach"] = "open"
+		add(t, "login", sev, i64(found["login_at"]), "An attacker can try passwords on the SSH server", "You rated the host as open to the internet, and its SSH server accepts passwords. Bilgewatch does not know the rules of a firewall.",
+			"Permit only a login with a key, or permit SSH only from your own network.", evidence{plural(n, "setting") + " of SSH", id, map[string]string{"class": "hardening"}})
+		x := &out[len(out)-1]
+		x.Service, x.Ports = "SSH", ports[host]
 	}
 	// A local port is only possibly open: a reverse proxy can publish it. The user can answer this for each container.
 	cons, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.project,t.exposed,COALESCE(i.id,0) image_id,
@@ -202,7 +225,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 }
 
 // issueKinds has the most dangerous kind first.
-var issueKinds = []string{"attack", "takeover", "entry", "service", "control", "secret", "database", "host", "eol"}
+var issueKinds = []string{"attack", "takeover", "entry", "service", "control", "secret", "database", "login", "host", "eol"}
 
 func plural(n int64, word string) string {
 	if n == 1 {
@@ -218,7 +241,7 @@ func (a *App) getIssues(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	near := map[int64]map[string][]neighbor{}
 	for i, x := range list {
-		if x.Reach == "" || x.Kind == "service" {
+		if x.Reach == "" || x.Kind == "service" || x.Kind == "login" {
 			continue
 		}
 		if near[x.HostID] == nil {

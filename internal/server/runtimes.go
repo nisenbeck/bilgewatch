@@ -379,6 +379,9 @@ func source(class, eco, rule string) string {
 	if rule == "IOC-002" {
 		return "system" // One of the two checks of a host can fail. The findings of the other must not change then.
 	}
+	if class == "hardening" {
+		return hardeningSource(rule)
+	}
 	if class == "vuln" && eco == ecoBinary {
 		return "runtime"
 	}

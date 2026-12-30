@@ -104,6 +104,28 @@ Two services of Bilgewatch also show here. `docker-proxy` needs the Docker socke
 
 The page Benchmark examines 24 more controls with the numbers of the CIS Docker Benchmark 1.6.0. The texts and severities are from Bilgewatch. The page does not examine Docker itself or the host, and it does not replace a certification.
 
+## Settings of a server
+
+These checks look for settings of a Debian or Ubuntu server that make an attack easier. The findings have the type "Server setting":
+
+| Rule | Check | Severity |
+|---|---|---|
+| HST-001 | SSH permits a login with a password, also through PAM | Medium |
+| HST-002 | Root can log in through SSH with a password. A login of root with a key is not a finding | High |
+| HST-003 | SSH permits users with an empty password | High |
+| HST-004 | A protection of the kernel is off: `fs.protected_hardlinks`, `fs.protected_symlinks`, `kernel.kptr_restrict`, `kernel.randomize_va_space` or `kernel.unprivileged_bpf_disabled` | Low |
+
+A setting of SSH that is only for some users or addresses, from a line with `Match`, has the severity Low. A second user with the ID 0 is a [sign of an attack](#signs-of-an-attack).
+
+If SSH permits passwords, has an open port, and you [rated the host](user-guide.md#rate-a-host) as open to the internet, Bilgewatch shows an issue.
+
+Some limits apply here:
+
+- The agent has no special rights. Some cloud providers write settings of SSH into a file that only root can read, for example `50-cloud-init.conf`. The host then shows that its SSH settings are not examined. This does not occur if an earlier file, for example `00-hardening.conf`, turns off `PasswordAuthentication` and `KbdInteractiveAuthentication`. On the server with Bilgewatch, `docker-proxy` can read these files.
+- Bilgewatch reads the files, not the SSH server that runs. It does not see options of the command line, or a change that the server did not load yet.
+- It does not examine which users can log in, and it cannot see if PAM asks for a second factor.
+- It does not examine a firewall or automatic updates.
+
 ## Secrets and settings
 
 Trivy looks for keys, tokens and passwords in images and directories, and for wrong settings, for example in a Dockerfile. This occurs on the server that has the image. For other servers, Bilgewatch gets only the location and the rule, not the secret.

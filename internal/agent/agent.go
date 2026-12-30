@@ -117,6 +117,7 @@ type Agent struct {
 	owners           map[string]string // The package of each unit
 	ownersAt         time.Time
 	servicesErr      string
+	hardeningErr     string
 }
 
 type sentState struct {
@@ -444,6 +445,7 @@ func (g *Agent) collect(ctx context.Context) (Report, error) {
 		rep.System = g.SystemFiles(ctx)
 		rep.Signs = g.hostSigns(ctx)
 		rep.Services = g.services(ctx)
+		rep.Hardening = g.hardening(ctx)
 	}
 	if _, err := os.Stat(g.Docker); err != nil && g.Spool == "" {
 		return rep, nil
@@ -896,6 +898,15 @@ func (g *Agent) show(ctx context.Context, out io.Writer) error {
 	}
 	if rep.Services != nil {
 		fmt.Fprintf(out, "  Services with a port: %d\n", len(rep.Services))
+	}
+	if h := rep.Hardening; h != nil {
+		fmt.Fprintf(out, "  Settings of SSH and the kernel that make an attack easier: %d\n", len(h.SSH)+len(h.Kernel))
+		if h.SSH == nil {
+			fmt.Fprintf(out, "    The settings of SSH are not examined. The agent must not read: %s\n", strings.Join(h.Unread, ", "))
+		}
+		if h.Kernel == nil {
+			fmt.Fprintln(out, "    The settings of the kernel are not examined.")
+		}
 	}
 	for _, p := range rep.Programs {
 		fmt.Fprintf(out, "  Program without a package: %s\n", p.Path)

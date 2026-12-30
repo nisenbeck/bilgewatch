@@ -60,7 +60,7 @@ const act = (f) => async (ev) => {
 const SEV = ['Unknown', 'Low', 'Medium', 'High', 'Critical'];
 const KEYS = ['critical', 'high', 'medium', 'low', 'unknown'];
 const KIND = { image: 'Local image', registry: 'Registry image', dir: 'Directory', host: 'Host', container: 'Container', candidate: 'Newer version' };
-const CLASS = { vuln: 'Vulnerability', secret: 'Secret', misconfig: 'Image or file setting', container: 'Container setting', compromise: 'Sign of an attack' };
+const CLASS = { vuln: 'Vulnerability', secret: 'Secret', misconfig: 'Image or file setting', container: 'Container setting', compromise: 'Sign of an attack', hardening: 'Server setting' };
 // How an attacker gets to a problem, from the CVSS data
 const newlyTag = () => tag('Newly urgent', 'acc', 'The finding is older, but it became urgent in the last 7 days');
 const VECTOR = { N: 'From other computers', A: 'From the same network', L: 'Only from a program on the system', P: 'Only with direct access to the device' };
@@ -297,6 +297,7 @@ async function dashboard() {
         line('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
         line('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
         line('Container settings', c.container, `${count(t.exposed, 'container')} open to the network`, link('findings', { class: 'container', group: 'none' })),
+        line('Server settings', c.hardening, 'SSH and the kernel of the hosts', link('findings', { class: 'hardening', group: 'none' })),
         line('Secrets', c.secrets, 'Keys and passwords in files', link('findings', { class: 'secret', group: 'none' })),
         line('New in 7 days', c.new, `${num(c.new_high)} critical or high`, link('findings', { state: 'new', group: 'none' })),
         line('Resolved in 7 days', s.resolved.n, 'After an update', link('findings', { state: 'resolved', group: 'none' })))))),
@@ -304,13 +305,13 @@ async function dashboard() {
   ];
 }
 // ---- Issues ----
-const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', service: 'Way into a service', control: 'Control of the host', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
+const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', service: 'Way into a service', control: 'Control of the host', login: 'Login with a password', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
 const evidenceLink = (e) => h('a', { href: Object.keys(e.query || {}).length ? inTarget(e.target_id, e.query) : '#/target/' + e.target_id, onclick: closeDrawer }, e.text);
 const evidenceList = (x) => x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)]);
-const aboutHost = (x) => ['host', 'service'].includes(x.kind);
+const aboutHost = (x) => ['host', 'service', 'login'].includes(x.kind);
 function issueRoute(x, vertical) {
   if (!x.reach) return null;
-  const steps = [['Network', 'other computers', x.reach], ...(x.kind === 'service' ? [[x.service, 'service on ' + x.ports], [x.target, 'host']] : [[x.target, 'container']])];
+  const steps = [['Network', 'other computers', x.reach], ...(['service', 'login'].includes(x.kind) ? [[x.service, 'service on ' + x.ports], [x.target, 'host']] : [[x.target, 'container']])];
   if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
   else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
   else if (x.onward?.length) steps.push([count(x.onward.length, 'more container'), 'in the same Docker network']);
@@ -394,6 +395,7 @@ async function report({ q }) {
 // The list has only a summary for each finding, so the text is general. The details have the commands.
 function nextStep(f) {
   if (f.class === 'compromise') return ['Examine it', 'Do not delete it yet'];
+  if (f.class === 'hardening') return ['Change the setting', 'The details show how'];
   if (f.fixable === 2) return ['Use the fix', f.fix_targets < f.targets ? `A fix for ${num(f.fix_targets)} of ${num(f.targets)} targets` : 'The details show how'];
   if (f.fixable) return ['Wait for a new image', 'Fixed upstream'];
   return f.no_source ? ['Change the release series', 'The fix is not in the sources'] : ['No fix yet', 'Wait, or remove the package'];
@@ -902,6 +904,7 @@ function overview(d, x) {
   if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1', class: 'vuln' }) }, `${count(c.urgent, 'CVE')} ${c.urgent === 1 ? 'has' : 'have'} known attacks or a high probability of an attack.`), c.urgent === 1 ? ' Correct it first.' : ' Correct these first.']);
   if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. ${t.origin === 'registry' ? 'The maker of this image must correct these. Pull a newer image when it is available.' : 'Pull a new base image and rebuild to correct these.'}`]);
   if (t.kind === 'container' && c.container) advice.push([true, h('a', { href: find({ class: 'container' }) }, `${count(c.container, 'setting')} of this container make${c.container === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
+  if (c.hardening) advice.push([false, h('a', { href: find({ class: 'hardening' }) }, `${count(c.hardening, 'setting')} of this host make${c.hardening === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
   if (x?.silent) advice.push([true, `The host sent its last report ${ago(x.last_report)}. Examine the agent on the host.`]);
   if (x?.new_kernel) advice.push([true, restartText(x)]);
   if (x && listProblem(x)) advice.push([false, listProblem(x), ' ', h('a', { href: x.old_agent ? '#/hosts' : find({ tab: 'updates' }) }, 'Show the command')]);
@@ -912,7 +915,7 @@ function overview(d, x) {
   const layers = d.layers.filter((l) => l.total).sort((a, b) => b.total - a.total).slice(0, 4), unit = marksOf(layers, 36), way = d.reach[0];
   return h('div', { class: 'cols' }, h('div', {},
     section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c), marks(c, marksOf([c], innerWidth < 800 ? 45 : 100)),
-      h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container and the programs in it. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`),
+      h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container and the programs in it. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs + c.hardening)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`),
       layers.length > 1 ? [h('div', { class: 'm' }, `The layers with the most findings. ${markText(unit)}.`), layers.map((l) => h('a', { class: 'layer few', href: find({ layer: l.diff_id }) }, h('span', { class: 'm' }, l.idx + 1), h('span', {}, d.base && l.idx < d.base.layers ? h('span', { class: 'm' }, `From the base image ${d.base.name}`) : null, h('span', { class: 'mono cmd', title: l.command }, cleanCmd(l.command) || 'No build instruction available')), marks(l, unit)))] : null),
     section('What to do', null, advice.length ? h('ol', { class: 'steps' }, advice.sort((a, b) => b[0] - a[0]).map(([b, ...x]) => h('li', { class: b ? 'now' : '' }, x))) : h('p', { class: 'm' }, c.total ? 'Bilgewatch knows no step for the open findings. Wait for a fix.' : 'No steps are necessary.')),
     d.upgrades.length ? section('Newer versions', null, upgradeCell(d.upgrades[0])) : null),
@@ -1191,8 +1194,8 @@ async function openRule(id, ctx = {}) {
   const where = h('select', { required: true }, places.length > 1 ? h('option', { value: '' }, 'Select where it applies') : null, places.map(only), ctx.target_id ? h('option', { value: ctx.target_id }, 'Only ' + (ctx.target || 'this target') + (ctx.host_id && ctx.kind !== 'host' ? ' on ' + hostName(ctx.host_id) : '')) : null, h('option', { value: '0' }, 'All targets'));
   const days = daysField();
   // An exception for all files would also hide the next attack, so the user must select it.
-  const files = r.class === 'compromise' ? [...new Set((ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id) : openF).map((f) => f.pkg))] : [];
-  const what = h('select', { required: true }, files.length > 1 && !ctx.pkg ? h('option', { value: '' }, 'Select a file or package') : null, files.map((p) => h('option', { value: p, selected: p === ctx.pkg }, 'Only ' + p)), h('option', { value: '*' }, 'All files and packages with this finding'));
+  const files = ['compromise', 'hardening'].includes(r.class) ? [...new Set((ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id) : openF).map((f) => f.pkg))] : [];
+  const what = h('select', { required: true }, files.length > 1 && !ctx.pkg ? h('option', { value: '' }, r.class === 'hardening' ? 'Select a setting' : 'Select a file or package') : null, files.map((p) => h('option', { value: p, selected: p === ctx.pkg }, 'Only ' + p)), h('option', { value: '*' }, r.class === 'hardening' ? 'All settings with this finding' : 'All files and packages with this finding'));
   // For one package, one exception can accept all its vulnerabilities, also the ones of the future.
   const packages = r.class === 'vuln' ? [...new Map((ctx.target_id ? openF.filter((f) => f.target_id === ctx.target_id && (!ctx.pkg || f.pkg === ctx.pkg)) : openF).filter((f) => f.pkg).map((f) => [f.pkg + ' ' + ignoreEco(f), f])).values()] : [];
   const cover = h('select', {}, h('option', { value: '' }, 'Only ' + r.id), packages.map((f, i) => h('option', { value: String(i) }, `All vulnerabilities of ${f.pkg}${f.location ? ` (${f.eco})` : ''}`)));
@@ -1228,7 +1231,7 @@ async function openRule(id, ctx = {}) {
     section(n ? `On ${count(n, 'target')}` : 'Targets', null, table([
       { h: 'Target', s: (f) => f.target, f: (f) => [h('a', { href: '#/target/' + f.target_id, onclick: closeDrawer }, f.target), h('div', {}, usage(f), f.ignore_id ? tag('Exception') : null)] },
       { h: 'Location', s: (f) => f.pkg || f.location, f: (f) => [f.pkg ? h('b', {}, f.pkg) : null, h('div', { class: 'm' }, f.location), h('div', { class: 'm' }, f.message), f.layer_command ? h('div', { class: 'm mono', title: f.layer_command }, `Layer ${f.layer_idx + 1}: ${cut(cleanCmd(f.layer_command), 90)}`) : null] },
-      { h: 'Version', s: (f) => f.installed, f: (f) => r.class === 'compromise' ? f.installed || '–' : f.pkg ? [h('span', { class: 'mono' }, f.installed), f.fixed ? h('div', { class: 'mono' }, '→ ' + f.fixed) : h('div', { class: 'm' }, (f.status === 'affected' ? 'no fix' : f.status || 'no fix').replaceAll('_', ' '))] : '–' },
+      { h: 'Version', s: (f) => f.installed, f: (f) => ['compromise', 'hardening'].includes(r.class) ? f.installed || '–' : f.pkg ? [h('span', { class: 'mono' }, f.installed), f.fixed ? h('div', { class: 'mono' }, '→ ' + f.fixed) : h('div', { class: 'm' }, (f.status === 'affected' ? 'no fix' : f.status || 'no fix').replaceAll('_', ' '))] : '–' },
     ], r.findings, { empty: 'No target has this finding now.' }), r.findings.length === 500 ? h('p', { class: 'm' }, 'There are more. This list shows the first 500 entries.') : null),
     section('Facts', null, h('dl', {}, [r.cvss ? ['CVSS', r.cvss.toFixed(1)] : null, r.epss ? ['EPSS', `${pct(r.epss)} probability of an attack in 30 days`] : null, VECTOR[r.vector] ? ['Attack', VECTOR[r.vector]] : null, r.cwe ? ['Weakness', r.cwe] : null, r.published ? ['Published', day(r.published)] : null, mine.some((f) => f.urgent_at) ? ['Urgent since', day(Math.min(...mine.map((f) => f.urgent_at || Infinity)))] : null].filter(Boolean).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       r.description ? h('p', { class: 'desc' }, r.description) : null, openF.length ? aiText : null,

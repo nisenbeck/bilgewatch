@@ -142,6 +142,10 @@ func uiData(a *App) error {
 	add(exec("INSERT INTO rules(id,class,title,description,resolution) VALUES('IOC-001','compromise','A program in the container is not in its image','Somebody added it.','Examine it.')"))
 	add(finding(10, "compromise", "IOC-001", "/usr/local/bin/tool", "", "", "", 2, "", "", n-30*day, 0))
 	add(finding(10, "compromise", "IOC-001", "/tmp/.x/miner", "", "", "", 3, "", "", n-30*day, 0))
+	add(exec("INSERT INTO rules(id,class,title,description,resolution) VALUES('HST-001','hardening','SSH permits a login with a password','Attackers try usual passwords.','Permit only keys.'),('HST-004','hardening','A protection of the kernel is off','It makes attacks more difficult.','Set the good value.')"))
+	add(finding(1, "hardening", "HST-001", "PasswordAuthentication", "", "", "", 2, "", "", n-30*day, 0))
+	add(finding(1, "hardening", "HST-004", "kernel.kptr_restrict", "", "", "", 1, "", "", n-30*day, 0))
+	add(finding(1, "hardening", "HST-004", "fs.protected_symlinks", "", "", "", 1, "", "", n-30*day, 0))
 	for _, t := range []int{1, 2, 4, 5} {
 		for i, p := range []string{"openssl", "zlib", "curl", "bash"} {
 			add(exec("INSERT INTO packages VALUES(?,?,'3.0.1','debian','','MIT',?,?)", t, p, []string{"b1", ""}[min(1, t%2)], []string{p, p, p, ""}[i]))
