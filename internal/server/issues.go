@@ -24,8 +24,10 @@ type issue struct {
 	Project  string     `json:"project"`
 	Reach    string     `json:"reach"` // "open", "maybe", or empty if the issue is not about a container
 	Since    int64      `json:"since"`
-	Onward   []neighbor `json:"onward"` // What an attacker can connect to from this container.
-	Rating   string     `json:"rating"` // Why the rating of the host changed the severity.
+	Onward   []neighbor `json:"onward"`  // What an attacker can connect to from this container.
+	Service  string     `json:"service"` // The package of the service on a host
+	Ports    string     `json:"ports"`   // The open ports of this service
+	Rating   string     `json:"rating"`  // Why the rating of the host changed the severity.
 	Evidence []evidence `json:"evidence"`
 }
 
@@ -68,7 +70,34 @@ func (a *App) issues(scope string) ([]issue, error) {
 		project, _ := t["project"].(string)
 		reach, _ := t["reach"].(string)
 		sev, rating := ratings[i64(t["host_id"])].rate(kind, sev)
-		out = append(out, issue{fmt.Sprintf("%s-%d", kind, id), kind, sev, title, text, next, id, name, i64(t["host_id"]), project, reach, since, nil, rating, ev})
+		out = append(out, issue{fmt.Sprintf("%s-%d", kind, id), kind, sev, title, text, next, id, name, i64(t["host_id"]), project, reach, since, nil, "", "", rating, ev})
+	}
+	services, err := a.exposedServices(scope)
+	if err != nil {
+		return nil, err
+	}
+	inService := map[int64]map[string]bool{} // The urgent CVEs with a fix that already have an issue of their service
+	for _, s := range services {
+		what, n, since, sev, q := "urgent CVE", len(s.urgent), s.urgentAt, sevCritical, map[string]string{"urgent": "1", "class": "vuln", "from": "network", "pkg": s.pkg}
+		if n == 0 {
+			what, n, since, sev, q = "critical CVE", len(s.critical), s.criticalAt, sevHigh, map[string]string{"sev": "4", "class": "vuln", "fix": "yes", "from": "network", "pkg": s.pkg}
+		}
+		next := "Install the package updates on the host, then restart the service."
+		if len(s.fixed) == 0 {
+			next = "There is no fix yet. Permit access only from your own network, or stop the service if nobody uses it."
+		}
+		add(map[string]any{"id": s.target, "name": s.name, "host_id": s.host, "reach": "open"}, "service", sev, since, "An attacker can get into a service of the host",
+			"The service has an open port, and its package has a dangerous vulnerability. Bilgewatch does not know the rules of a firewall.", next, evidence{plural(int64(n), what) + " in " + s.pkg, s.target, q})
+		x := &out[len(out)-1]
+		x.ID, x.Service, x.Ports = x.ID+"-"+s.pkg, s.pkg, s.ports
+		if inService[s.target] == nil {
+			inService[s.target] = map[string]bool{}
+		}
+		for _, rule := range s.urgent {
+			if slices.Contains(s.fixed, rule) {
+				inService[s.target][rule] = true
+			}
+		}
 	}
 	for _, t := range single {
 		id := i64(t["id"])
@@ -77,7 +106,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 				"Examine the signs before you change anything. Do not delete the files, because they are evidence.",
 				evidence{plural(n, "sign") + " of an attack", id, map[string]string{"class": "compromise", "sev": "4,3"}})
 		}
-		if n := i64(t["urgent_fix"]); n > 0 && t["kind"] == "host" {
+		if n := i64(t["urgent_fix"]); n > int64(len(inService[id])) && t["kind"] == "host" {
 			add(t, "host", sevHigh, i64(t["urgent_fix_at"]), "The host has urgent vulnerabilities with a fix", "Attackers use these vulnerabilities, or an attack is probable. The packages are on the host, not in a container.",
 				"Install the package updates on the host. The page \"Missing updates\" shows them.",
 				evidence{plural(n, "urgent CVE") + " with a fix", id, map[string]string{"urgent": "1", "class": "vuln", "fix": "yes"}})
@@ -147,13 +176,13 @@ func (a *App) issues(scope string) ([]issue, error) {
 		}
 	}
 	slices.SortFunc(out, func(x, y issue) int {
-		return cmp.Or(cmp.Compare(y.Sev, x.Sev), slices.Index(issueKinds, x.Kind)-slices.Index(issueKinds, y.Kind), strings.Compare(x.Target, y.Target), cmp.Compare(x.TargetID, y.TargetID))
+		return cmp.Or(cmp.Compare(y.Sev, x.Sev), slices.Index(issueKinds, x.Kind)-slices.Index(issueKinds, y.Kind), strings.Compare(x.Target, y.Target), cmp.Compare(x.TargetID, y.TargetID), strings.Compare(x.ID, y.ID))
 	})
 	return out, nil
 }
 
 // issueKinds has the most dangerous kind first.
-var issueKinds = []string{"attack", "takeover", "entry", "control", "secret", "database", "host", "eol"}
+var issueKinds = []string{"attack", "takeover", "entry", "service", "control", "secret", "database", "host", "eol"}
 
 func plural(n int64, word string) string {
 	if n == 1 {
@@ -169,7 +198,7 @@ func (a *App) getIssues(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	near := map[int64]map[string][]neighbor{}
 	for i, x := range list {
-		if x.Reach == "" {
+		if x.Reach == "" || x.Kind == "service" {
 			continue
 		}
 		if near[x.HostID] == nil {

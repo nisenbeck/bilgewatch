@@ -264,7 +264,7 @@ Nice=10
 IOSchedulingClass=idle
 MemoryMax=4G
 TasksMax=256
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 ` + unitLimits,
 		// Root is necessary for the socket of Docker, but this service has no network and no other rights.
 		"-docker.service": `[Unit]

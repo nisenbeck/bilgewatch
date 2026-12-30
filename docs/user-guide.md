@@ -38,10 +38,12 @@ A finding is one problem. An issue combines findings into a possible path for an
 | Open container with a dangerous CVE and control of the host | Critical |
 | Open container with an urgent CVE | Critical |
 | Open container with a critical CVE that has a fix | High |
+| Service of a host with an open port and an urgent CVE | Critical |
+| Service of a host with an open port and a critical CVE that has a fix | High |
 | Open container with control of the host, without a dangerous CVE | High |
 | Open container with secrets in its image | High |
 | Database or administration port that is open to the network | High |
-| Host with urgent CVEs for which an update is available | High |
+| Host with other urgent CVEs for which an update is available | High |
 | Open container with software without support | Medium |
 
 "Dangerous" means an urgent CVE, or a critical CVE with a fix. "Open" means that other computers can connect to a port of the container. If the port is open only on the server itself, a reverse proxy could publish it. The severity is then one level lower. The issue goes away if you mark the container as internal.
@@ -61,7 +63,7 @@ On the page Hosts, you can tell who can connect to a server and how important it
 | Important | One level higher |
 | Not important | One level lower |
 | Only own network | One level lower |
-| Open to the internet | One level higher, but only for the issues of the server itself, not of its containers |
+| Open to the internet | One level higher, but only for the issues of the server itself and its services, not of its containers |
 
 Signs of an attack always stay critical.
 
@@ -82,7 +84,7 @@ The details of a CVE show through which container an attacker can get to the pac
 
 Bilgewatch does not read the rules of your reverse proxy. For this reason, you can set each container to public or internal. You find this setting in the details of a CVE and on the page of the container.
 
-Bilgewatch does not know if the program in the container really uses the package. It shows no path for packages on a host, because it does not know the open services of the host.
+Bilgewatch does not know if the program in the container really uses the package. For a package on a host, it shows the open port of the service from this package. It does not know the rules of a firewall. [Detection](detection.md#services-of-a-server) has the limits.
 
 ## Actions
 

@@ -33,7 +33,7 @@ func RunLocal(ctx context.Context, run scan.Runner, scanDir, root, spool string)
 			log.Printf("local agent: %v", err)
 		}
 	}
-	g := &Agent{Run: run, Spool: spool, ScanDir: scanDir, Root: root, Pause: time.Second}
+	g := &Agent{Run: run, Spool: spool, ScanDir: scanDir, Root: root, Ports: portsSocket, Pause: time.Second}
 	alive(g)
 	last := ""
 	for {

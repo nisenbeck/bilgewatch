@@ -43,6 +43,8 @@ type Report struct {
 	System *Integrity `json:"system,omitempty"` // Files that are different from their package
 	Signs  []Sign     `json:"signs,omitzero"`   // Empty: nothing found. Missing: not examined.
 
+	Services []Service `json:"services,omitzero"` // Services that wait for connections. Missing: not examined.
+
 	Docker      bool              `json:"docker"`
 	DockerError string            `json:"docker_error,omitempty"`
 	Inventory   *docker.Inventory `json:"inventory,omitempty"` // Empty if there is no Docker, or if it does not answer.
@@ -163,7 +165,7 @@ func (r *Report) Check(local bool) error {
 	if err := checkPrograms(r.Programs); err != nil {
 		return err
 	}
-	if err := errors.Join(r.System.Check(), CheckSigns(r.Signs)); err != nil {
+	if err := errors.Join(r.System.Check(), CheckSigns(r.Signs), checkServices(r.Services)); err != nil {
 		return err
 	}
 	if len(r.Failed) > MaxTargets {

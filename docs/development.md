@@ -28,7 +28,7 @@ flowchart LR
     agent --> docker[docker]
 ```
 
-All containers start the same program with a different command: `serve`, `local-agent`, `socket-proxy`, `agent-ingest` or `backup-keeper`.
+All containers start the same program with a different command: `serve`, `local-agent`, `socket-proxy`, `host-ports`, `agent-ingest` or `backup-keeper`.
 
 ## Build
 

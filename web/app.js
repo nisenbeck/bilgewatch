@@ -286,18 +286,19 @@ async function dashboard() {
   ];
 }
 // ---- Issues ----
-const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', control: 'Control of the host', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
+const ISSUE = { attack: 'Sign of an attack', takeover: 'Way to the host', entry: 'Way into a container', service: 'Way into a service', control: 'Control of the host', secret: 'Secret in reach', database: 'Open database port', host: 'Host updates', eol: 'No support' };
 const evidenceLink = (e) => h('a', { href: Object.keys(e.query || {}).length ? inTarget(e.target_id, e.query) : '#/target/' + e.target_id, onclick: closeDrawer }, e.text);
 const evidenceList = (x) => x.evidence.map((e, i) => [i ? ', ' : '', evidenceLink(e)]);
+const aboutHost = (x) => ['host', 'service'].includes(x.kind);
 function issueRoute(x, vertical) {
   if (!x.reach) return null;
-  const steps = [['Network', 'other computers', x.reach], [x.target, 'container']];
+  const steps = [['Network', 'other computers', x.reach], ...(x.kind === 'service' ? [[x.service, 'service on ' + x.ports], [x.target, 'host']] : [[x.target, 'container']])];
   if (['takeover', 'control'].includes(x.kind)) steps.push([hostName(x.host_id), 'full control of the host']);
   else if (x.kind === 'secret') steps.push(['Secrets', 'keys and passwords']);
   else if (x.onward?.length) steps.push([count(x.onward.length, 'more container'), 'in the same Docker network']);
   return h('ol', { class: `route ${x.reach}${vertical || innerWidth < 800 ? ' v' : ''}` }, steps.map(([a, b, c]) => h('li', { class: c }, h('b', {}, a), h('span', { class: 'm' }, b))));
 }
-const issuePlace = (x) => h('p', {}, h('a', { href: '#/target/' + x.target_id, onclick: closeDrawer }, x.target), ' ', x.kind === 'host' ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x), onclick: closeDrawer }, x.project)) : null);
+const issuePlace = (x) => h('p', {}, h('a', { href: '#/target/' + x.target_id, onclick: closeDrawer }, x.target), ' ', aboutHost(x) ? null : hostTag(x), x.project ? h('span', { class: 'm' }, ' Project ', h('a', { href: projectLink(x), onclick: closeDrawer }, x.project)) : null);
 // The path has less space in the details than on a page.
 const issueBody = (x, vertical) => [issueRoute(x, vertical), h('p', {}, x.text), x.onward?.length ? h('p', {}, `From there, an attacker can connect to ${pkgs(x.onward.map((o) => o.name).join(','))}, because they use the same Docker network (${[...new Set(x.onward.map((o) => o.network))].join(', ')}).`) : null,
   x.rating ? h('p', { class: 'm' }, x.rating) : null, h('p', {}, h('b', {}, 'Next step: '), x.next)];
@@ -316,7 +317,7 @@ function openIssue(x) {
 }
 const issueTable = (list, opt) => table([
   { h: 'Severity', w: '104px', desc: 1, s: (x) => x.sev, f: (x) => sev(x.sev) },
-  { h: 'Where', w: '30%', s: (x) => x.target, f: (x) => [h('b', {}, x.target), h('div', {}, x.kind === 'host' ? null : hostTag(x), x.reach === 'maybe' ? tag('Possibly open') : null)] },
+  { h: 'Where', w: '30%', s: (x) => x.target, f: (x) => [h('b', {}, x.target), h('div', {}, aboutHost(x) ? null : hostTag(x), x.reach === 'maybe' ? tag('Possibly open') : null)] },
   { h: 'Issue', s: (x) => x.title, f: (x) => [h('a', { 'data-rule': 'issue ' + x.id, href: location.hash || '#/', onclick: (e) => { e.preventDefault(); openIssue(x); } }, x.title), h('div', { class: 'm' }, x.evidence.map((e) => e.text).join(', '))] },
 ], list, { fixed: 'slim', click: openIssue, empty: 'No issues. No combination of the open findings gives an attacker a known way in.', ...opt });
 async function issues({ q }) {
@@ -812,13 +813,14 @@ async function targetPage({ id, q }) {
   const d = await api('targets/' + id), t = d.target, c = d.counts, tab = q.get('tab') || 'overview';
   const isImage = ['image', 'registry', 'candidate'].includes(t.kind), isContainer = t.kind === 'container';
   const onMap = !!(t.present && t.enabled) && t.kind !== 'candidate', gone = !t.present && t.kind !== 'candidate';
-  const tabs = [['overview', 'Overview'], ['findings', `Findings (${num(c.total)})`], !isContainer && ['packages', `Packages (${num(t.pkg_count)})`], isImage && ['layers', `Layers (${d.layers.length})`], t.kind === 'host' && ['updates', 'Updates'], ['scans', 'Scan history']].filter(Boolean);
+  const tabs = [['overview', 'Overview'], ['findings', `Findings (${num(c.total)})`], !isContainer && ['packages', `Packages (${num(t.pkg_count)})`], isImage && ['layers', `Layers (${d.layers.length})`], t.kind === 'host' && ['updates', 'Updates'], t.kind === 'host' && ['services', d.services ? `Services (${num(d.services.length)})` : 'Services'], ['scans', 'Scan history']].filter(Boolean);
   const reload = () => render();
   let content;
   if (tab === 'findings') content = await findingsList(q, { target: id }, onMap);
   else if (tab === 'packages') content = await packageList(q, id, d.ecosystems, onMap);
   else if (tab === 'layers') content = layersTab(d);
   else if (tab === 'updates') content = await hostUpdates(t.host_id, q);
+  else if (tab === 'services') content = servicesTab(d);
   else if (tab === 'scans') content = h('div', { class: 'card' }, scanTable(d.scans));
   else content = overview(d, t.kind === 'host' ? (await api('updates')).find((x) => x.id === t.host_id) : null);
   return [
@@ -1005,7 +1007,7 @@ function forAI(r, list) {
       t.kind === 'registry' ? null : ['Server', code(hostName(t.host_id)) + (t.host_id ? '' : ' (Bilgewatch also runs there)')], ['Operating system', code(t.os)], ['Image', t.kind === 'container' && code(t.image_name)],
       ['Compose project', t.project && [code(t.project), t.service && 'service ' + code(t.service), t.workdir && 'folder ' + code(t.workdir)].filter(Boolean).join(', ')],
       ['Containers with this image', users.slice(0, 20).map((c) => `${code(c.name)} (${code(c.state, 20)})`).join(', ')],
-      ['Origin', t.kind === 'image' && { local: 'built on this server', registry: 'from a registry' }[t.origin]], ['Newer image for this tag', t.update_state === 'available' && 'yes'], ['Open to the network', t.exposed && 'yes'],
+      ['Origin', t.kind === 'image' && { local: 'built on this server', registry: 'from a registry' }[t.origin]], ['Newer image for this tag', t.update_state === 'available' && 'yes'], ['Open to the network', t.exposed && 'yes'], ['Service of this package', t.ports && 'open ports ' + code(t.ports)],
     ].filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`);
     const items = fs.slice(0, max).map((f) => '  - ' + [code(f.pkg), f.installed && 'installed ' + code(f.installed), r.class === 'vuln' && (f.fixed ? 'fixed in ' + code(f.fixed) : 'no fix that you can install' + (f.status && f.status !== 'affected' ? ` (${code(f.status)})` : '')), f.location && 'in ' + code(f.location), f.message && code(f.message), f.layer_command && 'from the build step ' + code(cleanCmd(f.layer_command), 200)].filter(Boolean).join(', '));
     return `### ${what} ${code(t.target)}\n\n${facts.join('\n')}\n- Affected:\n${items.join('\n')}${fs.length > max ? `\n  - and ${fs.length - max} more` : ''}`;
@@ -1049,7 +1051,7 @@ async function issueForAI(x) {
     const line = (f) => '- ' + [code(f.rule), code(f.title), f.pkg && code(f.pkg), f.installed && 'installed ' + code(f.installed), f.class === 'vuln' && (f.fixed ? 'fixed in ' + code(f.fixed) : 'no fix that you can install'), f.location && 'in ' + code(f.location), f.message && code(f.message)].filter(Boolean).join(', ');
     return `### ${oneLine(e.text)}, on ${code(r.items[0]?.target || x.target)}\n\n${r.items.map(line).join('\n')}${r.total.n > r.items.length ? `\n- and ${r.total.n - r.items.length} more` : ''}`;
   }));
-  const facts = [['Severity', SEV[x.sev]], ['Server', code(hostName(x.host_id))], [x.kind === 'host' ? 'Host' : 'Target', code(x.target)], ['Compose project', code(x.project)],
+  const facts = [['Severity', SEV[x.sev]], ['Server', code(hostName(x.host_id))], [aboutHost(x) ? 'Host' : 'Target', code(x.target)], ['Service', x.service && `${code(x.service)}, open ports ${code(x.ports)}`], ['Compose project', code(x.project)],
     ['Way in', { open: 'open to the network', maybe: 'a port on the server only, but a reverse proxy can publish it' }[x.reach]], ['Containers in the same Docker network', (x.onward || []).map((o) => code(o.name)).join(', ')]].filter(([, v]) => v);
   return `${aiTask('Security issue', 'issue', x.kind === 'attack')}
 ## Issue: ${x.title}
@@ -1116,7 +1118,11 @@ const closeDrawer = () => { if ($('drawer').open) $('drawer').close(); };
 function ruleRoute(r, list, again) {
   if (!['vuln', 'container'].includes(r.class) || !list.length) return null;
   const c = r.containers.find((x) => list.some((f) => f.target_id === x.target_id)), f = list.find((x) => x.target_id === c?.target_id);
-  if (!c) return section('How an attacker gets there', null, h('p', { class: 'm' }, list.some((x) => ['host', 'dir'].includes(x.kind)) ? 'The package is on a host and not in a container. Bilgewatch does not know which programs of a host other computers can open.' : 'No container uses the affected images, so there is no path now.'));
+  const service = list.find((x) => x.ports);
+  if (!c && service) return section('How an attacker gets there', null, h('ol', { class: 'route open' + (innerWidth < 800 ? ' v' : '') }, [['Network', 'other computers', 'open'], [h('a', { href: link('target/' + service.target_id, { tab: 'services' }), onclick: closeDrawer }, service.target), 'service on ' + service.ports], [service.pkg + ' ' + service.installed, service.fixed ? 'fixed in ' + service.fixed : 'no fix']].map(([a, b, x]) => h('li', { class: x }, h('b', {}, a), h('span', { class: 'm' }, b)))),
+    h('p', { class: 'm' }, 'A service from this package has an open port. Bilgewatch does not know the rules of a firewall.'), ['L', 'P'].includes(r.vector) ? h('p', {}, 'This problem alone gives no way in. An attacker must already run a program on the host.') : null);
+  if (!c && list.length && list.every((x) => x.kind === 'host' && x.services_known)) return section('How an attacker gets there', null, h('p', { class: 'm' }, 'No service from this package has an open port. A different service can still use the package, for example as a library.'));
+  if (!c) return section('How an attacker gets there', null, h('p', { class: 'm' }, list.some((x) => ['host', 'dir'].includes(x.kind)) ? 'The package is on a host and not in a container. Bilgewatch does not know the open services of each of these hosts.' : 'No container uses the affected images, so there is no path now.'));
   const end = r.class === 'container' ? ['Setting', r.title] : [f.pkg + ' ' + f.installed, f.fixed ? 'fixed in ' + f.fixed : 'no fix'];
   return section(c.exposed ? 'How an attacker gets there' : 'How an attacker could get there', null, routeOf(c, [...(f.kind === 'image' ? [[h('a', { href: '#/target/' + f.target_id, onclick: closeDrawer }, f.target), 'image']] : []), end], new Set(r.containers.filter((x) => list.some((y) => y.target_id === x.target_id)).map((x) => x.id)).size, false, again),
     ['L', 'P'].includes(r.vector) ? h('p', {}, 'This problem alone gives no way in. An attacker must already run a program in the container, for example through a different vulnerability.') : null,
@@ -1338,6 +1344,17 @@ async function updates() {
       { h: 'Package lists', c: 'nw', desc: 1, s: (x) => x.list?.time || null, f: (x) => x.list ? ago(x.list.time) : '–' },
     ], hosts, { id: 'update-hosts' })),
     updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), sourceTable(hosts), orphanTable(hosts), programTable(hosts)];
+}
+function servicesTab(d) {
+  if (!d.services) return h('div', { class: 'note' }, 'Bilgewatch did not examine the services of this host. ', d.target.host_id ? 'Update the agent. If this does not help, the log of the agent tells the reason.' : 'Use the current Compose file: the container "host-ports" reads the open ports. If it is already there, its log tells the reason.');
+  const open = (s) => s.open ? tag('Open to network', 'bad', 'The service accepts connections from other computers. Bilgewatch does not know the rules of a firewall.') : tag('Only this server');
+  return [h('p', { class: 'm' }, 'These programs wait for connections. If a package has a dangerous vulnerability and an open port, there is an issue. The ports of containers are on the pages of the containers.'),
+    h('div', { class: 'card' }, table([
+      { h: 'Port', c: 'nw', s: (s) => s.port, f: (s) => h('b', {}, `${s.port}/${s.proto}`) },
+      { h: 'Access', s: (s) => s.open ? 0 : 1, f: open },
+      { h: 'Service', s: (s) => s.unit, f: (s) => s.unit === 'container' ? 'A container in the network of the host' : s.unit || h('span', { class: 'm' }, 'Not known, for example a program of a user') },
+      { h: 'Package', s: (s) => s.package, f: (s) => s.package ? h('a', { href: link('target/' + d.target.id, { tab: 'packages', q: s.package }) }, s.package) : '–' },
+    ], d.services, { id: 'services', empty: 'No program waits for connections.' }))];
 }
 function hostAdvice(t, x, fixable) {
   const n = waiting(x).length, held = x.list.items.length - n, o = (x.list.orphans || []).length, to = link('target/' + t.id, { tab: 'updates' }), be = (k) => k === 1 ? 'is' : 'are';

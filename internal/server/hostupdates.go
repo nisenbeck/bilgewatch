@@ -153,12 +153,14 @@ type hostUpdates struct {
 	NoPackages bool `json:"no_packages"`
 
 	Volumes *docker.UnusedVolumes `json:"volumes"`
+
+	Services []agent.Service `json:"services,omitzero"` // Missing: not examined
 }
 
 func (a *App) updatesFile(id int64) string { return filepath.Join(a.hostDir(id), "updates.json") }
 
 func (a *App) keepUpdates(id int64, rep agent.Report) error {
-	u := hostUpdates{Token: rep.Token, Kernel: rep.Kernel, NewKernel: newerKernel(rep), List: rep.Updates, Programs: rep.Programs, NoPackages: !rep.HasPackages()}
+	u := hostUpdates{Token: rep.Token, Kernel: rep.Kernel, NewKernel: newerKernel(rep), List: rep.Updates, Programs: rep.Programs, NoPackages: !rep.HasPackages(), Services: rep.Services}
 	if rep.Inventory != nil {
 		u.Volumes = rep.Inventory.Volumes
 	}

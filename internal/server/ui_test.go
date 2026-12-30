@@ -172,6 +172,7 @@ func uiData(a *App) error {
 	add(exec("INSERT INTO hosts(id,name,hostname,state,token,ip,last_ip,os,kernel,version,code_by,enrolled_at,accepted_by,accepted_at,last_report) VALUES(4,'shop','shop','active','t4','192.0.2.11','192.0.2.11','Debian GNU/Linux 13 (trixie)','6.12.1-amd64',?3||'-a-b','nico',?1,'nico',?1,?2)", n-day, n-60, agent.Protocol))
 	add(exec("INSERT INTO hosts(id,name,hostname,token,ip,last_ip,os,kernel,code_by,enrolled_at,last_report) VALUES(3,'db1','db1','t3','192.0.2.9','192.0.2.9','Debian GNU/Linux 12 (bookworm)','6.1.0-30-amd64','nico',?1,?1)", n-120))
 	add(exec("INSERT INTO targets(id,kind,name,host_id,os,in_use,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES(21,'host','web1',1,'debian 13',1,?1,?1,?1,412,'vuln'),(22,'host','mail',2,'ubuntu 24.04',1,?1,?1,?1,633,'vuln')", n-5*day))
+	add(exec("INSERT INTO packages VALUES(21,'openssl','3.5.1','debian','','Apache-2.0','','openssl')"))
 	// The host web1 has Docker, and a project and an image with the same names as this server.
 	add(exec("UPDATE hosts SET docker=1,version=?,dangling=3,dangling_size=900000000 WHERE id=1", agent.Version()))
 	add(exec(`INSERT INTO targets(id,kind,name,host_id,os,image_id,sbom_id,image_name,project,service,workdir,wanted_image,diff_ids,containers,running,in_use,update_state,origin,size,created,first_seen,last_seen,last_scan_at,pkg_count,sources) VALUES
@@ -205,7 +206,9 @@ func uiData(a *App) error {
 		{Time: n - 9*day, Items: []agent.AptUpdate{{Name: "docker-ce", Installed: "5:28.0.1-1~debian.13~trixie", Version: "5:29.1.3-1~debian.13~trixie", Held: true}, {Name: "openssl", Installed: "3.5.1-1", Version: "3.5.2-1~deb13u1", Security: true}}, Orphans: []agent.Orphan{{Name: "libssl1.1", Version: "1.1.1w-0+deb11u1"}}, Sources: []agent.Repository{{Site: "deb.debian.org", Suite: "trixie", Label: "Debian", Signed: n - 34*day, Seen: n - 9*day}, {Site: "download.example.org", Suite: "trixie", Label: "Docker CE", Signed: n - 40*day, Seen: n - 30*day, Late: true}}},
 	} {
 		add(os.MkdirAll(a.hostDir(int64(id)), 0o700))
-		add(a.keepUpdates(int64(id), agent.Report{Token: []string{"", "t1"}[id], Updates: l, Inventory: &docker.Inventory{Volumes: volumes[id]}, Kernel: "6.12.1-amd64",
+		services := [][]agent.Service{{{Proto: "tcp", Port: 22, Open: true, Unit: "ssh.service", Package: "openssh-server"}, {Proto: "tcp", Port: 9100, Open: true, Unit: "container"}, {Proto: "tcp", Port: 8000, Open: true}, {Proto: "tcp", Port: 5432, Unit: "postgresql@17-main.service", Package: "postgresql-17"}},
+			{{Proto: "tcp", Port: 443, Open: true, Unit: "tunnel.service", Package: "openssl"}, {Proto: "tcp", Port: 80, Open: true, Unit: "tunnel.service", Package: "openssl"}}}[id]
+		add(a.keepUpdates(int64(id), agent.Report{Services: services, Token: []string{"", "t1"}[id], Updates: l, Inventory: &docker.Inventory{Volumes: volumes[id]}, Kernel: "6.12.1-amd64",
 			Programs: [][]agent.Program{{{Path: "/usr/local/bin/cup", Time: n - 30*day}}, {{Path: "/usr/local/bin/caddy", Time: n - 90*day, Module: "example.org/caddy", Version: "v2.9.1"}, {Path: "/opt/tool/tool", Time: n}, {Path: "/snap/lxd", Time: n, Version: "5.21.4"}}}[id],
 			Files:    map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
 	}

@@ -71,6 +71,21 @@ Some limits apply here:
 - Bilgewatch does not find services that still use an old library after an update.
 - Ubuntu gives some updates to a part of the computers first. They show after they are available to all.
 
+## Services of a server
+
+The agent asks the kernel which programs wait for connections. It finds the service of systemd and the package of each program. The page of a host shows them in the tab "Services".
+
+If a package has an open port and a dangerous vulnerability, Bilgewatch shows an [issue](user-guide.md#issues). The vulnerability must be in the same source package as the service, and an attacker must be able to use it through the network.
+
+Some limits apply here:
+
+- Bilgewatch does not know the rules of a firewall. "Open to network" means that the service accepts connections on an address that is not only for the server itself.
+- A vulnerability in a library, for example OpenSSL, does not count for the services that use the library.
+- For programs without a service of systemd, for example in the session of a user, only the port shows.
+- UDP ports from 32768 are not in the list, because programs use them for a short time to ask other computers.
+- The ports of containers are on the pages of the containers. The list has only the ports of containers that use the network of the server.
+- The server must use version 2 of the control groups. This is the standard in all supported versions of Debian and Ubuntu.
+
 ## Containers
 
 Bilgewatch examines the settings of all containers:
@@ -122,7 +137,7 @@ If you think that an attack occurred, do not delete the files. They are evidence
 
 Bilgewatch is not an EDR system:
 
-- It sees files, with a delay of up to one day. It does not see processes, network connections or attacks that stay in the memory.
+- It sees files, with a delay of up to one day. It sees open ports, but not processes, network connections or attacks that stay in the memory.
 - In containers, it does not see volumes, tmpfs or scripts without the right to execute, for example PHP web shells.
 - On servers, it does not see SSH keys, personal crontabs, programs in `/home` and `/root`, or scripts without a package.
 - An attacker with root rights can change the checksums or the agent itself.

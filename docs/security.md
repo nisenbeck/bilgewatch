@@ -16,7 +16,8 @@ Bilgewatch knows the weak points of all your servers. Protect it like an adminis
 | Service | Has access to | Has no access to |
 |---|---|---|
 | `docker-proxy` | Docker socket, `/etc` of the server | Network |
-| `local-agent` | Docker proxy, package data, `/usr`, `/opt`, internet | Docker socket, database, registry logins |
+| `host-ports` | Network of the server, names of its control groups | Docker, files of the server, database, reports |
+| `local-agent` | Docker proxy, list of the open ports, package data, `/usr`, `/opt`, internet | Docker socket, database, registry logins |
 | `bilgewatch` | Database, registry logins, internet | Docker, files of the server, write access to the backups |
 | `agents` | Its folder for reports, hashes of the tokens | Database, Docker, network of Bilgewatch |
 | `backup` | Folder `backup/` | Network |
@@ -30,6 +31,12 @@ Access to the Docker socket is equal to root rights on the host. Only `docker-pr
 The proxy removes environment variables, commands and labels from the container data. Only the project, the service and the directory of Compose stay. For volumes, it gives the name, the date and the size. For new programs in containers, it gives the path and the size.
 
 The proxy also looks for backdoors in `/etc`. It does this instead of the agent, because `/etc` has password hashes and private keys. It gives only the names and paths of its results.
+
+### Open ports of the server
+
+Only a program in the network of the server can see its ports. For this reason, `host-ports` uses the network of the server. This service has no other task, no capabilities and no data of Bilgewatch. It opens no port. It asks the kernel for the ports and gives only the number, the protocol, the service of systemd, and if other computers can connect. The local agent gets this list through a socket in a volume. An attacker in `host-ports` could connect to the local services of the server. But `host-ports` reads no data from strangers, except the names of the services.
+
+To turn this check off, remove the service from the Compose file. The host then shows that its services are not examined.
 
 ### Scanners
 
@@ -76,6 +83,8 @@ These risks stay:
 ### Agent on the server
 
 The agent runs as its own user without special rights. A second service has the Docker socket. It runs as root, but has no network and no capabilities, and permits only read queries.
+
+The agent can use the netlink sockets of the kernel, because it needs the list of the open ports. Without special rights, it can only read there.
 
 The agent sends build commands of images without the values of variables and build arguments. It also hides known forms of passwords. This is not a guarantee.
 

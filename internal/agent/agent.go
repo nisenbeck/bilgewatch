@@ -48,7 +48,7 @@ const Protocol = "3"
 
 // agentRevision goes up with each other change of the agent that the servers must get. TestAgentRevision
 // tells if somebody forgot it.
-const agentRevision = 9
+const agentRevision = 10
 
 func Version() string {
 	return fmt.Sprintf("%s-%s-%s-%d", Protocol, TrivyHash[:min(8, len(TrivyHash))], SyftHash[:min(8, len(SyftHash))], agentRevision)
@@ -112,7 +112,11 @@ type Agent struct {
 	looked           time.Time
 	aptKey           string // The state of the files for aptList.
 	aptList          UpdateList
-	aptDate          time.Time // The distribution signed the newest list at this time.
+	aptDate          time.Time         // The distribution signed the newest list at this time.
+	Ports            string            // The socket of RunPorts, only for the local agent. See services.go.
+	owners           map[string]string // The package of each unit
+	ownersAt         time.Time
+	servicesErr      string
 }
 
 type sentState struct {
@@ -131,6 +135,8 @@ type sentState struct {
 	SignsAt    int64                       `json:"signs_at,omitempty"`
 	SignsTry   int64                       `json:"signs_try,omitempty"`
 	Containers map[string]CheckedContainer `json:"containers,omitempty"`
+	Services   []Service                   `json:"services,omitzero"`
+	ServicesAt int64                       `json:"services_at,omitempty"`
 }
 
 type failure struct {
@@ -437,6 +443,7 @@ func (g *Agent) collect(ctx context.Context) (Report, error) {
 		rep.Updates = g.updates(rep.Files[DpkgStatus])
 		rep.System = g.SystemFiles(ctx)
 		rep.Signs = g.hostSigns(ctx)
+		rep.Services = g.services(ctx)
 	}
 	if _, err := os.Stat(g.Docker); err != nil && g.Spool == "" {
 		return rep, nil
@@ -886,6 +893,9 @@ func (g *Agent) show(ctx context.Context, out io.Writer) error {
 	}
 	if rep.HasPackages() {
 		fmt.Fprintf(out, "  The names and paths of possible backdoors: %d\n", len(rep.Signs))
+	}
+	if rep.Services != nil {
+		fmt.Fprintf(out, "  Services with a port: %d\n", len(rep.Services))
 	}
 	for _, p := range rep.Programs {
 		fmt.Fprintf(out, "  Program without a package: %s\n", p.Path)

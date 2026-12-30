@@ -1,8 +1,11 @@
 package server
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"bilgewatch/internal/agent"
 )
 
 func TestIssues(t *testing.T) {
@@ -75,4 +78,72 @@ func TestIssues(t *testing.T) {
 	exec("UPDATE findings SET ignore_id=1 WHERE id IN(3,8)")
 	exec("UPDATE findings SET resolved_at=1 WHERE id IN(1,2,6)")
 	check("database-2:3 eol-2:2")
+}
+
+// A service of a host with an open port has the same rules as a container with an open port.
+func TestServiceIssues(t *testing.T) {
+	a, h := testApp(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := a.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := func(l []agent.Service) {
+		t.Helper()
+		if err := os.MkdirAll(a.hostDir(0), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.keepUpdates(0, agent.Report{Services: l}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		list, err := a.issues("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, x := range list {
+			got = append(got, x.ID+":"+string(rune('0'+x.Sev))+":"+x.Ports)
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("issues: %q, want %q", s, want)
+		}
+	}
+	exec(`INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(1,'host','server',1,1)`)
+	exec("INSERT INTO packages VALUES(1,'openssh-server','1','debian','','','','openssh'),(1,'nginx','1','debian','','','','')")
+	exec("INSERT INTO rules(id,class,kev) VALUES('CVE-1','vuln',1),('CVE-2','vuln',0),('CVE-3','vuln',1),('CVE-4','vuln',1)")
+	exec("INSERT INTO vectors VALUES('CVE-3','L')")
+	exec(`INSERT INTO findings(id,target_id,fp,class,rule,pkg,eco,fixed,sev,first_seen,last_seen) VALUES(1,1,'1','vuln','CVE-1','openssh','debian','2',3,10,1),
+		(2,1,'2','vuln','CVE-2','nginx','debian','2',4,20,1),(3,1,'3','vuln','CVE-3','nginx','debian','',4,30,1)`)
+
+	check("host-1:3:") // Not examined: only the urgent CVE with a fix counts, as before.
+	keep([]agent.Service{{Proto: "tcp", Port: 22, Unit: "ssh.service", Package: "openssh-server"}})
+	check("host-1:3:") // Only this server can open the port.
+	open := []agent.Service{{Proto: "tcp", Port: 2222, Open: true, Package: "openssh-server"}, {Proto: "tcp", Port: 22, Open: true, Package: "openssh-server"},
+		{Proto: "tcp", Port: 80, Open: true, Package: "nginx"}, {Proto: "tcp", Port: 81, Open: true}}
+	keep(open)
+	// The issue of the service replaces the general issue of the host. A local CVE gives no way in.
+	check("service-1-openssh:4:22/tcp, 2222/tcp service-1-nginx:3:80/tcp")
+	exec("INSERT INTO findings(id,target_id,fp,class,rule,pkg,eco,fixed,sev,first_seen,last_seen) VALUES(4,1,'4','vuln','CVE-4','bash','debian','2',3,1,1)")
+	check("service-1-openssh:4:22/tcp, 2222/tcp service-1-nginx:3:80/tcp host-1:3:")
+	exec("INSERT INTO host_ratings VALUES(0,'internal','')")
+	check("service-1-openssh:3:22/tcp, 2222/tcp service-1-nginx:2:80/tcp host-1:2:")
+
+	w := call(h, "GET", "/api/rules/CVE-1", "")
+	if !strings.Contains(w.Body.String(), `"ports":"22/tcp, 2222/tcp"`) || !strings.Contains(w.Body.String(), `"services_known":true`) {
+		t.Error(w.Code, w.Body)
+	}
+	if w := call(h, "GET", "/api/targets/1", ""); !strings.Contains(w.Body.String(), `"port":2222`) {
+		t.Error(w.Body)
+	}
+	keep(nil)
+	if w := call(h, "GET", "/api/targets/1", ""); !strings.Contains(w.Body.String(), `"services":null`) {
+		t.Error("an old agent looks like a host without services:", w.Body)
+	}
+	if w := call(h, "GET", "/api/rules/CVE-1", ""); !strings.Contains(w.Body.String(), `"services_known":false`) {
+		t.Error(w.Body)
+	}
 }

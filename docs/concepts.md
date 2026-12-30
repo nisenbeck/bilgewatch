@@ -26,6 +26,7 @@ flowchart LR
             agents["agents<br/>receives the reports"]
             local["local-agent"]
             proxy["docker-proxy<br/>read-only queries"]
+            ports["host-ports"]
             backup["backup"]
         end
         docker[("Docker socket")]
@@ -48,6 +49,7 @@ flowchart LR
     local -- "Files in a shared folder" --> bw
     local --> proxy --> docker
     local --> files
+    local --> ports
     bw --> backup --> backups
     bw --> internet
     agent -- "HTTPS with its own token" --> nginx
@@ -62,6 +64,7 @@ The arrows show which part opens the connection or gives the data. No arrow goes
 | `bilgewatch` | Login, web interface, comparison with the vulnerability data, database | Internet and its own data. No Docker and no files of the server |
 | `local-agent` | Reads the server on which Bilgewatch runs | Docker only through the proxy. Package data, `/usr` and `/opt` read-only |
 | `docker-proxy` | Permits only read queries to Docker and removes environment variables | Docker socket and `/etc` read-only, no network |
+| `host-ports` | Lists the open ports of the server and their services | Network of the server, no files and no Docker |
 | `agents` | Receives the reports of other servers, checks them and stores them | Its own port and network, no database |
 | `backup` | Writes the backups | Folder `backup/`, no network |
 
@@ -125,7 +128,7 @@ The check of the package sources needs current package lists. If the lists are m
 | Volume `agent-in` | Reports of other servers, until Bilgewatch reads them |
 | Volume `agent-auth` | Hashes of the valid codes and tokens |
 | Volume `local-agent` | Lists of the local agent and the Java database of Trivy |
-| Volumes `docker-ro` and `backup-io` | Sockets that connect the services. They contain no data |
+| Volumes `docker-ro`, `host-ports` and `backup-io` | Sockets that connect the services. They contain no data |
 | Folder `backup/` | Daily backups of the database |
 
 Docker Compose puts the project name before the name of each volume, for example `bilgewatch_data`.

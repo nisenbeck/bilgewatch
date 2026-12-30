@@ -25,6 +25,26 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
+  # Tells the local agent which services of this server have an open port. Only a program in the network of
+  # the host can see this. For this reason, it is a separate container: it has no Docker, no internet task and
+  # no files, only the names of the control groups. Without it, the host shows "not examined" for its services.
+  host-ports:
+    image: ghcr.io/nisenbeck/bilgewatch:1
+    build: .
+    command: host-ports
+    environment:
+      PROXY_LISTEN: /run/host-ports/ports.sock
+    volumes:
+      - /sys/fs/cgroup:/host/cgroup:ro
+      - host-ports:/run/host-ports
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
   # Writes the backups. The scanner reads files from strangers, so it can only read the folder.
   # Thus it cannot delete or change old backups.
   backup:
@@ -66,6 +86,7 @@ services:
       - local-in:/local
       # Connections also work with "ro", but the agent cannot replace the socket.
       - docker-ro:/run/docker-ro:ro
+      - host-ports:/run/host-ports:ro
 
       # Packages of the host: the first three paths are sufficient to find vulnerabilities.
       # The package lists of apt show the missing updates. To turn this off, remove the lines.
@@ -163,6 +184,7 @@ services:
 volumes:
   data:
   docker-ro:
+  host-ports:
   backup-io:
   local-in:
   local-agent:

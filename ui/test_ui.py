@@ -56,6 +56,8 @@ PAGES = {
     "audit": "#/audit",
     "host-updates": "#/updates",
     "one-host-updates": "#/target/21?tab=updates",
+    "host-services": "#/target/1?tab=services",
+    "host-services-not-examined": "#/target/22?tab=services",
     "excluded": "#/target/12",
     "users": "#/users",
     "account": "#/account",
@@ -1202,6 +1204,37 @@ def test_issues(open_page):
     expect(page.locator("dialog[open]")).to_have_count(0)
 
 
+def test_issue_of_a_service(open_page):
+    page = open_page("#/issues?kind=service")
+    row = page.locator("main tbody tr")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("web1")
+    row.locator("[data-rule]").click()
+    panel = page.locator("dialog[open]")
+    expect(panel.locator(".route.open li")).to_have_text(["Networkother computers", "opensslservice on 80/tcp, 443/tcp", "web1host"])
+    panel.get_by_role("link", name="1 urgent CVE in openssl").click()
+    page.wait_for_selector("main .pager")
+    expect(page.locator("main tbody tr")).to_have_count(1)
+    page.goto(page.url.split("#")[0] + "#/target/21?tab=findings")
+    page.locator('main [data-rule^="CVE-2026-0001"]').click()
+    expect(page.locator("dialog[open]")).to_contain_text("A service from this package has an open port")
+
+
+def test_services_of_a_host(open_page):
+    page = open_page("#/target/1?tab=services")
+    rows = page.locator("main tbody tr")
+    expect(rows).to_have_count(4)
+    expect(rows.filter(has_text="22/tcp")).to_contain_text(re.compile("Open to network.*ssh.service.*openssh-server", re.S))
+    expect(rows.filter(has_text="5432/tcp")).to_contain_text("Only this server")
+    expect(rows.filter(has_text="9100/tcp")).to_contain_text("A container in the network of the host")
+    page.goto(page.url.split("#")[0] + "#/target/1?tab=findings")
+    page.locator('main [data-rule^="CVE-2026-0005"]').click()
+    expect(page.locator("dialog[open]")).to_contain_text("No service from this package has an open port")
+    page = open_page("#/target/22?tab=services")  # An old agent sends no services. This must not look safe.
+    expect(page.locator("main .note")).to_contain_text("did not examine the services")
+    expect(page.locator("main table")).to_have_count(0)
+
+
 def test_issue_with_a_decision(open_page):
     page = open_page("#/issues")
     row = page.locator('main tbody tr:has-text("shop-cache-1")')
@@ -1252,7 +1285,7 @@ def test_host_rating_changes_the_issue(open_page):
     expect(page.locator("#toast")).to_contain_text("The rating is saved")
     page.goto(page.url.split("#")[0] + "#/issues")
     row = page.locator('main tbody tr:has-text("web1")')
-    expect(row).to_contain_text("Medium")
+    expect(row).to_contain_text("High")
     row.locator("[data-rule]").click()
     expect(page.locator("dialog[open]")).to_contain_text("the host is not important")
     page.goto(page.url.split("#")[0] + "#/hosts")

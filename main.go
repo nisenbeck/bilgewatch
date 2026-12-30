@@ -39,6 +39,8 @@ func main() {
 		err = server.Serve(ctx, server.LoadConfig())
 	case "socket-proxy":
 		err = agent.RunProxy(ctx, server.Env("PROXY_UPSTREAM", "/var/run/docker.sock"), server.Env("PROXY_LISTEN", "/run/docker-ro/docker.sock"), server.Env("HOST_ROOT", "/host"), 0o600)
+	case "host-ports":
+		err = agent.RunPorts(ctx, server.Env("PROXY_LISTEN", "/run/host-ports/ports.sock"), "/host/cgroup")
 	case "backup-keeper":
 		err = server.RunKeeper(ctx, server.Env("BACKUP_DIR", "/backup"), server.Env("KEEPER_LISTEN", "/run/backup/backup.sock"))
 	case "agent-ingest":

@@ -357,6 +357,9 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	out := map[string]any{"target": t, "products": products}
+	if t["kind"] == "host" {
+		out["services"] = a.readUpdates(t["host_id"].(int64)).Services // null: not examined
+	}
 	if out["reach"], err = a.containersOf("t.id=?", id); err != nil {
 		return nil, err
 	}
@@ -711,6 +714,9 @@ func (a *App) getRule(_ http.ResponseWriter, r *http.Request) (any, error) {
 		FROM findings f JOIN targets t ON t.id=f.target_id LEFT JOIN layers l ON l.target_id=t.id AND l.diff_id=f.layer AND f.layer<>'' WHERE f.rule=? AND f.resolved_at=0 AND t.present=1 AND t.enabled=1
 		GROUP BY f.id ORDER BY t.exposed DESC,t.host_id>0,t.running DESC,t.in_use DESC,t.name LIMIT 500`, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.addPorts(v["findings"].([]map[string]any)); err != nil {
 		return nil, err
 	}
 	v["containers"], err = a.containersOf("t.enabled=1 AND t.id IN(SELECT target_id FROM findings WHERE rule=? AND resolved_at=0)", id)
