@@ -50,6 +50,8 @@ The scanners read files from strangers. If a prepared file uses a vulnerability 
 | Bilgewatch, for registry images and candidates | Database, users, registry logins, internet | Docker, files of the server |
 | Agent on a different server | Images, files that all users can read, internet. It can send false reports for this server | Write access to the server |
 
+Bilgewatch can scan several targets at the same time. These scans share one container and its memory limit. Thus a prepared image can stop other scans that run at the same time, or change their results. With `PARALLEL_SCANS=1`, only one scan runs at a time.
+
 The local agent runs as root without capabilities. For this reason, it can read files in `/usr`, `/opt` and, if you turn it on, `/snap` that belong to root. If you store passwords or keys in `/opt`, remove this mount.
 
 ## Web interface
