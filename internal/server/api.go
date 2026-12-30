@@ -93,6 +93,10 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("POST /api/hosts/codes", a.change("Code for a new host made", a.postHostCode))
 	api.HandleFunc("PATCH /api/hosts/{id}", a.change("Host changed", a.patchHost))
 	api.HandleFunc("PUT /api/hosts/{id}/rating", a.change("Host rated", a.putRating))
+	api.HandleFunc("PUT /api/hosts/{id}/labels", a.change("Group and tags of a host changed", a.putLabels))
+	api.HandleFunc("POST /api/groups", a.change("Group added", a.postGroup))
+	api.HandleFunc("PATCH /api/groups/{id}", a.change("Group changed", a.patchGroup))
+	api.HandleFunc("DELETE /api/groups/{id}", a.change("Group deleted", a.deleteGroup))
 	api.HandleFunc("DELETE /api/hosts/{id}", a.change("Host deleted", a.deleteHost))
 	api.HandleFunc("GET /api/tools", handle(a.getTools))
 	api.HandleFunc("GET /api/audit", a.adminOnly(a.getAudit)) // It has the names and addresses of all users.
@@ -219,7 +223,7 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	queue["user"] = a.user(r)
 	queue["admin"] = a.isAdmin(r)
 	queue["totp"] = current(r).TOTP
-	if queue["hosts"], err = rows(a.db, "SELECT id,name FROM hosts WHERE accepted_at>0 ORDER BY name"); err != nil {
+	if err := a.labels(queue); err != nil {
 		return nil, err
 	}
 	queue["label"] = a.cfg.HostLabel
@@ -247,7 +251,7 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 // the ones that a usual upgrade installs.
 func (a *App) menuCounts(q url.Values) (map[string]any, error) {
 	c, err := row(a.db, `SELECT (SELECT COUNT(DISTINCT f.rule)`+fromOpen+open+viewSQL(q)+`) findings,(SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1`+viewSQL(q)+`) inventory,
-		(SELECT COUNT(*) FROM hosts WHERE state='active')+1 hosts,(SELECT COUNT(DISTINCT CASE WHEN i.batch=0 THEN -i.id ELSE i.batch END) FROM ignores i LEFT JOIN targets t ON t.id=i.target_id WHERE t.id IS NULL OR 1=1`+hostSQL(q)+`) exceptions`)
+		(SELECT COUNT(*) FROM `+shownHosts(q)+`) hosts,(SELECT COUNT(DISTINCT CASE WHEN i.batch=0 THEN -i.id ELSE i.batch END) FROM ignores i LEFT JOIN targets t ON t.id=i.target_id WHERE t.id IS NULL OR 1=1`+hostSQL(q)+`) exceptions`)
 	if err != nil {
 		return nil, err
 	}
@@ -294,8 +298,10 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if q.Get("scope") == "in_use" {
 		scopeName = "in_use"
 	}
+	// Each host has its own counts, so a group is the sum of its hosts.
+	trendOf := "scope=?1"
 	if hostSQL(q) != "" {
-		scopeName += "@" + q.Get("host")
+		trendOf = "scope IN(SELECT ?1||'@'||x.host_id FROM (SELECT host_id FROM " + shownHosts(q) + ") x)"
 	}
 	out := map[string]any{}
 	var err error
@@ -320,7 +326,7 @@ func (a *App) getSummary(_ http.ResponseWriter, r *http.Request) (any, error) {
 	many("fix_first", "SELECT f.rule,f.class,MAX(f.sev) sev,MAX(r.title) title,MAX(r.kev) kev,MAX(r.epss) epss,COUNT(DISTINCT f.target_id) targets,COUNT(DISTINCT CASE WHEN t.in_use=1 THEN f.target_id END) in_use,MAX((f.fixed<>'')*(1+(f.location='' OR t.kind='dir'))) fixable,COUNT(DISTINCT CASE WHEN f.fixed<>'' AND (f.location='' OR t.kind='dir') THEN f.target_id END) fix_targets,MAX("+noSource+") no_source,MAX(t.exposed) exposed,NOT MAX("+remote+") local,MAX("+newlyUrgent+") newly,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+
 		fromOpen+open+scope+" AND "+urgent+" GROUP BY f.rule ORDER BY f.class='compromise' DESC,local,kev DESC,exposed DESC,in_use>0 DESC,fixable DESC,epss DESC LIMIT 8")
 	many("top_targets", "SELECT t.id,t.name,t.host_id,t.kind,t.in_use,t.running,t.exposed,"+eolPast+" eol,"+sevCount+fromOpen+open+scope+" GROUP BY t.id ORDER BY critical DESC,high DESC LIMIT 8")
-	many("trend", "SELECT * FROM (SELECT day,critical,high,medium,low,fixable FROM snapshots WHERE scope=? ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
+	many("trend", "SELECT * FROM (SELECT day,SUM(critical) critical,SUM(high) high,SUM(medium) medium,SUM(low) low,SUM(fixable) fixable FROM snapshots WHERE "+trendOf+" GROUP BY day ORDER BY day DESC LIMIT 90) ORDER BY day", scopeName)
 	one("unused", "SELECT COUNT(*) n,(SELECT COUNT(*)"+fromOpen+open+"AND t.in_use=0"+hostSQL(q)+") findings FROM targets t WHERE present=1 AND enabled=1 AND in_use=0"+hostSQL(q))
 	if err == nil {
 		out["fix_times"], err = a.fixTimes(scope)

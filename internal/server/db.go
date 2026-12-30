@@ -63,6 +63,15 @@ var dbSteps = []string{
 	ALTER TABLE ignores ADD COLUMN urgent INTEGER NOT NULL DEFAULT 1;
 	ALTER TABLE target_products ADD COLUMN eco TEXT NOT NULL DEFAULT '';
 	CREATE INDEX ignores_rule ON ignores(rule,pkg);`,
+	// Groups and tags of the hosts. The host 0 has no line in hosts, so there is no foreign key for it. The numbers of
+	// deleted groups and tags do not come back, because a browser can still have them in its filter.
+	`CREATE TABLE host_groups(id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL);
+	CREATE UNIQUE INDEX host_groups_name ON host_groups(parent_id,name COLLATE NOCASE);
+	CREATE TABLE group_hosts(host_id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES host_groups(id));
+	CREATE INDEX group_hosts_group ON group_hosts(group_id);
+	CREATE TABLE tags(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+	CREATE TABLE host_tags(host_id INTEGER NOT NULL, tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY(host_id,tag_id)) WITHOUT ROWID;
+	CREATE INDEX host_tags_tag ON host_tags(tag_id);`,
 }
 
 const schema = `

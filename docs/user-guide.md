@@ -17,14 +17,14 @@
 | Map | The path from a host through project, container and image to a package and a CVE |
 | Actions | Newer images, old containers, newer versions, package fixes, base images, end of support and clean-up |
 | Inventory | All targets with operating system, age and state, and one page for each Compose project |
-| Hosts | All monitored servers, and the tab "Missing updates" |
+| Hosts | All monitored servers with their groups and tags, and the tab "Missing updates" |
 | Packages | Which targets contain a package, and in which version |
 | Benchmark | The settings of all containers, compared with the CIS Docker Benchmark |
 | Scans | The scans that run, the queue in the order of the work, and the history |
 | Exceptions | Accepted risks and excluded targets |
 | Settings | Scans, registries, backup, users, audit log, third-party tools and your account |
 
-The menu has two filters for most pages. "In use" shows only targets in use, and "All" also shows images without a container. If you have more than one server, you can also select a host.
+The menu has two filters for most pages. "In use" shows only targets in use, and "All" also shows images without a container. If you have more than one server, you can also select a host, a [group or tags](#groups-and-tags).
 
 To sort a table, click a column heading. A map symbol in a table opens the map for this entry.
 
@@ -53,6 +53,19 @@ Only CVEs that an attacker can use through the network count as a way into a con
 Below an issue, you see which other containers an attacker can get to through the same Docker network.
 
 Bilgewatch calculates the issues from the open findings each time. An exception has an effect immediately, an update after the next scan.
+
+### Groups and tags
+
+If you monitor many servers, for example for different customers, put them in order on the page Hosts:
+
+- **Groups** are a tree, for example "Customer A", below it "Office" and "Cloud", and below "Cloud" the providers. A host is in one group.
+- **Tags** are for all other properties, for example "extranet", "web server" or "hypervisor". A host can have many of them.
+
+An admin adds a group with "Add group" and puts a host into it with "Group and tags". A new tag starts with its first host and goes away with its last one. If you delete a group, its hosts and the groups in it move one level up.
+
+The page Hosts shows the numbers of each group, together with all groups below it. Click a group, or select it in the menu, to see only its hosts on all pages, also in the report. If you also select tags, a host must have all of them.
+
+Groups and tags only sort and filter. Each user of Bilgewatch sees all hosts, so do not use them to separate the access of customers.
 
 ### Rate a host
 

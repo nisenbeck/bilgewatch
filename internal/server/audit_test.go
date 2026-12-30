@@ -47,7 +47,7 @@ func TestEachWriteRouteNeedsAnAdmin(t *testing.T) {
 			t.Errorf("%s %s refuses the admin", method, path)
 		}
 	}
-	if n != 20 {
+	if n != 24 {
 		t.Errorf("%d write routes", n)
 	}
 	if w := call(h, "GET", "/api/tags?ref=x", "", "User", "guest"); w.Code != 403 {

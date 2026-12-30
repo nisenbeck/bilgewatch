@@ -212,6 +212,10 @@ func uiData(a *App) error {
 			Programs: [][]agent.Program{{{Path: "/usr/local/bin/cup", Time: n - 30*day}}, {{Path: "/usr/local/bin/caddy", Time: n - 90*day, Module: "example.org/caddy", Version: "v2.9.1"}, {Path: "/opt/tool/tool", Time: n}, {Path: "/snap/lxd", Time: n, Version: "5.21.4"}}}[id],
 			Files:    map[string][]byte{"var/lib/dpkg/status": []byte("Package: linux-image-6.12." + []string{"1", "9"}[id] + "-amd64\nStatus: install ok installed\nVersion: 6.12.9-1\n\n")}}))
 	}
+	add(exec("INSERT INTO host_groups(id,parent_id,name) VALUES(1,0,'Customer A'),(2,1,'Cloud'),(3,1,'Office'),(4,0,'Customer B')"))
+	add(exec("INSERT INTO group_hosts VALUES(1,2),(2,3)"))
+	add(exec("INSERT INTO tags(id,name) VALUES(1,'extranet'),(2,'web server')"))
+	add(exec("INSERT INTO host_tags VALUES(1,1),(1,2),(2,1)"))
 	add(exec("INSERT INTO reach VALUES(8,2,''),(9,1,''),(34,1,'')"))
 	add(exec("INSERT INTO image_notices VALUES(3,?,'This registry is no longer maintained.')", n))
 	// Long texts, as real images have them. They must not take the space of the other columns.

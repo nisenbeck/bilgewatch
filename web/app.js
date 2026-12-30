@@ -97,11 +97,29 @@ const copyBtn = (get, done = 'The command is in the clipboard.') => h('button', 
 }) }, 'Copy');
 // The scope applies to all pages. Findings of images without a container are usually not urgent.
 const scope = { get value() { return localStorage.getItem('scope') === 'all' ? 'all' : 'in_use'; }, set value(v) { localStorage.setItem('scope', v); render(); poll(); } };
-// The host filter also applies to all pages. '' is all hosts, and '0' is the server with Bilgewatch.
-const host = { get value() { const v = localStorage.getItem('host') || ''; return v === '0' || me.hosts?.some((x) => String(x.id) === v) ? v : ''; }, set value(v) { localStorage.setItem('host', v); render(); poll(); } };
-const onHost = (x) => !me.hosts?.length || !host.value || String(x.host_id || 0) === host.value;
+// The filter for hosts also applies to all pages. Its first part is one host ('0' is the server with Bilgewatch) or a group
+// with all groups below it ('g3'). The second part is a list of tags, and a host must have all of them.
+const saved = (k) => localStorage.getItem(k) || '';
+const host = { get value() { const v = saved('host'); return !me.hosts?.length ? '' : v === '0' || me.hosts.some((x) => String(x.id) === v) || me.groups.some((g) => 'g' + g.id === v) ? v : ''; }, set value(v) { localStorage.setItem('host', v); render(); poll(); } };
+const tags = { get value() { return me.hosts?.length ? saved('tags').split(',').filter((v) => me.tags.some((t) => String(t.id) === v)) : []; }, set value(l) { localStorage.setItem('tags', l.join(',')); render(); poll(); } };
+const isFiltered = () => !!(host.value || tags.value.length);
+const clearFilter = (one = '') => { localStorage.setItem('host', one); localStorage.setItem('tags', ''); };
+const showAllHosts = () => { clearFilter(); render(); poll(); };
+const labelsOf = (id) => (id ? me.hosts?.find((x) => x.id === id) : me.local) || { group_id: 0, tags: '' };
+const tagsOf = (id) => labelsOf(id).tags.split(',').map((v) => me.tags?.find((t) => String(t.id) === v)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+const groupOf = (id) => me.groups?.find((g) => g.id === id);
+const groupPath = (id) => { const l = []; for (let g = groupOf(id); g; g = groupOf(g.parent_id)) l.unshift(g.name); return l.join(' / '); };
+const inGroup = (id, top) => { for (let g = groupOf(id); g; g = groupOf(g.parent_id)) if (g.id === top) return true; return false; };
+// All groups in the order of the tree, with their level.
+const groupTree = (parent = 0, level = 0) => (me.groups || []).filter((g) => g.parent_id === parent).flatMap((g) => [{ ...g, level }, ...groupTree(g.id, level + 1)]);
+const indent = (level, text) => '\u00a0'.repeat(level * 3) + text;
+function onHost(x) {
+  const id = x.host_id || 0, v = host.value, l = tags.value;
+  return (!v || (v[0] === 'g' ? inGroup(labelsOf(id).group_id, +v.slice(1)) : String(id) === v)) && (!l.length || l.every((t) => labelsOf(id).tags.split(',').includes(t)));
+}
+const filterName = () => [host.value && (host.value[0] === 'g' ? groupPath(+host.value.slice(1)) : hostName(+host.value)), tags.value.length && (tags.value.length > 1 ? 'hosts with the tags ' : 'hosts with the tag ') + tags.value.map((v) => me.tags.find((t) => String(t.id) === v).name).join(' and ')].filter(Boolean).join(', ');
 const on = (x) => x.host_id && x.kind !== 'host' ? ` on ${hostName(x.host_id)}` : '';
-const view = (o = {}) => '?' + new URLSearchParams({ scope: scope.value, host: me.hosts?.length ? host.value : '', ...o });
+const view = (o = {}) => '?' + new URLSearchParams({ scope: scope.value, host: host.value, tag: tags.value, ...o });
 const cut = (s, n) => s && s.length > n ? s.slice(0, n) + '…' : s;
 const pkgs = (s) => { const a = (s || '').split(',').filter(Boolean); return a.slice(0, 3).join(', ') + (a.length > 3 ? ` +${a.length - 3}` : ''); };
 const safeUrl = (u) => /^https?:\/\//i.test(u) ? u : null;
@@ -272,7 +290,7 @@ async function dashboard() {
         ], s.top_targets, { id: 'top', click: (x) => { location.hash = '#/target/' + x.id; }, empty: 'No findings.' }), h('p', {}, h('a', { href: '#/inventory' }, 'Show all targets'))),
       h('div', { class: 'grid pair' }, section('Critical and high, by day', null, trend(s.trend)), splitCard(s))),
     h('div', {},
-      problems.length ? h('section', { class: 'card', id: 'problems' }, h('h2', {}, 'Problems to check'), h('ul', { class: 'list' }, problems.map((p) => h('li', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => { localStorage.setItem('host', ''); poll(); } }, p.link_text) : null)))) : null,
+      problems.length ? h('section', { class: 'card', id: 'problems' }, h('h2', {}, 'Problems to check'), h('ul', { class: 'list' }, problems.map((p) => h('li', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => { clearFilter(); poll(); } }, p.link_text) : null)))) : null,
       h('section', { class: 'card', id: 'also' }, h('h2', {}, 'Also open'), h('ul', { class: 'list' },
         line('Signs of an attack', c.compromise, c.compromise ? first ? 'Examine these first' : 'Medium severity, often harmless. Examine them' : t.unchecked ? `Not examined: ${count(t.unchecked, 'target')}` : 'No malicious packages, changed files or backdoors', link('findings', { class: 'compromise', group: 'none' })),
         line('Missing updates', security.reduce((n, x) => n + x, 0), security.length ? `Security updates on ${count(security.length, 'host')}` : unknown ? `Not known for ${count(unknown, 'host')}` : 'No security updates are missing', '#/updates'),
@@ -357,10 +375,10 @@ async function report({ q }) {
   const list = found.filter((x) => !project || x.project === project), ids = new Set(ts.map((t) => t.id)), p = passRate(bench.controls.map((c) => project ? { failed: c.failed.filter((i) => ids.has(i)), passed: ts.filter((t) => bench.containers.some((b) => b.id === t.id) && !c.failed.includes(t.id) && !c.unknown.includes(t.id)).length } : c));
   const waits = apt.filter((x) => onHost({ host_id: x.id })).map((x) => [hostName(x.id), waiting(x).filter((u) => u.security).length]).filter(([, n]) => n);
   const blind = project ? [] : apt.filter((x) => x.no_packages && onHost({ host_id: x.id })).map((x) => hostName(x.id));
-  const serious = list.filter((x) => x.sev === 4).length, what = project ? `Project ${project}` : me.hosts?.length && host.value ? `Host ${hostName(+host.value)}` : 'All hosts';
+  const serious = list.filter((x) => x.sev === 4).length, what = project ? `Project ${project}` : isFiltered() ? 'Only ' + filterName() : 'All hosts';
   const fact = (l, v, d) => h('li', {}, h('div', { class: 'led' }, h('span', {}, l), h('b', {}, v)), h('div', { class: 'm' }, d));
   return [head('Security report', h('button', { class: 'p noprint', onclick: () => print() }, 'Print or save as PDF')),
-    h('p', { class: 'sub' }, `${what}${project && host.value ? ` on ${hostName(+host.value)}` : ''}, ${day(Date.now() / 1000)}. ${count(part.length, 'target')}${scope.value === 'in_use' ? ' in use' : ''}.`),
+    h('p', { class: 'sub' }, `${what}${project && isFiltered() ? `, only ${filterName()}` : ''}, ${day(Date.now() / 1000)}. ${count(part.length, 'target')}${scope.value === 'in_use' ? ' in use' : ''}.`),
     h('div', { class: 'filters noprint' }, select('Project', 'project', q, [...new Set(mine.map((t) => t.project).filter(Boolean))].sort().map((x) => [x, x]))),
     h('section', { class: 'card' }, h('h2', {}, 'Summary'), h('p', { class: 'lead' }, serious ? `${count(serious, 'critical issue')} must be corrected first.` : list.length ? `There is no critical issue. ${count(list.length, 'issue')} with a lower severity ${list.length === 1 ? 'is' : 'are'} open.` : 'There are no open issues.'),
       h('ul', { class: 'list facts' }, fact('Open issues', num(list.length), 'Combinations of problems that give an attacker a way in'), fact('Critical and high findings', num(sum('critical') + sum('high')), `${num(sum('critical'))} critical, ${num(sum('high'))} high`),
@@ -554,7 +572,7 @@ const brief = (c) => c.critical || c.high ? [c.critical && `${num(c.critical)} c
 
 async function mapPage({ q }) {
   const cve = q.get('cve'), onePkg = q.get('pkg'), urgentOnly = !cve && !onePkg && q.get('urgent') === '1', focused = cve || onePkg || urgentOnly, sel = q.get('sel') || '';
-  const [every, chains] = await Promise.all([api('targets' + view({ host: '' })), focused ? api('graph' + view({ cve: cve || '', pkg: onePkg || '', eco: q.get('eco') || '' })) : []]);
+  const [every, chains] = await Promise.all([api('targets' + view({ host: '', tag: '' })), focused ? api('graph' + view({ cve: cve || '', pkg: onePkg || '', eco: q.get('eco') || '' })) : []]);
   const hit = new Set(chains.map((f) => f.target_id));
   // The selected target is always visible, also if the scope or a long list would hide it.
   const chosen = (t) => sel === 't:' + t.id || sel.startsWith(`k:${t.id}|`);
@@ -622,7 +640,7 @@ async function mapPage({ q }) {
     const up = new Set([...nodes.keys()].filter((id) => id.startsWith('v:')));
     for (const id of up) for (const e of edges) if (e.b === id) up.add(e.a); // A Set also visits entries that are added in the loop.
     for (const id of nodes.keys()) if (!up.has(id) && !id.startsWith('more:')) nodes.delete(id);
-    if (![...nodes.keys()].some((id) => id.startsWith('v:'))) { nodes.clear(); hint = `${scope.value === 'all' ? 'No target' : 'No target in use'} ${host.value && me.hosts?.length ? `on the host ${hostName(+host.value)} ` : ''}has ${cve || (onePkg ? `an open finding in ${onePkg}` : 'an urgent finding')}.`; }
+    if (![...nodes.keys()].some((id) => id.startsWith('v:'))) { nodes.clear(); hint = `${scope.value === 'all' ? 'No target' : 'No target in use'} ${isFiltered() ? `in the host filter (${filterName()}) ` : ''}has ${cve || (onePkg ? `an open finding in ${onePkg}` : 'an urgent finding')}.`; }
   } else {
     let tid = null, pkgSel = null;
     if (sel.startsWith('k:')) { const [t, cls, eco, ...pkg] = sel.slice(2).split('|'); tid = +t; pkgSel = { class: cls, eco, pkg: pkg.join('|') }; } else if (sel.startsWith('t:')) {
@@ -736,7 +754,7 @@ async function mapPage({ q }) {
     head(cve || onePkg ? `Map: ${cve || onePkg}` : 'Map', cve || onePkg ? h('a', { class: 'btn', href: '#/map' }, 'Show the full map') : null, h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: urgentOnly, onchange: (e) => setQuery({ urgent: e.target.checked ? '1' : '', sel: '', cve: '', pkg: '', eco: '' }) }), 'Only paths to urgent CVEs')),
     h('div', { class: 'mapinfo' }, n ? mapInfo(n, all, hot.has(n.id) && [...hot].map((id) => nodes.get(id)).filter((x) => x.col <= n.col && (x.col < n.col || x === n)).sort((a, b) => a.col - b.col).map((x) => x.title)) : h('span', { class: 'm' }, hint || (cve ? [hot.size ? 'All paths to this finding. The red path is open to the network. ' : 'All paths to this finding. No container on them has a port that is open to the network. ', h('button', { class: 'linkbtn', onclick: () => openRule(cve) }, 'Show the details')] : onePkg ? 'All paths from the host to this package and its CVEs. Packages with different CVEs are separate.' : urgentOnly ? 'Each path goes from the host to a CVE with known attacks or a high attack probability. Select a CVE to open it.' : 'Select a container or an image to see its packages. Then select a package to see its CVEs.'))),
     nodes.size ? h('div', { class: 'legend', style: 'margin-bottom:16px' }, [4, 3, 2, 1].map((x) => sev(x)), [['net', 'Open to the network'], ['maybe', 'Possibly open through a reverse proxy']].map(([c, l]) => h('span', { class: 'sev' }, h('svg', { class: 'key ' + c, viewBox: '0 0 30 4', 'aria-hidden': 'true' }, h('path', { d: 'M0 2H30' })), l))) : null,
-    h('div', {}, nodes.size ? scroller : h('div', { class: 'empty' }, hint, scope.value === 'all' ? null : [' ', h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')], host.value && me.hosts?.length ? [' ', h('button', { class: 'linkbtn', onclick: () => { host.value = ''; } }, 'Show all hosts')] : null)),
+    h('div', {}, nodes.size ? scroller : h('div', { class: 'empty' }, hint, scope.value === 'all' ? null : [' ', h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')], isFiltered() ? [' ', h('button', { class: 'linkbtn', onclick: showAllHosts }, 'Show all hosts')] : null)),
   ];
 }
 function mapInfo(n, all, way) {
@@ -901,6 +919,7 @@ function overview(d, x) {
   h('div', {},
     section('Details', null, h('dl', {}, [
       t.kind === 'container' ? ['Image', d.related.length ? d.related.map((x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', { class: 'm' }, `${count(x.findings, 'finding')}, ${num(x.critical)} critical`)]) : t.image_name] : null,
+      t.kind === 'host' && labelsOf(t.host_id).group_id ? ['Group', groupPath(labelsOf(t.host_id).group_id)] : null, t.kind === 'host' && tagsOf(t.host_id).length ? ['Tags', tagsOf(t.host_id).map((x) => x.name).join(', ')] : null,
       t.kind !== 'container' ? ['System', [osLogo(t.os), t.os || 'Not found']] : null, t.kind !== 'container' ? ['Packages', d.ecosystems.map((e) => `${num(e.n)} ${e.eco}`).join(', ') || 'None'] : null,
       d.products.length ? ['Software', d.products.map((p) => h('div', {}, `${p.name} ${p.version} `, p.eol ? tag(eolText(p.eol), p.accepted ? '' : p.past ? 'bad' : p.soon ? 'acc' : '') : null, p.accepted ? tag('Exception') : null))] : null,
       t.project ? ['Project', h('a', { href: projectLink(t) }, t.project)] : null,
@@ -1267,12 +1286,48 @@ function openRating(x) {
       fields.map(([, f, label]) => h('label', { class: 'f' }, label, f)), h('div', {}, h('button', { class: 'p' }, 'Save'))));
   showDrawer('', 'Rate a host', false);
 }
+// ---- Groups and tags of the hosts ----
+const formLink = (text, name, open) => h('a', { href: location.hash, 'aria-label': `${text}: ${name}`, onclick: (e) => { e.preventDefault(); open(); } }, text);
+function hostLabels(x) {
+  const path = groupPath(labelsOf(x.id).group_id), l = tagsOf(x.id);
+  return h('div', { class: 'm' }, path ? h('div', {}, path) : null, l.length ? h('div', {}, l.map((t) => h('span', { class: 'label' }, t.name))) : null, me.admin && me.hosts?.length ? formLink('Group and tags', x.name, () => labelForm(x)) : null);
+}
+// The numbers of a group include all groups below it.
+function groupTable(d, shown) {
+  const list = groupTree().filter((g) => !isFiltered() || shown.some((x) => inGroup(labelsOf(x.id).group_id, g.id)));
+  if (!list.length) return null;
+  const of = (g) => shown.filter((x) => inGroup(labelsOf(x.id).group_id, g.id)), sum = (g, k) => of(g).reduce((n, x) => n + (d.findings.find((f) => f.host_id === x.id)?.[k] || 0), 0);
+  const number = (k, bad) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, f: (g) => { const n = sum(g, k); return n && bad ? h('span', { class: 'bad' }, num(n)) : num(n); } });
+  return h('section', { class: 'card', id: 'groups' }, h('h2', {}, 'Groups'), table([
+    { h: 'Group', f: (g) => h('div', { style: `padding-left:${Math.min(g.level, 8) * 18}px` }, h('button', { class: 'linkbtn', title: groupPath(g.id), onclick: () => { host.value = 'g' + g.id; } }, g.name)) },
+    { h: 'Hosts', n: 1, f: (g) => num(of(g).length) }, { h: 'Late reports', n: 1, f: (g) => num(of(g).filter((x) => x.silent).length) }, number('urgent', true), number('critical'), number('high'),
+    me.admin && { h: '', c: 'do keep', f: (g) => h('div', { class: 'acts' }, h('button', { 'aria-label': 'Add a group below ' + g.name, onclick: () => groupForm(null, g.id) }, 'Add below'), h('button', { 'aria-label': 'Change the group ' + g.name, onclick: () => groupForm(g) }, 'Change')) },
+  ].filter(Boolean), list, { id: 'groups' }));
+}
+const groupSelect = (value, none, skip) => h('select', {}, h('option', { value: 0 }, none), groupTree().filter((g) => !skip || !inGroup(g.id, skip)).map((g) => h('option', { value: g.id, selected: g.id === value }, indent(g.level, g.name))));
+const afterLabels = async (text) => { closeDrawer(); await poll(); await render(); toast(text); };
+function groupForm(g, parent = 0) {
+  const name = h('input', { required: true, maxlength: 60, value: g?.name || '' }), above = groupSelect(g ? g.parent_id : parent, 'No group, this is the top level', g?.id);
+  const submit = act(async () => { await api('groups' + (g ? '/' + g.id : ''), g ? 'PATCH' : 'POST', { name: name.value, parent: +above.value }); await afterLabels(g ? 'The group is changed.' : 'The group is added.'); });
+  dialog(g ? 'Change a group' : 'Add a group', h('p', {}, 'Groups are a tree, for example customer, location and provider. A host is in one group. The host filter in the menu can show a group together with all groups below it.'),
+    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } }, h('label', { class: 'f' }, 'Name', name), h('label', { class: 'f' }, 'Below', above),
+      h('div', { class: 'acts' }, h('button', { class: 'p' }, g ? 'Save' : 'Add the group'), g ? h('button', { type: 'button', class: 'del', onclick: act(async () => { if (confirm(`Delete the group ${g.name}? Its hosts and the groups in it move one level up.`)) { await api('groups/' + g.id, 'DELETE'); await afterLabels('The group is deleted.'); } }) }, 'Delete') : null)));
+  name.focus();
+}
+function labelForm(x) {
+  const has = tagsOf(x.id).map((t) => t.id), group = groupSelect(labelsOf(x.id).group_id, 'No group'), more = h('input', { placeholder: 'web server, extranet' });
+  const boxes = me.tags.map((t) => [t, h('input', { type: 'checkbox', checked: has.includes(t.id) })]);
+  const submit = act(async () => { await api(`hosts/${x.id}/labels`, 'PUT', { group: +group.value, tags: [...boxes.filter(([, b]) => b.checked).map(([t]) => t.name), ...more.value.split(',').map((t) => t.trim()).filter(Boolean)] }); await afterLabels('The group and the tags are saved.'); });
+  dialog('Group and tags', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } }, h('p', { style: 'margin:0' }, h('b', {}, x.name)), h('label', { class: 'f' }, 'Group', group),
+    boxes.length ? h('fieldset', { class: 'tagbox' }, h('legend', {}, 'Tags'), boxes.map(([t, b]) => h('label', { class: 'chk' }, b, t.name))) : null, h('label', { class: 'f' }, 'New tags, with commas between them', more), h('div', {}, h('button', { class: 'p' }, 'Save'))));
+}
 async function hosts() {
-  const d = await api('hosts'), change = (x, o) => act(async () => { await api('hosts/' + x.id, 'PATCH', o); await poll(); render(); });
+  const d = await api('hosts' + view()), change = (x, o) => act(async () => { await api('hosts/' + x.id, 'PATCH', o); await poll(); render(); });
   const remove = (x) => deleteBtn(`Delete ${x.name} and all its results? Its agent cannot send reports after this.`, async () => { await api('hosts/' + x.id, 'DELETE'); toast('The host is deleted.'); await poll(); render(); });
-  const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => { localStorage.setItem('host', x.id); poll(); } }, count(n, kind)) : count(n, kind);
+  const ofHost = (x, kind, n) => n ? h('a', { href: link('inventory', { kind }), onclick: () => { clearFilter(x.id); poll(); } }, count(n, kind)) : count(n, kind);
   const wait = d.items.filter((x) => x.state === 'pending'), active = d.items.filter((x) => x.state === 'active');
-  return [hostsHead('hosts', me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
+  const path = (x) => groupPath(labelsOf(x.id).group_id), shown = [d.local, ...active].filter((x) => onHost({ host_id: x.id })).sort((x, y) => path(x).localeCompare(path(y), 'en', { numeric: true })); // The hosts of a group stay together.
+  return [hostsHead('hosts', me.admin && me.hosts?.length ? h('button', { onclick: () => groupForm() }, 'Add group') : null, me.admin && d.on && h('button', { class: 'p', onclick: act(addHost) }, 'Add host')),
     h('p', { class: 'sub' }, 'Other Debian and Ubuntu servers send their list of packages, and also their images and containers if they have Docker. Servers with a different distribution send only their images and containers. Bilgewatch looks for vulnerabilities in the lists. It never connects to these servers.'),
     d.on ? null : h('div', { class: 'note' }, 'Agents are off. The file docs/agents.md tells how to turn them on.'),
     wait.map((x) => h('div', { class: 'card', style: 'margin-bottom:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('h2', { style: 'margin:0' }, x.name || 'No name'), tag('Waits for your decision', 'acc'), h('span', { class: 'sp' }),
@@ -1280,15 +1335,16 @@ async function hosts() {
       h('dl', {}, [...(x.hostname === x.name ? [] : [['Host name', x.hostname]]), ['Address', x.last_ip || x.ip], ['System', x.os], ['Kernel', x.kernel], ['Docker', dockerText(x)], ...packagesFact(x), ['Registered', time(x.enrolled_at) + (x.code_by ? ', with a code of ' + x.code_by : '')]].map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '–')])))),
     active.filter((x) => x.refused_ip).map((x) => h('div', { class: 'note bad' }, h('p', {}, `${x.name} sent a report from the address ${x.refused_ip} on ${time(x.refused_at)}. Bilgewatch refused it, because only ${x.ip} is permitted. If you do not know the new address, delete the host. `),
       me.admin && h('div', { class: 'acts' }, h('button', { onclick: change(x, { refused_ip: x.refused_ip }) }, 'Permit the new address'), h('button', { onclick: change(x, { forget: true }) }, 'Hide this message')))),
+    groupTable(d, shown),
     h('div', { class: 'card' }, table([
-      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null, x.no_packages ? tag('Host not examined', 'acc', NO_PACKAGES) : null)] },
+      { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, hostLabels(x), h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null, x.no_packages ? tag('Host not examined', 'acc', NO_PACKAGES) : null)] },
       { h: 'System', s: (x) => x.os, f: (x) => [osLogo(x.os), x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => x.no_packages ? '–' : num(x.pkg_count) },
       { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, ofHost(x, 'image', x.images)), h('div', { class: 'nw' }, ofHost(x, 'container', x.containers)), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
       { h: 'Your rating', s: (x) => (x.exposure === 'internet' ? 2 : x.exposure === 'internal' ? 0 : 1) + (x.weight === 'high' ? 10 : x.weight === 'low' ? 0 : 5), desc: 1, title: 'It changes the severity of the issues on the host', f: ratingCell },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
       { h: 'Address', s: (x) => x.pin_ip ? x.ip : x.last_ip || '', f: (x) => !x.id ? '–' : [x.pin_ip ? x.ip : x.last_ip, h('div', { class: 'm' }, x.pin_ip ? 'Only this address' : 'Each address')] },
       me.admin && { h: '', c: 'do keep', f: (x) => !x.id ? null : h('div', { class: 'acts' }, h('button', { onclick: change(x, { pin_ip: !x.pin_ip }) }, x.pin_ip ? 'Permit each address' : 'Permit only this address'), remove(x)) },
-    ].filter(Boolean), [d.local, ...active], { id: 'hosts' })),
+    ].filter(Boolean), shown, { id: 'hosts', empty: 'No host agrees with the filter.' })),
     d.on && active.some((x) => x.old || x.behind) ? h('div', { class: 'card cmd-card', style: 'margin-top:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Update an agent'), h('span', { class: 'sp' }), copyBtn(() => d.update)),
       h('p', { class: 'm' }, 'Start this command on each host with the label "Old agent" or "Update available". An old agent sends reports in an old format. An agent with an available update works, but it can miss something.'), h('pre', { class: 'cmdbox mono' }, d.update)) : null];
 }
@@ -1626,7 +1682,7 @@ const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPa
 // These pages have no entry of their own in the menu.
 const PARENT = { target: 'inventory', project: 'inventory', compare: 'inventory', report: 'dashboard', updates: 'hosts', ...Object.fromEntries(SETTINGS.map(([k]) => [k, 'settings'])) };
 // The pages that use the host filter
-const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'updates', 'findings', 'packages', 'scans'];
+const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'hosts', 'updates', 'findings', 'packages', 'scans'];
 const menuNumbers = () => { for (const a of document.querySelectorAll('nav a,.tabs a[data-page=updates]')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; if (a.dataset.page === 'dashboard') { const p = n ? `${count(n, 'problem')} to check` : ''; a.title = p; p ? a.setAttribute('aria-label', 'Dashboard, ' + p) : a.removeAttribute('aria-label'); } } };
 let seq = 0, lastPath = '';
 async function render() {
@@ -1640,10 +1696,7 @@ async function render() {
   const menu = PARENT[r.page] || r.page;
   for (const a of $('nav').querySelectorAll('a')) a.dataset.page === menu ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   for (const b of $('scope').children) b.setAttribute('aria-pressed', String(scope.value === b.value));
-  const key = JSON.stringify([host.value, me.label, me.hosts]);
-  if ($('host').dataset.key !== key) $('host').replaceChildren(...(me.hosts?.length ? [h('label', { class: 'f' }, 'Host', h('select', { onchange: (e) => { host.value = e.target.value; } },
-    [['', 'All hosts'], ['0', me.label], ...me.hosts.map((x) => [String(x.id), x.name])].map(([v, l]) => h('option', { value: v, selected: v === host.value }, l))))] : []));
-  $('host').dataset.key = key;
+  drawFilter();
   let c;
   try { c = await (me.setup ? setup : PAGES[r.page] || (() => [head('This page does not exist')]))(r); } catch (e) {
     c = e.down ? [head('Bilgewatch does not answer'), h('div', { class: 'note' }, h('p', {}, 'Bilgewatch possibly starts again, for example after an update. This page tries again every 10 seconds.'), h('div', { class: 'acts' }, h('button', { onclick: () => render() }, 'Try again now')))]
@@ -1654,9 +1707,8 @@ async function render() {
   if (my !== seq) return; // A newer navigation is active.
   $('tip').hidden = true;
   // A forgotten filter looks like lost data.
-  const filtered = me.hosts?.length && host.value && FILTERED.includes(r.page);
-  $('host').classList.toggle('on', !!(me.hosts?.length && host.value));
-  $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, hostName(+host.value)), '.'), h('button', { onclick: () => { host.value = ''; $('main').focus(); } }, 'Show all hosts')) : null, c));
+  const filtered = isFiltered() && FILTERED.includes(r.page);
+  $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, filterName()), '.'), h('button', { onclick: () => { showAllHosts(); $('main').focus(); } }, 'Show all hosts')) : null, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
   mark();
   menuNumbers();
@@ -1668,9 +1720,26 @@ async function render() {
     if (!modal()) closeDrawer(); // The details beside the list belong to the page before.
     openMenu(false);
     scrollTo(0, 0);
-    if (lastPath && !$('drawer').open && !$('host').contains(document.activeElement)) $('main').focus({ preventScroll: true }); // The next Tab goes into the new page.
+    if (lastPath && !$('drawer').open && !document.activeElement?.closest('#host,#tags')) $('main').focus({ preventScroll: true }); // The next Tab goes into the new page.
     lastPath = path;
   }
+}
+
+// The filter for hosts in the menu. A host is below its group.
+function drawFilter() {
+  const key = JSON.stringify([saved('host'), saved('tags'), me.label, me.hosts, me.local, me.groups, me.tags]);
+  $('host').classList.toggle('on', !!host.value);
+  $('tags').classList.toggle('on', !!tags.value.length);
+  if ($('host').dataset.key === key) return;
+  $('host').dataset.key = key;
+  if (!me.hosts?.length) { $('host').replaceChildren(); $('tags').replaceChildren(); return; }
+  const focused = document.activeElement?.closest('#host,#tags')?.id, all = [{ id: 0, name: me.label, ...me.local }, ...me.hosts], hostsOf = (g, level) => all.filter((x) => x.group_id === g).map((x) => [String(x.id), indent(level, x.name)]);
+  const places = [['', 'All hosts'], ...groupTree().flatMap((g) => [['g' + g.id, indent(g.level, g.name)], ...hostsOf(g.id, g.level + 1)]), ...hostsOf(0, 0)];
+  $('host').replaceChildren(h('label', { class: 'f' }, me.groups.length ? 'Host or group' : 'Host', h('select', { onchange: (e) => { host.value = e.target.value; } }, places.map(([v, l]) => h('option', { value: v, selected: v === host.value }, l)))));
+  const chosen = tags.value, free = me.tags.filter((t) => !chosen.includes(String(t.id)));
+  $('tags').replaceChildren(...(me.tags.length ? [free.length ? h('label', { class: 'f' }, 'Tags', h('select', { onchange: (e) => { tags.value = [...tags.value, e.target.value]; } }, h('option', { value: '', selected: true }, chosen.length ? 'And also' : 'All tags'), free.map((t) => h('option', { value: t.id }, t.name)))) : 'Tags',
+    ...chosen.map((v) => { const name = me.tags.find((t) => String(t.id) === v).name; return h('button', { 'aria-label': 'Remove the tag ' + name, onclick: () => { tags.value = tags.value.filter((x) => x !== v); } }, name, h('span', { 'aria-hidden': 'true' }, '×')); })] : []));
+  if (focused) $(focused).querySelector('select,button')?.focus();
 }
 
 let lastFinished, wasBusy, timer;
@@ -1687,14 +1756,19 @@ async function poll() {
   clearTimeout(timer);
   let wait = 60000;
   try {
-    const shown = $('scanstate')?.dataset.target, s = await api('status' + view({ host: localStorage.getItem('host') || '', ...(shown && { target: shown }) })), cur = s.running?.[0];
+    const shown = $('scanstate')?.dataset.target, s = await api('status' + view({ host: saved('host'), tag: saved('tags'), ...(shown && { target: shown }) })), cur = s.running?.[0];
     const was = me.setup;
     me = s;
     showAccount();
     if (s.setup) { if (!was && lastPath) { closeDrawer(); render(); } return; }
     if (was) render();
     me.counts.dashboard = s.problems.length;
-    if (localStorage.getItem('host') && !host.value) { localStorage.removeItem('host'); return poll(); } // The host of the filter does not exist now.
+    if (saved('host') && !host.value || saved('tags') !== tags.value.join(',')) { // A part of the filter does not exist now.
+      const [one, l] = [host.value, tags.value.join(',')];
+      one ? localStorage.setItem('host', one) : localStorage.removeItem('host');
+      localStorage.setItem('tags', l);
+      return poll();
+    }
     menuNumbers();
     if (shown) setScanControl(shown, s.target_scan);
     if (cur || s.queued || s.reading) wait = 10000;

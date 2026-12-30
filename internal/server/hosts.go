@@ -634,7 +634,7 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 
 // ---- API ----
 
-func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
+func (a *App) getHosts(_ http.ResponseWriter, r *http.Request) (any, error) {
 	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,COALESCE(hr.exposure,'') exposure,COALESCE(hr.weight,'') weight,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
 		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 LEFT JOIN host_ratings hr ON hr.host_id=h.id ORDER BY h.state DESC,h.name`, agent.Protocol)
 	for _, h := range hs {
@@ -644,6 +644,10 @@ func (a *App) getHosts(http.ResponseWriter, *http.Request) (any, error) {
 	out := map[string]any{"on": a.cfg.AgentURL != "", "items": hs}
 	if err == nil {
 		out["local"], err = a.localHost()
+	}
+	if err == nil {
+		out["findings"], err = rows(a.db, "SELECT t.host_id,COUNT(CASE WHEN f.sev=4 THEN 1 END) critical,COUNT(CASE WHEN f.sev=3 THEN 1 END) high,COUNT(DISTINCT CASE WHEN "+urgent+" THEN f.rule||' '||t.id END) urgent"+
+			fromOpen+open+scopeSQL(r.URL.Query().Get("scope"))+" GROUP BY t.host_id")
 	}
 	if err == nil && a.cfg.AgentURL != "" {
 		out["update"], err = agentCommand(a.cfg.AgentURL, "", "update")
@@ -836,7 +840,7 @@ func (a *App) deleteHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 	err = a.writeAuth()
 	ts, derr := rows(a.db, "DELETE FROM targets WHERE host_id=? RETURNING id", id)
 	_, rerr := a.db.Exec("DELETE FROM host_ratings WHERE host_id=?", id)
-	err = errors.Join(err, derr, rerr)
+	err = errors.Join(err, derr, rerr, dropLabels(a.db, id), dropOldTags(a.db))
 	for _, t := range ts {
 		os.Remove(a.reportPath(t["id"].(int64)))
 	}

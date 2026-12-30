@@ -105,7 +105,12 @@ func TestUpdateOfDatabase(t *testing.T) {
 		t.Error(err)
 	}
 	os.Rename(path+".x", copyOf(path, firstSchema))
-	if err := checkBackup(path); err == nil || !strings.Contains(err.Error(), "newer version") {
+	// This database has two steps, so the check needs a version with fewer steps.
+	all := dbSteps
+	dbSteps = dbSteps[:1]
+	err = checkBackup(path)
+	dbSteps = all
+	if err == nil || !strings.Contains(err.Error(), "newer version") {
 		t.Error(err)
 	}
 	if st, err := os.Stat(copyOf(path, firstSchema)); err != nil || st.Mode().Perm() != 0o600 {

@@ -157,14 +157,6 @@ func scopeSQL(scope string) string {
 	return ""
 }
 
-// hostSQL limits a query to one host. 0 is the server on which Bilgewatch runs, and without a number there is no limit.
-func hostSQL(q url.Values) string {
-	if n, err := strconv.ParseUint(q.Get("host"), 10, 32); err == nil {
-		return fmt.Sprintf(" AND t.host_id=%d", n)
-	}
-	return ""
-}
-
 func viewSQL(q url.Values) string { return scopeSQL(q.Get("scope")) + hostSQL(q) }
 
 // queueNew adds a scan for each new target and for each tag that has a new image.

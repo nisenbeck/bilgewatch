@@ -759,7 +759,7 @@ def test_focus_after_menu(open_page):
 
 def test_own_server_in_hosts(open_page):
     page = open_page("#/hosts")
-    own = page.locator("main tbody tr").nth(0)
+    own = page.locator("main .card:not(#groups) tbody tr").nth(0)
     expect(own).to_contain_text("This server")
     expect(own.locator("button")).to_have_count(0)
 
@@ -808,7 +808,7 @@ def test_accept_new_host_after_copy(open_page):
         state["now"] = "active"
         route.fulfill(json={"ok": True})
 
-    page.route("**/api/hosts", add_host)
+    page.route(re.compile(r"/api/hosts(\?|$)"), add_host)
     page.route("**/api/hosts/99", accept)
     page.click('main button:has-text("Add host")')
     page.click('dialog button:text-is("Copy")')
@@ -862,7 +862,7 @@ def test_host_without_packages(open_page):
                 x.update(no_packages=True, target_id=None, pkg_count=None, list=None, programs=None, new_kernel="")
         route.fulfill(response=answer, json=data)
 
-    page.route("**/api/hosts", change)
+    page.route(re.compile(r"/api/hosts(\?|$)"), change)
     page.route("**/api/updates", change)
     page.goto(page.url.split("#")[0] + "#/hosts")
     expect(page.locator("main h1")).to_have_text("Hosts")
@@ -1044,6 +1044,69 @@ def test_host_filter_does_not_hide_the_selection(open_page):
     page.goto(base + "#/")
     page.click('#problems a:text-is("Show them")')
     expect(page.locator("#host select")).to_have_value("")
+
+
+def test_group_filter(open_page):
+    page = open_page("#/hosts")
+    groups, hosts = page.locator("#groups tbody tr"), page.locator('main .card:has(th:has-text("Your rating")) tbody tr')
+    expect(groups).to_have_count(4)
+    expect(hosts).to_have_count(4)
+    expect(groups.nth(0)).to_contain_text("Customer A")
+    expect(groups.nth(0).locator("td").nth(1)).to_have_text("2")  # Also the hosts of the groups below it
+    expect(hosts.filter(has_text="web1")).to_contain_text("Customer A / Cloud")
+    expect(hosts.locator("td:first-child")).to_have_text([re.compile(x) for x in ["docker-host", "shop", "web1", "mail"]])  # In the order of the groups
+    page.click('#groups button:text-is("Customer A")')
+    expect(page.locator("#host option:checked")).to_have_text("Customer A")
+    expect(page.locator(".note.filter")).to_contain_text("only Customer A")
+    expect(hosts).to_have_count(2)
+    expect(groups).to_have_count(3)
+    expect(page.locator('nav a:text-is("Hosts")')).to_have_attribute("data-n", "2")
+    # A tag makes the filter more exact.
+    page.select_option("#tags select", label="web server")
+    expect(hosts).to_have_count(1)
+    expect(page.locator(".note.filter")).to_contain_text("only Customer A, hosts with the tag web server")
+    page.click('nav a:text-is("Inventory")')
+    expect(page.locator("main tbody tr")).to_have_count(5)
+    expect(page.locator('nav a:text-is("Inventory")')).to_have_attribute("data-n", "5")
+    page.reload()
+    expect(page.locator("main tbody tr")).to_have_count(5)
+    page.get_by_role("button", name="Remove the tag web server").click()
+    expect(page.locator("main tbody tr")).to_have_count(6)
+    page.get_by_role("button", name="Show all hosts").click()
+    expect(page.locator("#host select")).to_have_value("")
+    # A tag or a group that does not exist now goes out of the filter.
+    page.evaluate("localStorage.setItem('host', 'g99'); localStorage.setItem('tags', '1,99')")
+    page.reload()
+    expect(page.locator(".note.filter")).to_contain_text("only hosts with the tag extranet")
+    assert page.evaluate("[localStorage.getItem('host'), localStorage.getItem('tags')]") == [None, "1"]
+
+
+def test_change_groups_and_tags(open_page):
+    with server() as at:
+        page = open_page("#/hosts", at=at)
+        page.click('main button:text-is("Add group")')
+        page.fill('dialog label:has-text("Name") input', "Hosting")
+        page.select_option('dialog label:has-text("Below") select', label="Customer B")
+        page.click('dialog button:text-is("Add the group")')
+        expect(page.locator("#groups tbody tr")).to_have_count(5)
+        page.get_by_role("link", name="Group and tags: shop").click()
+        page.select_option('dialog label:has-text("Group") select', label="Hosting")
+        page.check('dialog label:has-text("extranet") input')
+        page.fill('dialog label:has-text("New tags") input', "<b>hypervisor</b>, shop")
+        page.click('dialog button:text-is("Save")')
+        row = page.locator('main tr:has(a[aria-label="Group and tags: shop"])')
+        expect(row).to_contain_text("Customer B / Hosting")
+        expect(row.locator(".label")).to_have_text(["<b>hypervisor</b>", "extranet", "shop"])
+        # A group cannot be below itself, and the form does not offer it.
+        page.get_by_role("button", name="Change the group Customer B").click()
+        expect(page.locator('dialog option:text-is("Hosting")')).to_have_count(0)
+        page.once("dialog", lambda d: d.accept())
+        page.click('dialog button:text-is("Delete")')
+        expect(row).to_contain_text("Hosting")
+        expect(row).not_to_contain_text("Customer B")
+        guest = open_page("#/hosts", user="guest", at=at)
+        expect(guest.locator("#groups tbody tr")).to_have_count(4)
+        expect(guest.locator("#groups button:text-is('Change'), main a:text-is('Group and tags')")).to_have_count(0)
 
 
 def test_host_select_keeps_the_focus(open_page):
