@@ -149,6 +149,8 @@ td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left
 .stack td{display:block;min-width:0;max-width:100%;width:auto;padding:0;border:0;text-align:left;white-space:normal}.stack td:empty{display:none}.stack td[data-l]::before{content:attr(data-l) " ";color:var(--ink2);font-size:12.5px}
 .stack td.name{flex:1 1 100%;font-size:15px}tr:has(.mapbtn) td.name{padding-right:52px}.stack td.mapcell{position:absolute;top:10px;right:0}.stack td.ai{display:none}.stack td:has(>input[type=checkbox]){width:24px;padding-top:3px}.stack td:has(>input[type=checkbox])+td.name{flex:1 1 calc(100% - 60px)}
 .stack td.keep:not(:empty){position:static;padding:4px 0 0;flex:1 1 100%}.stack td .acts{flex-direction:row;flex-wrap:wrap;justify-content:flex-start}}
+#scanstate{display:inline-flex;align-items:center;gap:8px;min-height:34px;margin-right:0;font-weight:600;outline-offset:4px}.spin{width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%}
+@media(prefers-reduced-motion:no-preference){.spin{animation:spin 1s linear infinite}}@keyframes spin{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:no-preference){.strip i{animation:draw .5s ease-out}}@keyframes draw{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
 @media(forced-colors:active){.lad i,.strip i,.tag.flag,.alarm::before{forced-color-adjust:none}}
 .lead{font-size:18px;margin:4px 0 12px}

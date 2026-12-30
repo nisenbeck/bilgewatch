@@ -207,6 +207,14 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	queue["reading"] = reading
+	// The page of a target shows its own scan.
+	if id, err := strconv.ParseInt(r.URL.Query().Get("target"), 10, 64); err == nil {
+		var status string
+		if err := a.db.QueryRow("SELECT status FROM scans WHERE target_id=? AND status IN('queued','running') LIMIT 1", id).Scan(&status); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		queue["target_scan"] = status
+	}
 	queue["running"] = cur
 	queue["user"] = a.user(r)
 	queue["admin"] = a.isAdmin(r)

@@ -809,6 +809,17 @@ async function inventory({ q }) {
 }
 
 // ---- Target ----
+// While a scan runs or waits, the page shows this instead of the button. poll() keeps it current.
+function scanControl(id, state) {
+  const start = act(async () => { await api('scans', 'POST', { target: +id }); setScanControl(id, 'queued'); $('scanstate').focus(); poll(); });
+  return h('div', { id: 'scanstate', role: 'status', tabindex: '-1', 'data-target': id, 'data-state': state },
+    state ? [h('i', { class: 'spin', 'aria-hidden': 'true' }), state === 'running' ? 'Scan runs' : 'Scan waits in the queue'] : me.admin ? h('button', { class: 'p', onclick: start }, 'Scan now') : null);
+}
+function setScanControl(id, state) {
+  const old = $('scanstate');
+  if (old && old.dataset.target === String(id) && old.dataset.state !== state) old.replaceWith(scanControl(id, state));
+}
+
 async function targetPage({ id, q }) {
   const d = await api('targets/' + id), t = d.target, c = d.counts, tab = q.get('tab') || 'overview';
   const isImage = ['image', 'registry', 'candidate'].includes(t.kind), isContainer = t.kind === 'container';
@@ -831,7 +842,7 @@ async function targetPage({ id, q }) {
       ...(d.has_report ? [['cyclonedx', 'CycloneDX'], ['spdx', 'SPDX']].map(([f, l]) => h('a', { class: 'btn', href: `api/targets/${id}/sbom?format=${f}`, download: true }, `SBOM (${l})`)) : []),
       me.admin && t.kind === 'registry' ? deleteBtn(`Delete ${t.name} and its results?`, async () => { await api('targets/' + id, 'DELETE'); toast('The target is deleted.'); location.hash = '#/inventory'; }) : null,
       !me.admin || gone || t.kind === 'candidate' ? null : h('button', { onclick: t.enabled ? () => excludeForm(t) : act(async () => { await api('targets/' + id, 'PATCH', { enabled: true }); reload(); }) }, t.enabled ? 'Exclude' : 'Include'),
-      me.admin && !gone && h('button', { class: 'p', onclick: act(async () => { await api('scans', 'POST', { target: +id }); toast('The scan is in the queue.'); poll(); }) }, 'Scan now')),
+      gone ? null : scanControl(id, d.scans.find((x) => ['queued', 'running'].includes(x.status))?.status || '')),
     gone ? h('div', { class: 'note' }, h('b', {}, `This ${KIND[t.kind].toLowerCase()} does not exist now. `), `Bilgewatch saw it for the last time ${ago(t.last_seen)}. The page shows the last results, and they are not in the counts. `, h('a', { href: '#/inventory' }, 'Show the inventory')) : null,
     t.enabled ? null : h('div', { class: 'note' }, h('b', {}, `This target is excluded ${t.excluded_until ? 'until ' + day(t.excluded_until) : 'without an end date'}.`),
       h('div', { class: 'desc' }, t.excluded_reason || 'There is no reason.'), t.excluded_at ? h('div', { class: 'm' }, [day(t.excluded_at), t.excluded_by].filter(Boolean).join(', ')) : null),
@@ -1676,7 +1687,7 @@ async function poll() {
   clearTimeout(timer);
   let wait = 60000;
   try {
-    const s = await api('status' + view({ host: localStorage.getItem('host') || '' })), cur = s.running?.[0];
+    const shown = $('scanstate')?.dataset.target, s = await api('status' + view({ host: localStorage.getItem('host') || '', ...(shown && { target: shown }) })), cur = s.running?.[0];
     const was = me.setup;
     me = s;
     showAccount();
@@ -1685,6 +1696,7 @@ async function poll() {
     me.counts.dashboard = s.problems.length;
     if (localStorage.getItem('host') && !host.value) { localStorage.removeItem('host'); return poll(); } // The host of the filter does not exist now.
     menuNumbers();
+    if (shown) setScanControl(shown, s.target_scan);
     if (cur || s.queued || s.reading) wait = 10000;
     $('status').replaceChildren(...[
       cur ? h('p', {}, h('b', {}, 'Scan runs: '), h('a', { href: '#/target/' + cur.target_id }, cur.name), on(cur), s.queued ? [' (', h('a', { href: '#/scans' }, `${num(s.queued)} in queue`), ')'] : '') : h('p', {}, 'No scan runs.'),

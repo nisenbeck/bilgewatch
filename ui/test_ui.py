@@ -1385,6 +1385,40 @@ def test_queue(open_page):
         expect(guest.locator("main button:has-text(\"Cancel\")")).to_have_count(0)
 
 
+def test_scan_button_during_a_scan(open_page):
+    with server() as at:
+        state = {"target_scan": None}
+
+        def status(route):
+            r = route.fetch()
+            body = r.json()
+            if state["target_scan"] is not None and "target_scan" in body:
+                body["target_scan"] = state["target_scan"]
+            route.fulfill(response=r, json=body)
+
+        page = open_page("#/target/2?tab=packages", at=at)
+        page.route("**/api/status*", status)
+        button, note = page.locator('main button:text-is("Scan now")'), page.locator("#scanstate")
+        button.click()
+        expect(note).to_have_text("Scan waits in the queue")
+        expect(note.locator(".spin")).to_be_visible()
+        expect(button).to_have_count(0)
+        page.reload()  # The state comes from the server, not only from the click.
+        expect(note).to_have_text("Scan waits in the queue")
+        expect(button).to_have_count(0)
+        state["target_scan"] = "running"
+        page.evaluate("dispatchEvent(new Event('visibilitychange'))")  # The page asks for the state again.
+        expect(note).to_have_text("Scan runs")
+        guest = open_page("#/target/2", user="guest", at=at)
+        expect(guest.locator("#scanstate")).to_have_text("Scan waits in the queue")
+        other = open_page("#/target/3", at=at)
+        expect(other.locator('main button:text-is("Scan now")')).to_be_enabled()
+        state["target_scan"] = ""
+        page.evaluate("dispatchEvent(new Event('visibilitychange'))")  # The page asks for the state again.
+        expect(button).to_be_enabled()
+        expect(note.locator(".spin")).to_have_count(0)
+
+
 def test_session_ends(open_page, base):
     page = open_page("#/scans")
     page.context.clear_cookies()
