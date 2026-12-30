@@ -1274,7 +1274,7 @@ def test_targets_of_one_cve(open_page):
     n = int(row.locator('a[aria-label^="Targets:"]').inner_text())
     row.locator('a[aria-label^="Targets:"]').click()
     expect(page.get_by_role("button", name="CVE-2026-0001 ✕")).to_be_visible()
-    for text in page.locator("main tbody tr td:first-child").all_inner_texts():
+    for text in page.locator("main tbody td.name").all_inner_texts():
         assert "CVE-2026-0001" in text
     assert page.locator("main tbody tr").count() >= n
     page.get_by_role("button", name="CVE-2026-0001 ✕").click()
@@ -1480,6 +1480,60 @@ def test_changes_of_a_day(open_page):
     page.locator("main .trend tbody tr").nth(1).get_by_role("button").click()
     expect(page.locator("dialog[open]")).to_contain_text("CVE-2026-0060")
     expect(page.locator("dialog[open]")).to_contain_text("node:20")
+
+
+def test_keys_for_findings(open_page):
+    for width in (1360, 1800):  # The details are above the list, or beside it.
+        page = open_page("#/findings", viewport={"width": width, "height": 900})
+        name = lambda i: page.locator("main tbody tr").nth(i).locator("[data-rule]").inner_text()
+        panel = page.locator("dialog[open] h1")
+        page.keyboard.press("j")
+        expect(panel).to_have_text(name(0))
+        expect(page.locator("main tr.sel")).to_contain_text(name(0))
+        page.keyboard.press("j")
+        page.keyboard.press("j")  # Faster than the answer of the server
+        expect(panel).to_have_text(name(2))
+        page.keyboard.press("k")
+        expect(panel).to_have_text(name(1))
+        page.keyboard.press("e")
+        reason = page.locator("dialog[open] textarea")
+        expect(reason).to_be_focused()
+        expect(reason).to_have_value("")
+        page.keyboard.type("jke")  # In a field, a letter is a letter.
+        expect(reason).to_have_value("jke")
+        expect(panel).to_have_text(name(1))
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Turn these keys off").click()
+        page.keyboard.press("j")
+        page.wait_for_timeout(200)
+        expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def test_accept_selected_findings(open_page):
+    with server() as own:
+        page = open_page("#/target/2?tab=findings&sort=rule&dir=asc", at=own)
+        button = page.locator('main button:has-text("selected")')
+        expect(button).to_be_hidden()
+        page.get_by_label("Select CVE-2026-0002").check()
+        page.keyboard.press("Escape")
+        page.locator('main [data-rule^="CVE-2026-0004"]').click()
+        page.keyboard.press("x")
+        page.keyboard.press("Escape")
+        page.locator('main .pager button:has-text("Next")').click()
+        page.get_by_label("Select CVE-2026-0055").check()
+        expect(button).to_have_text("Accept 3 selected")
+        button.click()
+        expect(page.locator("dialog")).to_contain_text("You selected 3 findings")
+        page.get_by_label("Reason").fill("We examined them.")
+        page.click('dialog button:has-text("Add exceptions")')
+        # CVE 2 is urgent, and the form does not accept this without a second click.
+        expect(page.locator("#toast.on")).to_contain_text("2 exceptions added. 1 finding of the type")
+        expect(button).to_be_hidden()
+        page.goto(own + "#/target/2?tab=findings&state=ignored")
+        expect(page.locator("main tbody")).to_contain_text("CVE-2026-0055")
+        expect(page.locator("main tbody")).to_contain_text("CVE-2026-0004")
+        page = open_page("#/target/2?tab=findings", at=own, user="guest")
+        expect(page.locator("main tbody input")).to_have_count(0)
 
 
 def test_old_list_of_services(open_page):

@@ -112,6 +112,12 @@ The dashboard shows the findings that you should correct first. These findings a
 
 Targets with an open port come first. An older finding can become urgent later, for example when CISA adds the CVE. It then has the label "Newly urgent" for seven days.
 
+## Work through a list
+
+On the page Findings and in the tab "Findings" of a target, you can use the keyboard. `j` opens the next finding and `k` the previous one. `e` goes to the form for an exception, and `x` selects the row. If a different program uses these keys, turn them off below the list.
+
+To accept some findings together, select "One row per finding", select the rows and click "Accept selected". The selection stays if you go to the next page of the list, but not if you change the filter.
+
 ## Path of an attacker
 
 The details of a CVE show through which container an attacker can get to the package. With a red line, other computers can open a port of the container. With a dashed line, the port is open only on the server itself.

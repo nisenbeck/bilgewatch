@@ -1016,6 +1016,9 @@ function pager(r, q) {
 }
 const ruleLink = (id, ctx) => h('a', { class: 'nw', 'data-rule': id + ' ' + (ctx?.id || ''), href: location.hash || '#/', onclick: (e) => { e.preventDefault(); openRule(id, ctx); } }, id);
 
+// The IDs of the selected rows. The selection is for one list with one filter, but it can be on many pages of it.
+const picked = new Set();
+let pickedIn = '';
 async function findingsList(q, fixed = {}, onMap = true) {
   const p = new URLSearchParams(q); p.delete('tab');
   if (!fixed.target) for (const [k, v] of new URLSearchParams(view())) p.set(k, v);
@@ -1024,6 +1027,11 @@ async function findingsList(q, fixed = {}, onMap = true) {
   p.set('group', grouped ? 'rule' : '');
   const r = await api('findings?' + p);
   const csv = new URLSearchParams(p); for (const k of ['group', 'page', 'sort', 'dir']) csv.delete(k);
+  const canAccept = me.admin && !grouped && !['resolved', 'ignored', 'came'].includes(q.get('state'));
+  if (pickedIn !== csv.toString()) { picked.clear(); pickedIn = csv.toString(); }
+  const some = h('button', { class: 'p', onclick: () => acceptAll(new URLSearchParams({ ...fixed, id: [...picked] }).toString(), picked.size, true) });
+  const showPicked = () => { some.hidden = !picked.size; some.textContent = `Accept ${num(picked.size)} selected`; };
+  showPicked();
   return [
     h('div', { class: 'filters' }, search(q, 'CVE, package, title or file'),
       select('State', 'state', q, [['new', 'New in 7 days'], ['urgent', 'Newly urgent in 7 days'], ['resolved', 'Resolved'], ['ignored', 'With exception'], ...(q.get('state') === 'came' ? [['came', 'Found, also if resolved']] : [])]),
@@ -1038,21 +1046,53 @@ async function findingsList(q, fixed = {}, onMap = true) {
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
       h('span', { class: 'sp' }),
       fixed.target ? null : h('select', { 'aria-label': 'Grouping', onchange: (e) => setQuery({ group: e.target.value, sort: '', dir: '' }) }, h('option', { value: '' }, 'Group by CVE'), h('option', { value: 'none', selected: !grouped }, 'One row per finding')),
-      me.admin && !grouped && r.total.n && !['resolved', 'ignored', 'came'].includes(q.get('state')) ? h('button', { onclick: () => acceptAll(csv.toString(), r.total.n) }, 'Accept all') : null,
+      canAccept ? some : null, canAccept && r.total.n ? h('button', { onclick: () => acceptAll(csv.toString(), r.total.n) }, 'Accept all') : null,
       h('a', { class: 'btn', href: 'api/findings.csv?' + csv, download: true }, 'CSV')),
-    h('div', { class: 'card' }, table([
+    h('div', { class: 'card', 'data-keys': true }, table([
+      ...(canAccept ? [{ h: '', w: '34px', label: 'Select', f: (f) => h('input', { type: 'checkbox', 'aria-label': `Select ${f.rule} ${f.pkg || f.location}`, checked: picked.has(f.id), onchange: (e) => { e.target.checked ? picked.add(f.id) : picked.delete(f.id); showPicked(); } }) }] : []),
       { h: 'Finding', k: 'rule', f: (f) => [ruleLink(f.rule, f), h('div', { class: 'm' }, cut(f.title, 130))] },
       { h: 'Severity', k: 'sev', w: '88px', desc: 1, f: (f) => sev(f.sev) },
       { h: 'Signals', k: 'signals', w: grouped ? '15%' : '104px', desc: 1, title: 'Sorts by known attacks, then by available fix', f: (f) => [f.kev ? kevTag() : null, fixTag(f), f.is_new ? tag('New', 'acc') : null] },
-      grouped ? { h: 'Package', k: 'pkg', w: '17%', f: (f) => pkgs(f.pkgs) || '–' } : { h: 'Package or file', k: 'pkg', w: fixed.target ? '22%' : '13%', f: (f) => [cut(f.pkg || f.message || f.location, 160), f.pkg && f.location ? h('div', { class: 'm', title: f.location }, cut(f.location, 120)) : null] },
-      ...(grouped ? [] : [{ h: 'Version', k: 'installed', w: fixed.target ? '17%' : '13%', f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), f.fixed ? h('div', { class: 'mono' }, '→\u00a0' + f.fixed) : null] : '–' }]),
+      grouped ? { h: 'Package', k: 'pkg', w: '17%', f: (f) => pkgs(f.pkgs) || '–' } : { h: 'Package or file', k: 'pkg', w: fixed.target ? '19%' : '13%', f: (f) => [cut(f.pkg || f.message || f.location, 160), f.pkg && f.location ? h('div', { class: 'm', title: f.location }, cut(f.location, 120)) : null] },
+      ...(grouped ? [] : [{ h: 'Version', k: 'installed', w: fixed.target ? '14%' : '13%', f: (f) => f.pkg ? [h('span', { class: 'mono' }, f.installed), f.fixed ? h('div', { class: 'mono' }, '→\u00a0' + f.fixed) : null] : '–' }]),
       { h: 'EPSS', n: 1, k: 'epss', w: '58px', title: 'Probability of an attack in the next 30 days', f: (f) => pct(f.epss) },
       ...(fixed.target ? [] : [grouped ? { h: 'Targets', n: 1, k: 'targets', w: '76px', l: (f) => link('findings', { ...Object.fromEntries(q), page: '0', sort: '', dir: '', group: 'none', rule: f.rule }), f: (f) => num(f.targets) } : { h: 'Target', k: 'target', w: '14%', f: (f) => [h('a', { href: '#/target/' + f.target_id }, f.target), h('div', {}, hostTag(f))] }]),
       { h: q.get('state') === 'resolved' && !grouped ? 'Resolved' : 'First seen', k: q.get('state') === 'resolved' && !grouped ? 'resolved_at' : 'first_seen', w: '96px', desc: 1, c: 'nw', f: (f) => day(q.get('state') === 'resolved' && !grouped ? f.resolved_at : f.first_seen) },
       ...(['resolved', 'ignored'].includes(q.get('state')) ? [] : [{ h: '', c: 'do ai', w: '101px', f: (f) => aiBtn(f.rule, grouped ? null : f) }]),
       ...(!onMap || ['resolved', 'ignored'].includes(q.get('state')) ? [] : [mapCol((f) => [{ cve: f.rule }, f.rule])]),
     ], r.items, { q, fixed: true, click: (f) => openRule(f.rule, f), empty: 'No finding agrees with the filter.' }), pager(r, q)),
+    r.total.n ? keysHint(canAccept) : null,
   ];
+}
+
+// ---- Keys for a list of findings ----
+// A program that reads the page or writes the voice of the user can send single letters. So the user can turn the keys off.
+const keysOn = () => saved('keys') !== 'off';
+function keysHint(canAccept) {
+  const line = h('p', { class: 'm keys' }), key = (k, text) => [h('kbd', {}, k), ' ' + text];
+  const draw = () => line.replaceChildren(...[keysOn() ? [key('j', 'next finding, '), key('k', 'previous finding'), me.admin ? [', ', key('e', 'add an exception')] : null, canAccept ? [', ', key('x', 'select')] : null, '. '] : null,
+    h('button', { class: 'linkbtn', onclick: () => { localStorage.setItem('keys', keysOn() ? 'off' : 'on'); draw(); line.querySelector('button').focus(); } }, keysOn() ? 'Turn these keys off' : 'Turn on the keys for this list')].flat(9).filter(Boolean));
+  draw();
+  return line;
+}
+let cursor = ''; // The finding of the last key or click. The details of it can still load.
+function listKey(e) {
+  const list = $('main').querySelector('[data-keys]'), dlg = $('drawer');
+  if (!list || !keysOn() || e.ctrlKey || e.metaKey || e.altKey || !'jkex'.includes(e.key) || $('palette') || e.target.closest('textarea,select,input:not([type=checkbox])')) return;
+  if (dlg.open && dlg.getAttribute('aria-label') !== 'Finding details') return; // A form
+  const links = [...list.querySelectorAll('tbody [data-rule]')], at = links.findIndex((a) => a.dataset.rule === cursor);
+  e.preventDefault();
+  if (e.key === 'e') {
+    const form = dlg.open && dlg.querySelector('form');
+    if (form) { form.closest('details').open = true; form.querySelector('textarea').focus(); }
+  } else if (e.key === 'x') links[at]?.closest('tr').querySelector('input[type=checkbox]')?.click();
+  else {
+    const next = links[e.key === 'j' ? at + 1 : Math.max(0, at - 1)];
+    if (!next) return;
+    cursor = next.dataset.rule;
+    next.closest('tr').scrollIntoView({ block: 'nearest' });
+    next.click();
+  }
 }
 
 // ---- Copy for AI ----
@@ -1159,14 +1199,14 @@ async function packageEffect(o) {
     + (p.urgent ? `${count(p.urgent, 'finding')} of the type "Act now" ${p.urgent === 1 ? 'stays' : 'stay'} open.` : 'Vulnerabilities of the type "Act now" stay open.');
 }
 // One reason for all findings of the current filter.
-function acceptAll(filter, n) {
+function acceptAll(filter, n, selected) {
   const reason = reasonField(), days = daysField(), urgent = h('input', { type: 'checkbox' });
   const submit = act(async () => {
     const r = await api('ignores', 'POST', { filter, number: n, urgent: urgent.checked, reason: reason.value, days: +days.value });
-    $('drawer').close(); toast(`${count(r.added, 'exception')} added.`); render(); poll();
+    picked.clear(); $('drawer').close(); toast(`${count(r.added, 'exception')} added.${r.added < n ? ` ${count(n - r.added, 'finding')} of the type "Act now" or with a sign of an attack ${n - r.added === 1 ? 'stays' : 'stay'} open.` : ''}`); render(); poll();
   });
-  dialog('Accept the findings of this list', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
-    h('p', { style: 'margin:0' }, `The list has ${count(n, 'open finding')}. Each one gets an exception with the same reason. New findings stay open. If attacks on an accepted vulnerability become known, it is open again.`),
+  dialog(selected ? 'Accept the selected findings' : 'Accept the findings of this list', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
+    h('p', { style: 'margin:0' }, `${selected ? `You selected ${count(n, 'finding')}` : `The list has ${count(n, 'open finding')}`}. Each one gets an exception with the same reason. New findings stay open. If attacks on an accepted vulnerability become known, it is open again.`),
     h('label', { class: 'chk' }, urgent, 'Also accept signs of an attack and findings of the type "Act now", also if they become urgent later'),
     h('label', { class: 'f' }, 'Reason', reason), h('label', { class: 'f' }, 'Valid for', days), h('div', {}, h('button', { class: 'p' }, 'Add exceptions'))));
 }
@@ -1232,9 +1272,13 @@ function ruleSteps(r, list) {
 }
 const isSnap = (name) => name.startsWith('/snap/');
 const hostCommand = (cmd) => [h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Command'), h('span', { class: 'sp' }), copyBtn(() => cmd)), h('pre', { class: 'cmdbox mono' }, cmd)];
+let ruleSeq = 0;
 async function openRule(id, ctx = {}) {
+  const my = ++ruleSeq;
+  cursor = id + ' ' + (ctx.id || '');
   let r;
   try { r = await api('rules/' + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
+  if (my !== ruleSeq) return; // The user already opened the next one.
   const dlg = $('drawer'), openF = r.findings.filter((f) => !f.ignore_id);
   const reason = reasonField();
   const places = ctx.target_id ? [] : [...new Map(openF.map((f) => [f.target_id, f])).values()];
@@ -1294,8 +1338,8 @@ function showDrawer(key, label, beside, narrow) {
   const dlg = $('drawer');
   dlg.setAttribute('aria-label', label);
   if (!dlg.open) { dlg.classList.toggle('beside', beside); dlg.classList.toggle('narrow', !!narrow); beside ? dlg.show() : dlg.showModal(); }
-  else if (!modal()) dlg.querySelector('h1').focus(); // Tells a screen reader that the details changed.
-  dlg.scrollTop = 0; dlg.dataset.key = key; mark();
+  else if (!modal() || !dlg.contains(document.activeElement)) dlg.querySelector('h1').focus(); // Tells a screen reader that the details changed.
+  dlg.scrollTop = 0; dlg.dataset.key = cursor = key; mark();
 }
 const mark = () => {
   const key = $('drawer').open ? $('drawer').dataset.key : null;
@@ -1958,6 +2002,8 @@ $('drawer').addEventListener('close', () => { document.body.append(toastBox); ma
 $('find').addEventListener('click', openPalette);
 addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  if (e.key.length === 1) { listKey(e); return; }
+  if (e.key === 'Escape') ruleSeq++; // Details that still load do not open any more.
   if (e.key !== 'Escape' || modal() || $('palette')) return;
   if ($('rail').classList.contains('open')) { openMenu(false); $('menu').focus(); } else closeDrawer();
 });

@@ -55,6 +55,20 @@ func filter(q url.Values) (string, []any, error) {
 		}
 		w += " AND f.sev IN(" + strings.Join(ns, ",") + ")"
 	}
+	if s := q.Get("id"); s != "" { // The findings that the user selected in a list
+		l := strings.Split(s, ",")
+		if len(l) > maxSelected {
+			return "", nil, bad("Select a maximum of %d findings.", maxSelected)
+		}
+		for i, x := range l {
+			n, err := strconv.ParseInt(x, 10, 64)
+			if err != nil {
+				return "", nil, bad("invalid finding")
+			}
+			l[i] = strconv.FormatInt(n, 10)
+		}
+		w += " AND f.id IN(" + strings.Join(l, ",") + ")"
+	}
 	if s := q.Get("class"); s != "" {
 		w += " AND f.class=?"
 		args = append(args, s)
@@ -120,7 +134,10 @@ func filter(q url.Values) (string, []any, error) {
 	return w, args, nil
 }
 
-const pageSize = 50
+const (
+	pageSize    = 50
+	maxSelected = 500
+)
 
 // orderBy makes the sort order for a click on a table header. Only known columns pass.
 func orderBy(q url.Values, cols map[string]string, def string) (string, error) {

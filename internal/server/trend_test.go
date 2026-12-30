@@ -98,3 +98,22 @@ func TestChangesOfADay(t *testing.T) {
 		t.Error("a resolved finding cannot get an exception:", w.Code, w.Body)
 	}
 }
+
+func TestSelectedFindings(t *testing.T) {
+	a, h := testApp(t)
+	if _, err := a.db.Exec(`INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(900,'image','a',1,1); INSERT INTO rules(id,class) VALUES('CVE-1','vuln');
+		INSERT INTO findings(id,target_id,fp,class,rule,pkg,sev,first_seen,last_seen) VALUES(1,900,'1','vuln','CVE-1','a',3,1,1),(2,900,'2','vuln','CVE-1','b',3,1,1),(3,900,'3','vuln','CVE-1','c',3,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"x", "1)", "1,,2", strings.Repeat("1,", maxSelected) + "1"} {
+		if w := call(h, "GET", "/api/findings?id="+id, ""); w.Code != 400 {
+			t.Error(id[:1], w.Code)
+		}
+	}
+	if w := call(h, "POST", "/api/ignores", `{"filter":"target=900&id=1,3","number":2,"reason":"x","days":30}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"added":2`) {
+		t.Fatal(w.Code, w.Body)
+	}
+	if l, err := rows(a.db, "SELECT pkg FROM findings WHERE ignore_id=0"); err != nil || len(l) != 1 || l[0]["pkg"] != "b" {
+		t.Error("the wrong findings are accepted:", l, err)
+	}
+}
