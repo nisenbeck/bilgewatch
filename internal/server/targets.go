@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"bilgewatch/internal/common"
 	"bilgewatch/internal/docker"
@@ -69,6 +70,9 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open, id); err != nil {
 		return nil, err
 	}
+	if out["trend"], err = a.targetTrend(id, time.Now()); err != nil {
+		return nil, err
+	}
 	layers, err := rows(a.db, `SELECT l.idx,l.diff_id,l.size,l.command,l.created,
 		(SELECT COUNT(*) FROM packages p WHERE p.target_id=l.target_id AND p.layer=l.diff_id) packages,
 		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.medium,0) medium,COALESCE(c.low,0) low,
@@ -114,6 +118,63 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	_, statErr := os.Stat(a.reportPath(id))
 	out["has_report"] = statErr == nil
 	return out, err
+}
+
+type trendDay struct {
+	Day      string `json:"day"`
+	Critical int64  `json:"critical"`
+	High     int64  `json:"high"`
+	Medium   int64  `json:"medium"`
+	Low      int64  `json:"low"`
+	Fixable  int64  `json:"fixable"`
+}
+
+// targetTrend counts the findings at the end of each day, from the first scan or for the last 90 days. The findings have
+// all data for this, because housekeeping keeps the resolved ones for the same time. Thus the last day has the same
+// numbers as the page. The accepted findings are missing on all days.
+func (a *App) targetTrend(id int64, now time.Time) ([]trendDay, error) {
+	var first int64
+	if err := a.db.QueryRow(`SELECT COALESCE(MIN(x),0) FROM (SELECT MIN(finished_at) x FROM scans WHERE target_id=?1 AND status='done'
+		UNION ALL SELECT MIN(first_seen) FROM findings WHERE target_id=?1 UNION ALL SELECT last_scan_at FROM targets WHERE id=?1 AND last_scan_at>0)`, id).Scan(&first); err != nil {
+		return nil, err
+	}
+	out := []trendDay{}
+	if first == 0 {
+		return out, nil
+	}
+	groups, err := rows(a.db, `SELECT first_seen,resolved_at,sev,fixed<>'' fixable,COUNT(*) n FROM findings
+		WHERE target_id=? AND ignore_id=0 GROUP BY 1,2,3,4`, id)
+	if err != nil {
+		return nil, err
+	}
+	for back := 89; back >= 0; back-- {
+		end := time.Date(now.Year(), now.Month(), now.Day()-back+1, 0, 0, 0, 0, now.Location())
+		if end.Unix() <= first {
+			continue
+		}
+		d := trendDay{Day: end.AddDate(0, 0, -1).Format("2006-01-02")}
+		for _, g := range groups {
+			resolved, n := g["resolved_at"].(int64), g["n"].(int64)
+			if g["first_seen"].(int64) >= end.Unix() || resolved != 0 && resolved < end.Unix() {
+				continue
+			}
+			switch g["sev"] {
+			case int64(4):
+				d.Critical += n
+			case int64(3):
+				d.High += n
+			case int64(2):
+				d.Medium += n
+			case int64(1):
+				d.Low += n
+			}
+			if g["fixable"] == int64(1) {
+				d.Fixable += n
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 var imageRef = regexp.MustCompile(`^[a-z0-9][A-Za-z0-9._:/@-]{0,300}$`)

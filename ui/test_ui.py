@@ -1328,6 +1328,27 @@ def test_services_of_a_host(open_page):
     expect(page.locator("main table")).to_have_count(0)
 
 
+def test_trend_of_a_target(open_page):
+    page = open_page("#/target/2")
+    card = page.locator("main section, main .card").filter(has_text="Critical and high, by day").last
+    expect(card.get_by_role("img", name="Open critical and high findings per day")).to_be_visible()
+    card.get_by_text("Show as table").click()
+    # The last day has the same number as the page.
+    total = page.evaluate("fetch('/api/targets/2').then((r) => r.json()).then((d) => d.counts)")
+    cells = card.locator("tbody tr").first.locator("td")
+    expect(cells.nth(1)).to_have_text(str(total["critical"]))
+    expect(cells.nth(2)).to_have_text(str(total["high"]))
+
+    def lower(route):
+        body = route.fetch().json()
+        body["trend"] = [{"day": f"2026-01-0{i}", "critical": 0, "high": 0, "medium": i, "low": 1, "fixable": 0} for i in (1, 2, 3)]
+        route.fulfill(json=body)
+
+    page.route("**/api/targets/3", lower)
+    page.goto(page.url.split("#")[0] + "#/target/3")
+    expect(page.get_by_role("img", name="Open medium and low findings per day")).to_contain_text("Medium 3")
+
+
 def test_old_list_of_services(open_page):
     page = open_page("#/hosts")
 

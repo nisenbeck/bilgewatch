@@ -215,23 +215,26 @@ function setQuery(changes) {
 }
 
 // ---- Dashboard ----
+// Many containers have only findings with a lower severity. Two lines with the value 0 would then hide the change.
+const trendOf = (data) => data.some((d) => d.critical || d.high) || !data.some((d) => d.medium || d.low) ? [['critical', 'Critical', 4], ['high', 'High', 3]] : [['medium', 'Medium', 2], ['low', 'Low', 1]];
+const trendCard = (data) => { const [one, two] = trendOf(data); return section(`${one[1]} and ${two[0]}, by day`, null, trend(data)); };
 function trend(data) {
   if (data.length < 2) return h('div', { class: 'empty' }, 'The trend starts on the second day with data.');
   const W = 430, H = 180, L = 44, R = 92, T = 12, B = 24;
-  const series = [['critical', 'Critical', 4], ['high', 'High', 3]];
-  const top = Math.max(4, ...data.flatMap((d) => [d.critical, d.high]));
+  const [one, two] = trendOf(data), series = [one, two];
+  const top = Math.max(4, ...data.flatMap((d) => [d[one[0]], d[two[0]]]));
   const mag = 10 ** Math.floor(Math.log10(top / 4)), step = [1, 2, 5, 10].map((x) => x * mag).find((x) => x * 4 >= top);
   const x = (i) => L + (W - L - R) * i / (data.length - 1), y = (v) => T + (H - T - B) * (1 - v / (step * 4));
-  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', style: 'max-width:600px;display:block', role: 'img', 'aria-label': 'Open critical and high findings per day' });
+  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', style: 'max-width:600px;display:block', role: 'img', 'aria-label': `Open ${one[0]} and ${two[0]} findings per day` });
   for (let i = 0; i < 5; i++) svg.append(h('line', { x1: L, x2: W - R, y1: y(i * step), y2: y(i * step), stroke: i ? 'var(--line)' : 'var(--off)' }), h('text', { x: L - 8, y: y(i * step) + 4, 'text-anchor': 'end' }, num(i * step)));
   svg.append(h('text', { x: L, y: H - 6 }, day(data[0].day)), h('text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(data.at(-1).day)));
   const cross = h('line', { y1: T, y2: H - B, stroke: 'var(--off)', visibility: 'hidden' });
   svg.append(cross);
-  const last = data.at(-1), apart = Math.abs(y(last.critical) - y(last.high)) > 14;
+  const last = data.at(-1), [a, b] = [last[one[0]], last[two[0]]], apart = Math.abs(y(a) - y(b)) > 14;
   for (const [k, name, s] of series) {
     svg.append(h('path', { d: data.map((d, i) => (i ? 'L' : 'M') + x(i) + ' ' + y(d[k])).join(''), fill: 'none', stroke: `var(--s${s})`, 'stroke-width': 2, 'stroke-linejoin': 'round' }),
       h('circle', { cx: x(data.length - 1), cy: y(last[k]), r: 4, fill: `var(--s${s})`, stroke: 'var(--sheet)', 'stroke-width': 2 }));
-    svg.append(h('text', { x: W - R + 9, y: y(last[k]) + (apart ? 4 : (last[k] === Math.max(last.critical, last.high) && (k === 'critical' || last.high > last.critical)) ? -3 : 12), style: 'fill:var(--ink)' }, `${name} ${num(last[k])}`));
+    svg.append(h('text', { x: W - R + 9, y: y(last[k]) + (apart ? 4 : (k === one[0] ? a >= b : b > a) ? -3 : 12), style: 'fill:var(--ink)' }, `${name} ${num(last[k])}`));
   }
   svg.addEventListener('pointermove', (e) => {
     const b = svg.getBoundingClientRect();
@@ -288,7 +291,7 @@ async function dashboard() {
           { h: 'Target', s: (x) => x.name, f: (x) => [h('a', { href: '#/target/' + x.id }, x.name), h('div', {}, usage(x), x.eol ? tag('End of life', 'bad') : null)] },
           marksCol(s.top_targets), ...sevCols, mapCol(mapTarget),
         ], s.top_targets, { id: 'top', click: (x) => { location.hash = '#/target/' + x.id; }, empty: 'No findings.' }), h('p', {}, h('a', { href: '#/inventory' }, 'Show all targets'))),
-      h('div', { class: 'grid pair' }, section('Critical and high, by day', null, trend(s.trend)), splitCard(s))),
+      h('div', { class: 'grid pair' }, trendCard(s.trend), splitCard(s))),
     h('div', {},
       problems.length ? h('section', { class: 'card', id: 'problems' }, h('h2', {}, 'Problems to check'), h('ul', { class: 'list' }, problems.map((p) => h('li', {}, p.text + ' ', p.link ? h('a', { href: p.link, onclick: () => { clearFilter(); poll(); } }, p.link_text) : null)))) : null,
       h('section', { class: 'card', id: 'also' }, h('h2', {}, 'Also open'), h('ul', { class: 'list' },
@@ -388,7 +391,7 @@ async function report({ q }) {
       blind.length ? h('p', {}, `Bilgewatch did not examine the packages of these hosts, only their images and containers: ${blind.join(', ')}.`) : null,
       h('p', { class: 'm' }, 'Bilgewatch compares installed software with public databases. It does not find all problems, and not each finding is a risk in practice.')),
     section('Most important issues', null, list.length ? h('ul', { class: 'list' }, list.slice(0, 10).map(issueItem)) : h('p', { class: 'm' }, 'No combination of the open findings gives an attacker a known way in.'), list.length > 10 ? h('p', { class: 'm' }, `${num(list.length - 10)} more issues are in Bilgewatch.`) : null),
-    project ? null : section('Critical and high, by day', null, trend(s.trend)), project ? null : fixTimeCard(s),
+    project ? null : trendCard(s.trend), project ? null : fixTimeCard(s),
     section('Targets with the most critical findings', null, table([{ h: 'Target', f: (t) => [t.kind === 'image' || t.kind === 'registry' ? imageLogo(t.name) : null, h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null)] }, ...sevCols, { h: 'With fix', n: 1, f: (t) => num(t.fixable) }], [...part].sort((a, b) => b.critical - a.critical || b.high - a.high).slice(0, 10), { empty: 'No targets.' }))];
 }
 
@@ -918,6 +921,7 @@ function overview(d, x) {
     section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c), marks(c, marksOf([c], innerWidth < 800 ? 45 : 100)),
       h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container and the programs in it. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs + c.hardening)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`),
       layers.length > 1 ? [h('div', { class: 'm' }, `The layers with the most findings. ${markText(unit)}.`), layers.map((l) => h('a', { class: 'layer few', href: find({ layer: l.diff_id }) }, h('span', { class: 'm' }, l.idx + 1), h('span', {}, d.base && l.idx < d.base.layers ? h('span', { class: 'm' }, `From the base image ${d.base.name}`) : null, h('span', { class: 'mono cmd', title: l.command }, cleanCmd(l.command) || 'No build instruction available')), marks(l, unit)))] : null),
+    trendCard(d.trend),
     section('What to do', null, advice.length ? h('ol', { class: 'steps' }, advice.sort((a, b) => b[0] - a[0]).map(([b, ...x]) => h('li', { class: b ? 'now' : '' }, x))) : h('p', { class: 'm' }, c.total ? 'Bilgewatch knows no step for the open findings. Wait for a fix.' : 'No steps are necessary.')),
     d.upgrades.length ? section('Newer versions', null, upgradeCell(d.upgrades[0])) : null),
   h('div', {},
