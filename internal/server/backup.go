@@ -323,7 +323,7 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 		add("", "", "The vulnerability data is %d days old. The download possibly fails.", (t-dbUpdated)/86400)
 	}
 	if a.cfg.Feeds {
-		for _, f := range [][2]string{{"threats", "known attacks"}, {"lifecycles", "the end of support"}, {"malware", "malicious packages"}} {
+		for _, f := range [][2]string{{"threats", "known attacks"}, {"epss", "the probability of attacks"}, {"lifecycles", "the end of support"}, {"malware", "malicious packages"}} {
 			var last int64
 			fmt.Sscan(a.setting("feed_"+f[0]), &last)
 			if msg := a.setting("feeds_error"); strings.Contains(msg, f[0]+": ") && t-last > 72*hour {

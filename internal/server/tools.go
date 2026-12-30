@@ -31,7 +31,7 @@ var otherSources = []otherData{
 	{"Trivy database", "Vulnerabilities of packages. Trivy loads it", "Apache-2.0", "https://github.com/aquasecurity/trivy-db", "trivy"},
 	{"Grype database", "Vulnerabilities of programs. Grype loads it", "Apache-2.0", "https://github.com/anchore/grype-db", "grype"},
 	{"CISA KEV", "CVEs with known attacks", "CC0-1.0", "https://www.cisa.gov/known-exploited-vulnerabilities-catalog", "threats"},
-	{"EPSS", "Probability of an attack in the next 30 days, from Empirical Security and FIRST", "Free to use, attribution requested", "https://www.first.org/epss/", "threats"},
+	{"EPSS", "Probability of an attack in the next 30 days, from Empirical Security and FIRST", "Free to use, attribution requested", "https://www.first.org/epss/", "epss"},
 	{"endoflife.date", "End of support of operating systems and programs", "MIT", "https://endoflife.date", "lifecycles"},
 	{"OpenSSF Malicious Packages", "Packages with malicious code", "Apache-2.0", "https://github.com/ossf/malicious-packages", "malware"},
 }

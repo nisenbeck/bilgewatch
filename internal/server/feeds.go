@@ -3,6 +3,7 @@ package server
 import (
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +30,11 @@ var kevURLs = []string{
 
 const (
 	epssURL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+
+	// The real lists have approximately 2 MB, and 12 MB with 440000 lines.
+	maxKEV      = 20 << 20
+	maxEPSS     = 64 << 20 // Without the compression: a small file can unpack to a very large one.
+	maxEPSSRows = 2000000
 )
 
 func (a *App) feedLoop(ctx context.Context) {
@@ -35,7 +42,8 @@ func (a *App) feedLoop(ctx context.Context) {
 		name   string
 		every  int64
 		update func(context.Context) error
-	}{{"threats", 20 * 3600, a.updateFeeds}, {"lifecycles", 20 * 3600, a.updateLifecycles}, {"malware", 3000, a.updateMalware},
+	}{{"threats", 20 * 3600, func(ctx context.Context) error { return a.updateKEV(ctx, kevURLs) }},
+		{"epss", 20 * 3600, func(ctx context.Context) error { return a.updateEPSS(ctx, epssURL) }}, {"lifecycles", 20 * 3600, a.updateLifecycles}, {"malware", 3000, a.updateMalware},
 		{"releases", 20 * 3600, func(ctx context.Context) error { return a.updateReleases(ctx, releasesURL) }}}
 	for {
 		var problems []string
@@ -92,16 +100,26 @@ type epssRow struct {
 	score float64
 }
 
-func parseEPSS(r io.Reader) ([]epssRow, error) {
+var (
+	cveID        = regexp.MustCompile(`^CVE-\d{4}-\d{4,19}$`)
+	errEPSSLarge = errors.New("the EPSS list is too large")
+)
+
+// parseEPSS never returns a part of the list, because the CVEs that are missing would lose their score.
+func parseEPSS(r io.Reader, maxBytes int64, maxRows int) ([]epssRow, error) {
 	z, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, err
 	}
-	c := csv.NewReader(z)
+	text := &io.LimitedReader{R: z, N: maxBytes + 1}
+	c := csv.NewReader(text)
 	c.Comment, c.FieldsPerRecord = '#', -1
 	var out []epssRow
 	for {
 		rec, err := c.Read()
+		if text.N <= 0 || len(out) > maxRows {
+			return nil, errEPSSLarge
+		}
 		if errors.Is(err, io.EOF) {
 			return out, nil
 		}
@@ -114,6 +132,9 @@ func parseEPSS(r io.Reader) ([]epssRow, error) {
 		s, err := strconv.ParseFloat(rec[1], 64)
 		if err != nil {
 			return nil, err
+		}
+		if !cveID.MatchString(rec[0]) || !(s >= 0 && s <= 1) { // Also refuses NaN.
+			return nil, fmt.Errorf("the EPSS list has a line that is not valid: %.40q", rec[0])
 		}
 		out = append(out, epssRow{rec[0], s})
 	}
@@ -128,7 +149,7 @@ func fetchKEV(ctx context.Context, urls []string) (*kevList, error) {
 	var errs []error
 	for _, u := range urls {
 		var kev kevList
-		err := fetch(ctx, u, func(r io.Reader) error { return json.NewDecoder(r).Decode(&kev) })
+		err := fetchLarge(ctx, u, maxKEV, 3*time.Minute, func(r io.Reader) error { return json.NewDecoder(r).Decode(&kev) })
 		if err == nil && len(kev.Vulnerabilities) == 0 {
 			err = fmt.Errorf("%s: the list is empty", u)
 		}
@@ -140,45 +161,62 @@ func fetchKEV(ctx context.Context, urls []string) (*kevList, error) {
 	return nil, errors.Join(errs...)
 }
 
-func (a *App) updateFeeds(ctx context.Context) error {
-	kev, err := fetchKEV(ctx, kevURLs)
+// updateKEV and updateEPSS are separate: if one source does not answer, the data of the other one must stay current.
+func (a *App) updateKEV(ctx context.Context, urls []string) error {
+	kev, err := fetchKEV(ctx, urls)
 	if err != nil {
 		return err
 	}
+	return a.replaceThreats("kev", "kev=EXISTS(SELECT 1 FROM kev WHERE cve=rules.id)", func(tx *sql.Tx) error {
+		st, err := tx.Prepare("INSERT OR REPLACE INTO kev VALUES(?,?,?,?)")
+		if err != nil {
+			return err
+		}
+		for _, v := range kev.Vulnerabilities {
+			if _, err := st.Exec(v.CveID, v.DateAdded, v.KnownRansomwareCampaignUse == "Known", v.RequiredAction); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (a *App) updateEPSS(ctx context.Context, url string) error {
 	var epss []epssRow
-	if err := fetch(ctx, epssURL, func(r io.Reader) (err error) { epss, err = parseEPSS(r); return }); err != nil {
+	if err := fetch(ctx, url, func(r io.Reader) (err error) { epss, err = parseEPSS(r, maxEPSS, maxEPSSRows); return }); err != nil {
 		return err
 	}
 	if len(epss) == 0 {
 		return errors.New("the EPSS list is empty")
 	}
+	return a.replaceThreats("epss", "epss=COALESCE((SELECT score FROM epss WHERE cve=rules.id),0)", func(tx *sql.Tx) error {
+		st, err := tx.Prepare("INSERT OR REPLACE INTO epss VALUES(?,?)")
+		if err != nil {
+			return err
+		}
+		for _, e := range epss {
+			if _, err := st.Exec(e.cve, e.score); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// replaceThreats fills one table again and then changes the column of the rules that uses it.
+func (a *App) replaceThreats(table, column string, fill func(*sql.Tx) error) error {
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM kev; DELETE FROM epss"); err != nil {
+	if _, err := tx.Exec("DELETE FROM " + table); err != nil {
 		return err
 	}
-	ks, err := tx.Prepare("INSERT OR REPLACE INTO kev VALUES(?,?,?,?)")
-	if err != nil {
+	if err := fill(tx); err != nil {
 		return err
 	}
-	for _, v := range kev.Vulnerabilities {
-		if _, err := ks.Exec(v.CveID, v.DateAdded, v.KnownRansomwareCampaignUse == "Known", v.RequiredAction); err != nil {
-			return err
-		}
-	}
-	es, err := tx.Prepare("INSERT OR REPLACE INTO epss VALUES(?,?)")
-	if err != nil {
-		return err
-	}
-	for _, e := range epss {
-		if _, err := es.Exec(e.cve, e.score); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec("UPDATE rules SET kev=EXISTS(SELECT 1 FROM kev WHERE cve=rules.id),epss=COALESCE((SELECT score FROM epss WHERE cve=rules.id),0) WHERE class='vuln'"); err != nil {
+	if _, err := tx.Exec("UPDATE rules SET " + column + " WHERE class='vuln'"); err != nil {
 		return err
 	}
 	if err := applyIgnores(tx); err != nil { // An exception for a package ends for a CVE that is urgent now.
