@@ -7,7 +7,8 @@ import (
 
 // volumeList returns the unused volumes of the hosts in the view.
 func (a *App) volumeList(where string) (any, error) {
-	hs, err := rows(a.db, "SELECT t.host_id FROM (SELECT id host_id,name FROM hosts WHERE state='active' UNION ALL SELECT 0,'') t WHERE 1=1"+where+" ORDER BY t.host_id>0,t.name")
+	hs, err := rows(a.db, `SELECT t.host_id FROM (SELECT id host_id,name FROM hosts WHERE state='active' UNION ALL SELECT 0,'') t
+		WHERE 1=1`+where+" ORDER BY t.host_id>0,t.name")
 	if err != nil {
 		return nil, err
 	}

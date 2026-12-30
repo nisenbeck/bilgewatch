@@ -320,7 +320,8 @@ func (a *App) sessionOf(r *http.Request) (*user, error) {
 		return nil, sql.ErrNoRows
 	}
 	u, t, seen := user{session: common.HashOf(c.Value)}, common.Now(), int64(0)
-	if err := a.users.QueryRow("SELECT u.id,u.name,u.role,u.totp<>'',s.seen_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.created_at>? AND s.seen_at>?",
+	if err := a.users.QueryRow(`SELECT u.id,u.name,u.role,u.totp<>'',s.seen_at FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.hash=? AND s.created_at>? AND s.seen_at>?`,
 		u.session, t-sessionDays*86400, t-idleHours*3600).Scan(&u.ID, &u.Name, &u.Role, &u.TOTP, &seen); err != nil {
 		return nil, err
 	}
@@ -541,7 +542,8 @@ func (a *App) postPassword(_ http.ResponseWriter, r *http.Request) (any, error) 
 // ---- User management ----
 
 func (a *App) getUsers(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.users, "SELECT id,name,role,created_at,created_by,last_login,password<>'' ready,totp<>'' totp,CASE WHEN code<>'' THEN code_until ELSE 0 END code_until FROM users ORDER BY name")
+	return rows(a.users, `SELECT id,name,role,created_at,created_by,last_login,password<>'' ready,totp<>'' totp,CASE
+		WHEN code<>'' THEN code_until ELSE 0 END code_until FROM users ORDER BY name`)
 }
 
 // newCode makes a one-time code. The old password, the second factor and all sessions end immediately.
@@ -579,7 +581,8 @@ func (a *App) postUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, bad("invalid role")
 	}
 	var id int64
-	err := a.users.QueryRow("INSERT INTO users(name,role,created_at,created_by) VALUES(?,?,?,?) ON CONFLICT DO NOTHING RETURNING id", name, in.Role, common.Now(), a.user(r)).Scan(&id)
+	err := a.users.QueryRow(`INSERT INTO users(name,role,created_at,created_by) VALUES(?,?,?,?) ON CONFLICT DO NOTHING
+		RETURNING id`, name, in.Role, common.Now(), a.user(r)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, bad("This user exists already.")
 	} else if err != nil {
@@ -683,7 +686,8 @@ func AdminCommand(cfg Config, args []string, out io.Writer) error {
 	}
 	defer users.Close()
 	var id int64
-	if err := users.QueryRow("INSERT INTO users(name,role,created_at,created_by) VALUES(?,'admin',?,?) ON CONFLICT(name) DO UPDATE SET role='admin' RETURNING id", name, common.Now(), byCommand).Scan(&id); err != nil {
+	if err := users.QueryRow(`INSERT INTO users(name,role,created_at,created_by) VALUES(?,'admin',?,?) ON CONFLICT(name) DO UPDATE
+		SET role='admin' RETURNING id`, name, common.Now(), byCommand).Scan(&id); err != nil {
 		return err
 	}
 	code, until, err := newCode(users, id, "")

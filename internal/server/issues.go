@@ -43,10 +43,14 @@ const control = "(f.rule IN('CTR-001','CTR-002') OR f.rule IN('CTR-003','CTR-005
 
 // issueNumbers has one line for each target with open findings.
 const issueNumbers = `WITH g AS MATERIALIZED (SELECT f.target_id,
-	COUNT(CASE WHEN f.class='compromise' AND f.sev>=3 THEN 1 END) signs,MIN(CASE WHEN f.class='compromise' AND f.sev>=3 THEN f.first_seen END) signs_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.rule END) urgent,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN ` + urgentAt + ` END) urgent_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.rule END) urgent_fix,MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN ` + urgentAt + ` END) urgent_fix_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.rule END) critical,MIN(CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.first_seen END) critical_at,
+	COUNT(CASE WHEN f.class='compromise' AND f.sev>=3 THEN 1 END) signs,
+		MIN(CASE WHEN f.class='compromise' AND f.sev>=3 THEN f.first_seen END) signs_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.rule END) urgent,
+		MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN ` + urgentAt + ` END) urgent_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.rule END) urgent_fix,
+		MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN ` + urgentAt + ` END) urgent_fix_at,
+	COUNT(DISTINCT CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.rule END) critical,
+		MIN(CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.first_seen END) critical_at,
 	COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,MIN(CASE WHEN f.class='secret' THEN f.first_seen END) secrets_at,
 	COUNT(CASE WHEN ` + control + ` THEN 1 END) control,MIN(CASE WHEN ` + control + ` THEN f.first_seen END) control_at,
 	COUNT(CASE WHEN f.rule='CTR-006' AND f.sev>=3 THEN 1 END) db,MIN(CASE WHEN f.rule='CTR-006' AND f.sev>=3 THEN f.first_seen END) db_at
@@ -58,7 +62,8 @@ func (a *App) issues(scope string) ([]issue, error) {
 	if err != nil {
 		return nil, err
 	}
-	single, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.kind,t.host_id,t.project,g.signs,COALESCE(g.signs_at,0) signs_at,g.urgent_fix,COALESCE(g.urgent_fix_at,0) urgent_fix_at
+	single, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.kind,t.host_id,t.project,g.signs,COALESCE(g.signs_at,0) signs_at,
+		g.urgent_fix,COALESCE(g.urgent_fix_at,0) urgent_fix_at
 		FROM g JOIN targets t ON t.id=g.target_id WHERE t.present=1 AND t.enabled=1 AND (g.signs>0 OR t.kind='host' AND g.urgent_fix>0)`+scope)
 	if err != nil {
 		return nil, err
@@ -113,10 +118,13 @@ func (a *App) issues(scope string) ([]issue, error) {
 		}
 	}
 	// A local port is only possibly open: a reverse proxy can publish it. The user can answer this for each container.
-	cons, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.host_id,t.project,t.exposed,COALESCE(i.id,0) image_id,COALESCE(`+strings.ReplaceAll(eolPast, "t.", "i.")+`,0) eol,
-		COALESCE(v.urgent,0) urgent,COALESCE(v.urgent_at,0) urgent_at,COALESCE(v.critical,0) critical,COALESCE(v.critical_at,0) critical_at,COALESCE(v.secrets,0) secrets,COALESCE(v.secrets_at,0) secrets_at,
+	cons, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.host_id,t.project,t.exposed,COALESCE(i.id,0) image_id,COALESCE(`+strings.ReplaceAll(eolPast, "t.", "i.")+`,
+		0) eol,
+		COALESCE(v.urgent,0) urgent,COALESCE(v.urgent_at,0) urgent_at,COALESCE(v.critical,0) critical,
+			COALESCE(v.critical_at,0) critical_at,COALESCE(v.secrets,0) secrets,COALESCE(v.secrets_at,0) secrets_at,
 		COALESCE(c.control,0) control,COALESCE(c.control_at,0) control_at,COALESCE(c.db,0) db,COALESCE(c.db_at,0) db_at
-		FROM targets t LEFT JOIN reach re ON re.target_id=t.id LEFT JOIN targets i ON i.host_id=t.host_id AND i.kind='image' AND i.name=t.image_name AND i.present=1 AND i.enabled=1
+		FROM targets t LEFT JOIN reach re ON re.target_id=t.id
+			LEFT JOIN targets i ON i.host_id=t.host_id AND i.kind='image' AND i.name=t.image_name AND i.present=1 AND i.enabled=1
 		LEFT JOIN g v ON v.target_id=i.id LEFT JOIN g c ON c.target_id=t.id
 		WHERE t.kind='container' AND t.present=1 AND t.enabled=1 AND t.running>0 AND (t.exposed=1 OR re.port=? AND re.choice='')`+scope, portLocal)
 	if err != nil {

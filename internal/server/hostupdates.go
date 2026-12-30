@@ -168,7 +168,8 @@ func (a *App) keepUpdates(id int64, rep agent.Report) error {
 }
 
 func (a *App) getUpdates(http.ResponseWriter, *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.version NOT LIKE ?||'-%' old_agent,h.version,h.last_report,t.id target_id FROM (SELECT id,name,version,last_report FROM hosts WHERE state='active' UNION ALL SELECT 0,?,?||'-',unixepoch()) h
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.version NOT LIKE ?||'-%' old_agent,h.version,h.last_report,t.id target_id
+		FROM (SELECT id,name,version,last_report FROM hosts WHERE state='active' UNION ALL SELECT 0,?,?||'-',unixepoch()) h
 		LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 ORDER BY h.id>0,h.name`, agent.Protocol, a.cfg.HostLabel, agent.Protocol)
 	if err != nil {
 		return nil, err

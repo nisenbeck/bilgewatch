@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"bilgewatch/internal/common"
 )
@@ -15,14 +16,6 @@ import (
 //   - no rule: all vulnerabilities of a package, also the ones that nobody knows yet, and the end of its support.
 //   - osEOL: the end of support of an operating system.
 const osEOL = "os-eol"
-
-const (
-	activeIgnore = "(i.expires_at=0 OR i.expires_at>unixepoch())"
-	// An exception for a package never hides an urgent vulnerability. The user must accept that one separately.
-	packageIgnorable = "(f.class='vuln' AND NOT " + urgent + ")"
-	// A library can have the same name as a package of the system.
-	ignoreEco = "(i.eco='' OR i.eco=f.eco OR i.eco='system' AND f.location='')"
-)
 
 // ignoreVersion compares the start of a version: 7.4 agrees with 7.4.33, but not with 7.40. Packages can have an
 // epoch before the version. A finding with two versions of a package is only in an exception without a version.
@@ -35,13 +28,16 @@ func ignoreVersion(col string) string {
 // Thus the exceptions have a different name here.
 var (
 	acceptedOS  = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='" + osEOL + "' AND (g.target_id IS NULL OR g.target_id=t.id) AND " + forG(activeIgnore) + ")"
-	acceptedEOL = "EXISTS(SELECT 1 FROM ignores g WHERE g.rule='' AND g.pkg=p.name AND (g.target_id IS NULL OR g.target_id=p.target_id) AND (g.eco='' OR p.eco='' OR g.eco=p.eco) AND " + forG(ignoreVersion("p.version")) + " AND " + forG(activeIgnore) + ")"
+	acceptedEOL = `EXISTS(SELECT 1 FROM ignores g
+		WHERE g.rule='' AND g.pkg=p.name AND (g.target_id IS NULL OR g.target_id=p.target_id)
+		AND (g.eco='' OR p.eco='' OR g.eco=p.eco) AND ` + forG(ignoreVersion("p.version")) + " AND " + forG(activeIgnore) + ")"
 )
 
 func forG(sql string) string { return strings.ReplaceAll(sql, "i.", "g.") }
 
 // ignoreText describes a row of the table ignores.
-const ignoreText = "CASE rule WHEN '' THEN 'All vulnerabilities of '||trim(pkg||' '||version) WHEN '" + osEOL + "' THEN 'End of support of the system' ELSE trim(rule||' '||pkg) END||' for '||COALESCE((" + fullName + " WHERE t.id=target_id),'all targets')||'. Reason: '||reason"
+const ignoreText = "CASE rule WHEN '' THEN 'All vulnerabilities of '||trim(pkg||' '||version) WHEN '" + osEOL + "' THEN 'End of support of the system' ELSE trim(rule||' '||pkg) END||' for '||COALESCE((" + fullName + ` WHERE t.id=target_id),
+	'all targets')||'. Reason: '||reason`
 
 const (
 	maxBatch    = 2000
@@ -51,14 +47,17 @@ const (
 var seriesVersion = regexp.MustCompile(`^\d+(\.\d+){0,3}$`)
 
 func (a *App) getIgnores(http.ResponseWriter, *http.Request) (any, error) {
-	return rows(a.db, `SELECT i.*,t.name target,t.host_id,t.kind,r.title,(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
+	return rows(a.db, `SELECT i.*,t.name target,t.host_id,t.kind,r.title,
+		(SELECT COUNT(*) FROM findings f JOIN targets x ON x.id=f.target_id
+		WHERE f.ignore_id=i.id AND f.resolved_at=0 AND x.present=1) findings
 		FROM ignores i LEFT JOIN targets t ON t.id=i.target_id LEFT JOIN rules r ON r.id=i.rule ORDER BY i.id DESC`)
 }
 
 // previewIgnore tells how many open findings an exception for a package accepts, before the user adds it.
 func (a *App) previewIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
-	return row(a.db, "SELECT COUNT(CASE WHEN "+packageIgnorable+" THEN 1 END) findings,COUNT(CASE WHEN "+urgent+" THEN 1 END) urgent,COUNT(DISTINCT f.target_id) targets"+
+	return row(a.db, "SELECT COUNT(CASE WHEN "+packageIgnorable+" THEN 1 END) findings,COUNT(CASE WHEN "+urgent+` THEN 1 END) urgent,
+		COUNT(DISTINCT f.target_id) targets`+
 		strings.Replace(fromOpen, " WHERE ", " JOIN (SELECT ? pkg,? eco,? version,? target_id) i WHERE ", 1)+open+
 		"AND f.class='vuln' AND i.pkg=f.pkg AND (i.target_id IN('','0') OR i.target_id=f.target_id||'') AND "+ignoreEco+" AND "+ignoreVersion("f.installed"),
 		q.Get("pkg"), q.Get("eco"), q.Get("version"), q.Get("target"))
@@ -122,7 +121,8 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if in.Rule == "" {
 		// Each scan compares all of these exceptions with the findings of their package.
 		var same, all int
-		if err := a.db.QueryRow("SELECT COUNT(CASE WHEN pkg=? AND eco=? AND version=? AND COALESCE(target_id,0)=? THEN 1 END),COUNT(*) FROM ignores WHERE rule='' AND (expires_at=0 OR expires_at>unixepoch())",
+		if err := a.db.QueryRow(`SELECT COUNT(CASE WHEN pkg=? AND eco=? AND version=? AND COALESCE(target_id,0)=? THEN 1 END),
+			COUNT(*) FROM ignores WHERE rule='' AND (expires_at=0 OR expires_at>unixepoch())`,
 			in.Pkg, in.Eco, in.Version, in.Target).Scan(&same, &all); err != nil {
 			return nil, err
 		}
@@ -133,7 +133,8 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, bad("Bilgewatch can have a maximum of %d exceptions for packages.", maxPackages)
 		}
 	}
-	if _, err := a.db.Exec("INSERT INTO ignores(rule,pkg,eco,version,target_id,reason,created_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)", in.Rule, in.Pkg, in.Eco, in.Version, tid, in.Reason, a.user(r), common.Now(), exp); err != nil {
+	if _, err := a.db.Exec(`INSERT INTO ignores(rule,pkg,eco,version,target_id,reason,created_by,created_at,expires_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, in.Rule, in.Pkg, in.Eco, in.Version, tid, in.Reason, a.user(r), common.Now(), exp); err != nil {
 		return nil, err
 	}
 	note(r, "%s for %s, %s. Reason: %s", what, where, untilText(exp), in.Reason)
@@ -193,7 +194,8 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 	if err := tx.QueryRow("SELECT COALESCE(MAX(id),0)+1 FROM ignores").Scan(&batch); err != nil {
 		return nil, err
 	}
-	res, err := tx.Exec("INSERT INTO ignores(rule,pkg,eco,location,target_id,batch,urgent,reason,created_by,created_at,expires_at) SELECT f.rule,f.pkg,f.eco,f.location,f.target_id,?,?,?,?,?,?"+fromFor(q)+w,
+	res, err := tx.Exec(`INSERT INTO ignores(rule,pkg,eco,location,target_id,batch,urgent,reason,created_by,created_at,expires_at)
+		SELECT f.rule,f.pkg,f.eco,f.location,f.target_id,?,?,?,?,?,?`+fromFor(q)+w,
 		append([]any{batch, common.BoolInt(in.Urgent), in.Reason, a.user(r), common.Now(), exp}, args...)...)
 	if err != nil {
 		return nil, err
@@ -253,4 +255,59 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, err
 	}
 	return okay, a.snapshot()
+}
+
+// endDate examines the reason and the duration of an exception or an exclusion. 0 is no end date.
+func endDate(reason *string, days int64) (int64, error) {
+	*reason = strings.TrimSpace(*reason)
+	if *reason == "" || len(*reason) > 2000 {
+		return 0, bad("Enter a reason with a maximum of 2000 characters.")
+	}
+	if days < 0 || days > 3650 {
+		return 0, bad("The duration is not valid.")
+	}
+	if days == 0 {
+		return 0, nil
+	}
+	return common.Now() + days*86400, nil
+}
+
+func untilText(t int64) string {
+	if t == 0 {
+		return "without an end date"
+	}
+	return "until " + time.Unix(t, 0).Format("2006-01-02")
+}
+
+// fullName is the name of a target, with its host if this is a different server.
+const fullName = `SELECT t.name||CASE WHEN t.kind<>'host' AND h.id>0 THEN ' on '||h.name ELSE '' END FROM targets t
+	LEFT JOIN hosts h ON h.id=t.host_id`
+
+func (a *App) targetName(id int64) (name string, err error) {
+	err = a.db.QueryRow(fullName+" WHERE t.id=?", id).Scan(&name)
+	return name, err
+}
+
+func (a *App) getExclusions(http.ResponseWriter, *http.Request) (any, error) {
+	return rows(a.db, `SELECT id,kind,name,host_id,excluded_reason,excluded_by,excluded_at,excluded_until FROM targets
+		WHERE enabled=0 AND present=1 ORDER BY name`)
+}
+
+// applyIgnores connects the findings with their exceptions. After a scan, target limits this to its findings, because
+// the work for all findings of many hosts needs more time than the scan. 0 is all findings.
+// An exception for a finding is more exact than one for a package, so it is first.
+func applyIgnores(x execer, target int64) error {
+	_, err := x.Exec(`UPDATE findings SET ignore_id=n.v FROM (SELECT f.id fid, COALESCE((SELECT i.id FROM ignores i WHERE i.rule=f.rule
+		AND (i.batch=0 AND (i.pkg='' OR i.pkg=f.pkg) OR i.batch>0 AND i.pkg=f.pkg AND i.eco=f.eco AND i.location=f.location)
+			AND (i.urgent=1 OR NOT ` + urgent + `) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND ` + activeIgnore + ` LIMIT 1),
+		CASE WHEN ` + packageIgnorable + ` THEN (SELECT i.id FROM ignores i
+			WHERE i.rule='' AND i.pkg=f.pkg AND (i.target_id IS NULL OR i.target_id=f.target_id)
+			AND ` + ignoreEco + ` AND ` + ignoreVersion("f.installed") + ` AND ` + activeIgnore + ` LIMIT 1) END,0) v
+		FROM findings f JOIN rules r ON r.id=f.rule
+			WHERE (f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores) OR f.pkg IN(SELECT pkg FROM ignores WHERE rule=''))` + onlyTarget(target) + `) n
+		WHERE findings.id=n.fid AND findings.ignore_id<>n.v`)
+	if err != nil {
+		return err
+	}
+	return noteUrgent(x, target)
 }

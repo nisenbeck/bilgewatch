@@ -14,8 +14,11 @@ import (
 // This file turns findings into work: what to pull, update, replace or delete.
 
 var (
-	eolPast = "(t.eol=1 AND NOT " + acceptedOS + " OR EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=t.id AND l.eol<>'' AND l.eol<=date('now') AND NOT " + acceptedEOL + "))"
-	eolSoon = "EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle WHERE p.target_id=t.id AND l.eol>date('now') AND l.eol<=date('now','+180 days') AND NOT " + acceptedEOL + ")"
+	eolPast = "(t.eol=1 AND NOT " + acceptedOS + ` OR EXISTS(SELECT 1 FROM target_products p
+		JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
+		WHERE p.target_id=t.id AND l.eol<>'' AND l.eol<=date('now') AND NOT ` + acceptedEOL + "))"
+	eolSoon = `EXISTS(SELECT 1 FROM target_products p JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
+		WHERE p.target_id=t.id AND l.eol>date('now') AND l.eol<=date('now','+180 days') AND NOT ` + acceptedEOL + ")"
 	present = " FROM targets t WHERE t.present=1 AND t.enabled=1 "
 )
 
@@ -33,7 +36,8 @@ type imageRow struct {
 func (r *imageRow) layer(d string) string { return strconv.FormatInt(r.host, 10) + " " + d }
 
 func (a *App) imageRows(scope string) ([]imageRow, error) {
-	rs, err := a.db.Query("SELECT t.id,t.host_id,t.name,t.image_id,t.in_use,t.enabled,t.diff_ids FROM targets t WHERE t.present=1 AND t.kind='image'" + scope + " ORDER BY t.name")
+	rs, err := a.db.Query(`SELECT t.id,t.host_id,t.name,t.image_id,t.in_use,t.enabled,t.diff_ids FROM targets t
+		WHERE t.present=1 AND t.kind='image'` + scope + " ORDER BY t.name")
 	if err != nil {
 		return nil, err
 	}
@@ -78,23 +82,32 @@ func (a *App) getActions(_ http.ResponseWriter, r *http.Request) (any, error) {
 	scope := viewSQL(q)
 	out := map[string]any{}
 	var err error
-	if out["updates"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.running,t.in_use,t.kind,t.exposed,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.fixable,0) fixable,t.created FROM targets t
+	if out["updates"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.running,t.in_use,t.kind,t.exposed,
+		COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.fixable,0) fixable,t.created FROM targets t
 		LEFT JOIN (SELECT f.target_id,`+sevCount+`,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable FROM findings f WHERE 1=1`+open+`GROUP BY 1) c ON c.target_id=t.id
 		WHERE t.present=1 AND t.enabled=1 AND t.update_state='available'`+scope+" ORDER BY critical DESC,high DESC"); err != nil {
 		return nil, err
 	}
-	if out["packages"], err = rows(a.db, `SELECT f.pkg,f.eco,COUNT(*) findings,COUNT(CASE WHEN f.sev=4 THEN 1 END) critical,COUNT(DISTINCT CASE WHEN `+urgent+` THEN f.rule END) urgent,COUNT(DISTINCT f.target_id) targets,GROUP_CONCAT(DISTINCT t.name) names`+
-		fromOpen+open+scope+" AND f.class='vuln' AND f.fixed<>'' AND f.sev>=3 GROUP BY f.pkg,f.eco ORDER BY urgent DESC,findings DESC LIMIT 100"); err != nil {
+	if out["packages"], err = rows(a.db, `SELECT f.pkg,f.eco,COUNT(*) findings,COUNT(CASE WHEN f.sev=4 THEN 1 END) critical,
+		COUNT(DISTINCT CASE WHEN `+urgent+` THEN f.rule END) urgent,COUNT(DISTINCT f.target_id) targets,
+		GROUP_CONCAT(DISTINCT t.name) names`+
+		fromOpen+open+scope+` AND f.class='vuln' AND f.fixed<>'' AND f.sev>=3 GROUP BY f.pkg,f.eco
+			ORDER BY urgent DESC,findings DESC LIMIT 100`); err != nil {
 		return nil, err
 	}
-	if out["eol"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,p.name what,p.version,l.eol,l.latest,p.cycle,p.eco,`+acceptedEOL+` accepted FROM target_products p JOIN targets t ON t.id=p.target_id JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
-		WHERE t.present=1 AND t.enabled=1 AND l.eol<>'' AND l.eol<=date('now','+180 days')`+scope+` UNION ALL SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.os,'','1970-01-01','','','',`+acceptedOS+` accepted`+present+"AND t.eol=1"+scope+" ORDER BY l.eol,t.name"); err != nil {
+	if out["eol"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,p.name what,p.version,l.eol,l.latest,
+		p.cycle,p.eco,`+acceptedEOL+` accepted
+		FROM target_products p JOIN targets t ON t.id=p.target_id JOIN lifecycles l ON l.product=p.product AND l.cycle=p.cycle
+		WHERE t.present=1 AND t.enabled=1 AND l.eol<>'' AND l.eol<=date('now','+180 days')`+scope+` UNION ALL SELECT t.id,t.name,
+			t.host_id,t.kind,t.running,t.in_use,t.os,'','1970-01-01','','','',`+acceptedOS+` accepted`+present+"AND t.eol=1"+scope+` ORDER BY l.eol,
+			t.name`); err != nil {
 		return nil, err
 	}
 	if out["upgrades"], err = a.upgradeList(scope, 0); err != nil {
 		return nil, err
 	}
-	if out["stale"], err = rows(a.db, "SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.project,t.service,t.workdir,t.image_name,t.wanted_image"+present+"AND t.wanted_image<>''"+hostSQL(q)+" ORDER BY t.running DESC,t.name"); err != nil {
+	if out["stale"], err = rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.project,t.service,
+		t.workdir,t.image_name,t.wanted_image`+present+"AND t.wanted_image<>''"+hostSQL(q)+" ORDER BY t.running DESC,t.name"); err != nil {
 		return nil, err
 	}
 	imgs, err := a.imageRows(hostSQL(q))
@@ -207,8 +220,10 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow, q url.Values) 
 			children[b.id] = append(children[b.id], im.name)
 		}
 	}
-	items, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.image_id,t.size,t.created,t.origin,COALESCE(c.critical,0) critical,COALESCE(c.high,0) high,COALESCE(c.n,0) findings FROM targets t
-		LEFT JOIN (SELECT target_id,COUNT(*) n,COUNT(CASE WHEN sev=4 THEN 1 END) critical,COUNT(CASE WHEN sev=3 THEN 1 END) high FROM findings f WHERE 1=1`+open+`GROUP BY 1) c ON c.target_id=t.id
+	items, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.image_id,t.size,t.created,t.origin,COALESCE(c.critical,0) critical,
+		COALESCE(c.high,0) high,COALESCE(c.n,0) findings FROM targets t
+		LEFT JOIN (SELECT target_id,COUNT(*) n,COUNT(CASE WHEN sev=4 THEN 1 END) critical,COUNT(CASE WHEN sev=3 THEN 1 END) high
+			FROM findings f WHERE 1=1`+open+`GROUP BY 1) c ON c.target_id=t.id
 		WHERE t.present=1 AND t.kind='image' AND t.in_use=0`+hostSQL(q)+` ORDER BY t.size DESC`)
 	if err != nil {
 		return nil, err
@@ -234,7 +249,8 @@ func (a *App) cleanup(imgs []imageRow, bases map[int64]*imageRow, q url.Values) 
 		}
 		it["own"], it["base_for"] = own, children[id]
 	}
-	dangling, err := rows(a.db, "SELECT t.id host_id,t.dangling n,t.dangling_size size FROM (SELECT id,id host_id,name,dangling,dangling_size FROM hosts WHERE state='active' AND dangling>0) t WHERE 1=1"+hostSQL(q)+" ORDER BY t.name")
+	dangling, err := rows(a.db, `SELECT t.id host_id,t.dangling n,t.dangling_size size
+		FROM (SELECT id,id host_id,name,dangling,dangling_size FROM hosts WHERE state='active' AND dangling>0) t WHERE 1=1`+hostSQL(q)+" ORDER BY t.name")
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +279,8 @@ func (a *App) getCompare(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if err != nil {
 			return nil, bad("Select two targets.")
 		}
-		return row(a.db, `SELECT t.id,t.name,t.host_id,t.os,t.size,t.created,t.pkg_count,t.last_scan_at,`+eolPast+` eol,(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.class='vuln'`+open+`) vulns FROM targets t WHERE t.id=?`, id)
+		return row(a.db, `SELECT t.id,t.name,t.host_id,t.os,t.size,t.created,t.pkg_count,t.last_scan_at,`+eolPast+` eol,
+			(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.class='vuln'`+open+`) vulns FROM targets t WHERE t.id=?`, id)
 	}
 	x, err := side("a")
 	if err != nil {
@@ -275,12 +292,17 @@ func (a *App) getCompare(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	// One line for each CVE: the packages differ between distributions, but the CVE is the same.
 	only := func(in, notIn any) (map[string]any, error) {
-		where := " FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?1 AND f.class='vuln' AND f.resolved_at=0 AND f.rule NOT IN(SELECT rule FROM findings WHERE target_id=?2 AND resolved_at=0)"
-		c, err := row(a.db, "SELECT COUNT(*) total,COUNT(CASE WHEN sev=4 THEN 1 END) critical,COUNT(CASE WHEN sev=3 THEN 1 END) high,COUNT(CASE WHEN sev=2 THEN 1 END) medium,COUNT(CASE WHEN sev=1 THEN 1 END) low,COUNT(CASE WHEN sev=0 THEN 1 END) unknown FROM (SELECT MAX(f.sev) sev"+where+" GROUP BY f.rule)", in, notIn)
+		where := ` FROM findings f JOIN rules r ON r.id=f.rule
+			WHERE f.target_id=?1 AND f.class='vuln' AND f.resolved_at=0
+			AND f.rule NOT IN(SELECT rule FROM findings WHERE target_id=?2 AND resolved_at=0)`
+		c, err := row(a.db, `SELECT COUNT(*) total,COUNT(CASE WHEN sev=4 THEN 1 END) critical,
+			COUNT(CASE WHEN sev=3 THEN 1 END) high,COUNT(CASE WHEN sev=2 THEN 1 END) medium,COUNT(CASE WHEN sev=1 THEN 1 END) low,
+			COUNT(CASE WHEN sev=0 THEN 1 END) unknown FROM (SELECT MAX(f.sev) sev`+where+" GROUP BY f.rule)", in, notIn)
 		if err != nil {
 			return nil, err
 		}
-		c["items"], err = rows(a.db, "SELECT f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+where+" GROUP BY f.rule ORDER BY r.kev DESC,sev DESC,r.epss DESC LIMIT 200", in, notIn)
+		c["items"], err = rows(a.db, "SELECT f.rule,MAX(f.sev) sev,r.title,r.kev,r.epss,GROUP_CONCAT(DISTINCT f.pkg) pkgs"+where+` GROUP BY f.rule
+			ORDER BY r.kev DESC,sev DESC,r.epss DESC LIMIT 200`, in, notIn)
 		return c, err
 	}
 	onlyA, err := only(x["id"], y["id"])
@@ -291,7 +313,9 @@ func (a *App) getCompare(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	both, err := row(a.db, "SELECT COUNT(DISTINCT f.rule) n FROM findings f WHERE f.target_id=? AND f.class='vuln' AND f.resolved_at=0 AND f.rule IN(SELECT rule FROM findings WHERE target_id=? AND resolved_at=0)", x["id"], y["id"])
+	both, err := row(a.db, `SELECT COUNT(DISTINCT f.rule) n FROM findings f
+		WHERE f.target_id=? AND f.class='vuln' AND f.resolved_at=0
+		AND f.rule IN(SELECT rule FROM findings WHERE target_id=? AND resolved_at=0)`, x["id"], y["id"])
 	return map[string]any{"a": x, "b": y, "only_a": onlyA, "only_b": onlyB, "both": both}, err
 }
 
@@ -309,7 +333,8 @@ func median(v []float64) float64 {
 }
 
 func (a *App) fixTimes(scope string) (any, error) {
-	rs, err := a.db.Query("SELECT f.sev,f.first_seen,f.resolved_at" + fromOpen + "AND f.sev>=3 AND f.ignore_id=0 AND (f.resolved_at=0 OR f.resolved_at>=unixepoch()-90*86400)" + scope)
+	rs, err := a.db.Query("SELECT f.sev,f.first_seen,f.resolved_at" + fromOpen + `AND f.sev>=3 AND f.ignore_id=0
+		AND (f.resolved_at=0 OR f.resolved_at>=unixepoch()-90*86400)` + scope)
 	if err != nil {
 		return nil, err
 	}

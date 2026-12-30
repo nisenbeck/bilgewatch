@@ -30,8 +30,6 @@ var officialList string
 
 var officialImages = strings.Fields(officialList)
 
-// ---- Credentials ----
-
 // Credentials from the settings page are in registries.json. The tools read a Docker config
 // that has these entries and the entries of a mounted Docker config.
 
@@ -163,8 +161,6 @@ func (a *App) saveCredential(c credential) error {
 	}
 	return a.writeDockerConfig()
 }
-
-// ---- Registry API ----
 
 var (
 	errNoAccess    = errors.New("the registry does not have this image, or it needs a login")
@@ -381,8 +377,6 @@ func sortTags(tags []string) {
 	slices.SortFunc(tags, func(x, y string) int { return cmp.Or(rank(x)-rank(y), naturalCompare(y, x)) })
 }
 
-// ---- Newer images ----
-
 // possibleHost is false for names like "sail-8.5": the last part of a domain is never a number.
 func possibleHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -464,7 +458,8 @@ func (a *App) knownRegistries() (map[string]bool, error) {
 }
 
 func (a *App) checkUpdates(ctx context.Context) {
-	ts, err := rows(a.db, "SELECT id,name,image_id,host_id FROM targets WHERE kind='image' AND present=1 AND enabled=1 AND update_checked<? ORDER BY host_id>0,in_use DESC,id", common.Now()-20*3600)
+	ts, err := rows(a.db, `SELECT id,name,image_id,host_id FROM targets
+		WHERE kind='image' AND present=1 AND enabled=1 AND update_checked<? ORDER BY host_id>0,in_use DESC,id`, common.Now()-20*3600)
 	if err != nil {
 		log.Printf("registry check: %v", err)
 		return
@@ -533,4 +528,75 @@ func (a *App) checkUpdates(ctx context.Context) {
 			}
 		}
 	}
+}
+
+var registryHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+
+func (a *App) getRegistries(http.ResponseWriter, *http.Request) (any, error) {
+	cs, err := a.credentials()
+	if err != nil {
+		return nil, err
+	}
+	out := []credential{}
+	for _, c := range cs {
+		c.Password = "" // The API never sends a password.
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (a *App) addRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Host     string `json:"host"`
+		User     string `json:"user"`
+		Password string `json:"password"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	c := credential{Host: hostFromKey(strings.ToLower(strings.TrimSpace(in.Host))), User: strings.TrimSpace(in.User), Password: strings.TrimSpace(in.Password)}
+	if !registryHost.MatchString(c.Host) || !strings.Contains(c.Host, ".") {
+		return nil, bad("This is not a valid registry. Example: ghcr.io")
+	}
+	if c.User == "" || c.Password == "" || strings.Contains(c.User, ":") {
+		return nil, bad("Enter a user name and a password or token.")
+	}
+	if err := checkLogin(r.Context(), c); err != nil {
+		return nil, bad("The login failed: %v", err)
+	}
+	if err := a.saveCredential(c); err != nil {
+		return nil, err
+	}
+	note(r, "%s, user %s", c.Host, c.User) // Never the password.
+	// Images that had no access before get a new check.
+	_, err := a.db.Exec("UPDATE targets SET update_checked=0,upgrade_checked=0 WHERE update_state='no_access' OR kind='registry'")
+	return okay, err
+}
+
+func (a *App) deleteRegistry(_ http.ResponseWriter, r *http.Request) (any, error) {
+	host := r.PathValue("host")
+	cs, err := a.storedCredentials()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(cs, func(c credential) bool { return c.Host == host }) {
+		return nil, common.Fail(404, "There is no saved login for this registry.")
+	}
+	if err := a.saveCredential(credential{Host: host}); err != nil {
+		return nil, err
+	}
+	note(r, "%s", host)
+	return okay, nil
+}
+
+func (a *App) getTags(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if !imageRef.MatchString(ref) {
+		return nil, bad("This is not a valid image reference.")
+	}
+	tags, err := a.remoteTags(r.Context(), docker.ParseName(ref))
+	if err != nil {
+		return nil, bad("%v", err)
+	}
+	return map[string]any{"tags": tags[:min(len(tags), 200)]}, nil
 }

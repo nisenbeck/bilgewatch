@@ -30,6 +30,35 @@ flowchart LR
 
 All containers start the same program with a different command: `serve`, `local-agent`, `socket-proxy`, `host-ports`, `agent-ingest` or `backup-keeper`.
 
+### The server
+
+`internal/server` is one package, because its parts share the database. Each file has one topic:
+
+| Topic | Files |
+|---|---|
+| Start and configuration | `serve.go`, `app.go`, `settings.go` |
+| Routes, with the rule for each one (login or admin) | `api.go` |
+| Login, users and audit log | `users.go`, `totp.go`, `audit.go` |
+| Database, its steps, and the parts of SQL that many queries use | `db.go`, `sql.go` |
+| Reports of the agents and the hosts | `hosts.go`, `local.go`, `inventory.go`, `hostupdates.go`, `services.go`, `volumes.go`, `groups.go`, `ratings.go`, `reach.go` |
+| Scans: when, in which order, how, and how to store the result | `schedule.go`, `queue.go`, `scan.go`, `scannerdata.go`, `save.go` |
+| From the results of the scanners to findings | `report.go`, `runtimes.go`, `ubuntu.go`, `containers.go`, `compromise.go`, `cis.go` |
+| Pages | `dashboard.go`, `issues.go`, `urgent.go`, `findings.go`, `targets.go`, `actions.go`, `ignores.go`, `tools.go`, `sbom.go` |
+| Data from the internet | `feeds.go`, `lifecycle.go`, `notices.go`, `registry.go`, `upgrades.go` |
+| Backup | `backup.go`, `keeper.go`, `restore.go` |
+
+To understand the code, follow one scan:
+
+1. `queueNew` or `queueAll` writes a line into the table `scans`.
+2. A worker takes it with `claim`, and `scanTarget` starts the scanners.
+3. `normalize` makes findings from the result of the scanners.
+4. `save` compares them with the table `findings`. It adds the new ones and closes the ones that are gone.
+5. `issues` combines the open findings each time that a page needs them.
+
+The most important tables are `targets` (hosts, images, containers and directories), `findings` (one line for each problem of a target), `rules` (one line for each CVE or check) and `ignores` (the exceptions).
+
+In the queries, `t` is always a target, `f` a finding and `r` a rule. The constants in `sql.go`, for example `urgent` and `open`, need these names. `viewSQL` adds the filters of the menu. Use it in each new query for a page.
+
 ## Build
 
 ```sh
@@ -56,6 +85,7 @@ GitHub runs the unit tests and the Chromium tests for each push to `main` and ea
 ## Rules
 
 - Write the interface, comments and documentation in simple English.
+- Put a new function into the file of its topic. Break long SQL texts into lines before `FROM`, `WHERE`, `JOIN` and similar words.
 - Do not add a dependency if a small function is sufficient.
 - Bilgewatch must not get write access to Docker or to a monitored server.
 - If a change adds an outgoing connection, a stored secret or new data in a report, update [Security](security.md).

@@ -97,7 +97,9 @@ func withNewTag(ref, tag string) string {
 
 // checkUpgrades asks the registries for newer versions, one time each day.
 func (a *App) checkUpgrades(ctx context.Context) error {
-	ts, err := rows(a.db, "SELECT id,name,host_id FROM targets WHERE present=1 AND enabled=1 AND upgrade_checked<? AND (kind='registry' OR (kind='image' AND origin='registry')) ORDER BY host_id>0,in_use DESC,id", common.Now()-20*3600)
+	ts, err := rows(a.db, `SELECT id,name,host_id FROM targets
+		WHERE present=1 AND enabled=1 AND upgrade_checked<? AND (kind='registry' OR (kind='image' AND origin='registry'))
+		ORDER BY host_id>0,in_use DESC,id`, common.Now()-20*3600)
 	if err != nil {
 		return err
 	}
@@ -177,13 +179,16 @@ func (a *App) saveUpgrades(id int64, name string, tags []string, checked int64) 
 // can report each name.
 func (a *App) queueUpgrades() error {
 	// Candidates that no target needs become old, and the housekeeping deletes them.
-	if _, err := a.db.Exec("UPDATE targets SET last_seen=? WHERE kind='candidate' AND last_seen<? AND name IN(SELECT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1)", common.Now(), common.Now()-86400); err != nil {
+	if _, err := a.db.Exec(`UPDATE targets SET last_seen=?
+		WHERE kind='candidate' AND last_seen<?
+		AND name IN(SELECT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.present=1 AND t.enabled=1)`, common.Now(), common.Now()-86400); err != nil {
 		return err
 	}
 	if a.setting("scan_upgrades") != "1" {
 		return nil
 	}
-	ns, err := rows(a.db, `SELECT DISTINCT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id WHERE t.host_id=0 AND t.present=1 AND t.enabled=1 AND t.in_use=1 AND (t.kind='registry' OR t.origin='registry') AND `+eolPast+`
+	ns, err := rows(a.db, `SELECT DISTINCT u.name FROM upgrades u JOIN targets t ON t.id=u.target_id
+		WHERE t.host_id=0 AND t.present=1 AND t.enabled=1 AND t.in_use=1 AND (t.kind='registry' OR t.origin='registry') AND `+eolPast+`
 		AND NOT EXISTS(SELECT 1 FROM targets c JOIN scans s ON s.target_id=c.id WHERE c.kind='candidate' AND c.name=u.name AND s.queued_at>?)`, common.Now()-7*86400)
 	if err != nil {
 		return err
@@ -234,8 +239,10 @@ func (a *App) postUpgrades(_ http.ResponseWriter, r *http.Request) (any, error) 
 // upgradeList returns the images with a newer version. If id is not zero, it returns only this target.
 func (a *App) upgradeList(scope string, id int64) ([]map[string]any, error) {
 	const counts = "(SELECT f.target_id," + sevCount + ",COUNT(*) total FROM findings f WHERE f.class='vuln'" + open + "GROUP BY 1)"
-	rs, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.last_scan_at,`+eolPast+` eol,COALESCE(x.critical,0) critical,COALESCE(x.high,0) high,COALESCE(x.total,0) total,
-		u.name c_name,COALESCE(c.id,0) c_id,COALESCE(c.last_scan_at,0) c_scan,COALESCE(c.last_error,'') c_error,COALESCE(y.critical,0) c_critical,COALESCE(y.high,0) c_high,COALESCE(y.total,0) c_total,
+	rs, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.last_scan_at,`+eolPast+` eol,
+		COALESCE(x.critical,0) critical,COALESCE(x.high,0) high,COALESCE(x.total,0) total,
+		u.name c_name,COALESCE(c.id,0) c_id,COALESCE(c.last_scan_at,0) c_scan,COALESCE(c.last_error,'') c_error,
+			COALESCE(y.critical,0) c_critical,COALESCE(y.high,0) c_high,COALESCE(y.total,0) c_total,
 		COALESCE((SELECT s.status FROM scans s WHERE s.target_id=c.id AND s.status IN('queued','running') LIMIT 1),'') c_status
 		FROM upgrades u JOIN targets t ON t.id=u.target_id LEFT JOIN targets c ON c.kind='candidate' AND c.name=u.name
 		LEFT JOIN `+counts+` x ON x.target_id=t.id LEFT JOIN `+counts+` y ON y.target_id=c.id
@@ -292,7 +299,10 @@ func (a *App) getGraphTarget(_ http.ResponseWriter, r *http.Request) (any, error
 	if err != nil {
 		return nil, err
 	}
-	return rows(a.db, `SELECT f.class,CASE WHEN f.class='vuln' THEN f.pkg ELSE '' END pkg,CASE WHEN f.class='vuln' THEN f.eco ELSE '' END eco,`+sevCount+`,COUNT(*) total,
+	return rows(a.db, `SELECT f.class,CASE WHEN f.class='vuln' THEN f.pkg ELSE '' END pkg,CASE WHEN f.class='vuln' THEN f.eco
+		ELSE '' END eco,`+sevCount+`,
+		COUNT(*) total,
 		COUNT(DISTINCT CASE WHEN `+urgent+` THEN f.rule END) urgent,COUNT(CASE WHEN f.fixed<>'' THEN 1 END) fixable
-		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open+"GROUP BY 1,2,3 ORDER BY urgent DESC,critical DESC,high DESC,total DESC,2", id)
+		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.target_id=?`+open+`GROUP BY 1,2,3
+			ORDER BY urgent DESC,critical DESC,high DESC,total DESC,2`, id)
 }

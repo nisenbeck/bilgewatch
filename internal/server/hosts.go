@@ -295,7 +295,9 @@ func (a *App) takeImage(key string, rep agent.ImageReport) error {
 		return err
 	}
 	// A scan that came before the contents failed. The sign "-" permits one more automatic scan.
-	if _, err := a.db.Exec("UPDATE targets SET sbom_id=image_id,last_error=CASE WHEN last_scan_at=0 THEN '' ELSE last_error END,tried_image_id=CASE WHEN ? AND tried_image_id<>'' THEN '-' ELSE tried_image_id END WHERE host_id=? AND kind IN('image','dir') AND image_id=?", before != nil, id, rep.ImageID); err != nil {
+	if _, err := a.db.Exec(`UPDATE targets SET sbom_id=image_id,last_error=CASE WHEN last_scan_at=0 THEN '' ELSE last_error END,
+		tried_image_id=CASE WHEN ? AND tried_image_id<>'' THEN '-' ELSE tried_image_id END
+		WHERE host_id=? AND kind IN('image','dir') AND image_id=?`, before != nil, id, rep.ImageID); err != nil {
 		return err
 	}
 	return a.queueReports()
@@ -376,7 +378,8 @@ func (a *App) applyHost(id int64, rep agent.Report) error {
 	defer tx.Rollback()
 	t := common.Now()
 	if id == 0 || !rep.HasPackages() { // The name of this server can change with HOST_LABEL. Without packages, a host is not a target.
-		if _, err := tx.Exec("UPDATE targets SET present=0,in_use=0,last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END WHERE kind='host' AND host_id=?", t, id); err != nil {
+		if _, err := tx.Exec(`UPDATE targets SET present=0,in_use=0,last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END
+			WHERE kind='host' AND host_id=?`, t, id); err != nil {
 			return err
 		}
 	}
@@ -389,7 +392,8 @@ func (a *App) applyHost(id int64, rep agent.Report) error {
 		}
 	}
 	// The packages of the host have no image ID. A hash of the report has the same function.
-	_, err = tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2 FROM (SELECT id,name FROM hosts UNION ALL SELECT 0,?4) WHERE id=?3 AND ?5
+	_, err = tx.Exec(`INSERT INTO targets(host_id,kind,name,image_id,in_use,first_seen,last_seen) SELECT id,'host',name,?1,1,?2,?2
+		FROM (SELECT id,name FROM hosts UNION ALL SELECT 0,?4) WHERE id=?3 AND ?5
 		ON CONFLICT(host_id,kind,name) DO UPDATE SET image_id=excluded.image_id,last_seen=excluded.last_seen,present=1,in_use=1`, contentOf(rep), t, id, a.cfg.HostLabel, rep.HasPackages())
 	if err != nil {
 		return err
@@ -408,14 +412,16 @@ func (a *App) applyHost(id int64, rep agent.Report) error {
 		}
 	}
 	if id == 0 {
-		if _, err := tx.Exec("DELETE FROM scans WHERE status='queued' AND target_id IN(SELECT id FROM targets WHERE host_id=0 AND present=0 AND kind NOT IN('registry','candidate'))"); err != nil {
+		if _, err := tx.Exec(`DELETE FROM scans WHERE status='queued' AND target_id IN(SELECT id FROM targets WHERE host_id=0
+			AND present=0 AND kind NOT IN('registry','candidate'))`); err != nil {
 			return err
 		}
 	}
 	// A host can report other names each time. Its old targets and their scans must not fill the database.
 	for _, q := range []string{
 		"DELETE FROM scans WHERE status='queued' AND target_id IN(SELECT id FROM targets WHERE host_id=? AND present=0)",
-		"DELETE FROM targets WHERE id IN(SELECT id FROM targets WHERE host_id=? AND present=0 AND kind<>'host' ORDER BY last_seen DESC,id LIMIT -1 OFFSET 500)",
+		`DELETE FROM targets WHERE id IN(SELECT id FROM targets WHERE host_id=? AND present=0 AND kind<>'host'
+			ORDER BY last_seen DESC,id LIMIT -1 OFFSET 500)`,
 	} {
 		if id == 0 {
 			break
@@ -431,7 +437,8 @@ func (a *App) applyHost(id int64, rep agent.Report) error {
 	}
 	for _, im := range rep.Contents() {
 		_, err := os.Stat(a.hostImageFile(id, im.ImageID))
-		if _, err := tx.Exec("UPDATE targets SET sbom_id=CASE WHEN ? THEN image_id ELSE '' END WHERE host_id=? AND kind IN('image','dir') AND image_id=?", err == nil, id, im.ImageID); err != nil {
+		if _, err := tx.Exec(`UPDATE targets SET sbom_id=CASE WHEN ? THEN image_id ELSE '' END
+			WHERE host_id=? AND kind IN('image','dir') AND image_id=?`, err == nil, id, im.ImageID); err != nil {
 			return err
 		}
 		if msg := rep.Failed[im.ImageID]; err != nil && msg != "" {
@@ -453,7 +460,8 @@ func (a *App) applyHost(id int64, rep agent.Report) error {
 
 // saveDirs writes the directories of one host. Their image ID is a hash of the list.
 func saveDirs(tx *sql.Tx, host int64, dirs []docker.Image, t int64) error {
-	if _, err := tx.Exec("UPDATE targets SET last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END,present=0,in_use=0 WHERE kind='dir' AND host_id=?", t, host); err != nil {
+	if _, err := tx.Exec(`UPDATE targets SET last_seen=CASE WHEN present=1 THEN ? ELSE last_seen END,present=0,in_use=0
+		WHERE kind='dir' AND host_id=?`, t, host); err != nil {
 		return err
 	}
 	for _, d := range dirs {
@@ -610,7 +618,8 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 		}
 		return nil
 	}
-	hs, err := rows(a.db, "SELECT name,state,refused_ip,last_report,docker_error,version,EXISTS(SELECT 1 FROM targets t WHERE t.host_id=hosts.id AND t.kind='host' AND t.present=0) lost FROM hosts ORDER BY name")
+	hs, err := rows(a.db, `SELECT name,state,refused_ip,last_report,docker_error,version,
+		EXISTS(SELECT 1 FROM targets t WHERE t.host_id=hosts.id AND t.kind='host' AND t.present=0) lost FROM hosts ORDER BY name`)
 	if err != nil {
 		return err
 	}
@@ -635,8 +644,13 @@ func (a *App) hostProblems(add func(link, name, f string, args ...any)) error {
 // ---- API ----
 
 func (a *App) getHosts(_ http.ResponseWriter, r *http.Request) (any, error) {
-	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,COALESCE(hr.exposure,'') exposure,COALESCE(hr.weight,'') weight,h.version NOT LIKE ?||'-%' old,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
-		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1 LEFT JOIN host_ratings hr ON hr.host_id=h.id ORDER BY h.state DESC,h.name`, agent.Protocol)
+	hs, err := rows(a.db, `SELECT h.id,h.name,h.hostname,h.state,h.ip,h.last_ip,h.pin_ip,h.refused_ip,h.refused_at,h.os,h.kernel,
+		h.code_by,h.enrolled_at,h.accepted_by,h.accepted_at,h.last_report,h.docker,h.version,h.docker_error,
+		COALESCE(hr.exposure,'') exposure,COALESCE(hr.weight,'') weight,h.version NOT LIKE ?||'-%' old,
+		(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='image' AND i.present=1) images,
+		(SELECT COUNT(*) FROM targets i WHERE i.host_id=h.id AND i.kind='container' AND i.present=1) containers,
+		t.id target_id,t.pkg_count FROM hosts h LEFT JOIN targets t ON t.host_id=h.id AND t.kind='host' AND t.present=1
+			LEFT JOIN host_ratings hr ON hr.host_id=h.id ORDER BY h.state DESC,h.name`, agent.Protocol)
 	for _, h := range hs {
 		h["no_packages"] = a.readUpdates(h["id"].(int64)).NoPackages
 		h["behind"], h["silent"] = agent.Behind(h["version"].(string)), isSilent(h["version"].(string), h["last_report"].(int64))
@@ -646,7 +660,8 @@ func (a *App) getHosts(_ http.ResponseWriter, r *http.Request) (any, error) {
 		out["local"], err = a.localHost()
 	}
 	if err == nil {
-		out["findings"], err = rows(a.db, "SELECT t.host_id,COUNT(CASE WHEN f.sev=4 THEN 1 END) critical,COUNT(CASE WHEN f.sev=3 THEN 1 END) high,COUNT(DISTINCT CASE WHEN "+urgent+" THEN f.rule||' '||t.id END) urgent"+
+		out["findings"], err = rows(a.db, `SELECT t.host_id,COUNT(CASE WHEN f.sev=4 THEN 1 END) critical,
+			COUNT(CASE WHEN f.sev=3 THEN 1 END) high,COUNT(DISTINCT CASE WHEN `+urgent+" THEN f.rule||' '||t.id END) urgent"+
 			fromOpen+open+scopeSQL(r.URL.Query().Get("scope"))+" GROUP BY t.host_id")
 	}
 	if err == nil && a.cfg.AgentURL != "" {
@@ -661,8 +676,13 @@ func (a *App) localHost() (map[string]any, error) {
 	if err != nil && !errors.Is(err, errNoReport) {
 		return nil, err
 	}
-	h, err := row(a.db, `SELECT 0 id,'active' state,(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='image' AND present=1) images,(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='container' AND present=1) containers,
-		(SELECT id FROM targets WHERE host_id=0 AND kind='host' AND present=1) target_id,(SELECT pkg_count FROM targets WHERE host_id=0 AND kind='host' AND present=1) pkg_count,COALESCE((SELECT exposure FROM host_ratings WHERE host_id=0),'') exposure,COALESCE((SELECT weight FROM host_ratings WHERE host_id=0),'') weight`)
+	h, err := row(a.db, `SELECT 0 id,'active' state,
+		(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='image' AND present=1) images,
+		(SELECT COUNT(*) FROM targets WHERE host_id=0 AND kind='container' AND present=1) containers,
+		(SELECT id FROM targets WHERE host_id=0 AND kind='host' AND present=1) target_id,
+			(SELECT pkg_count FROM targets WHERE host_id=0 AND kind='host' AND present=1) pkg_count,
+			COALESCE((SELECT exposure FROM host_ratings WHERE host_id=0),'') exposure,
+			COALESCE((SELECT weight FROM host_ratings WHERE host_id=0),'') weight`)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +707,8 @@ func (a *App) postHostCode(_ http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, bad("Agents are off. Set AGENT_URL in the .env file.")
 	}
 	var n int
-	if err := a.db.QueryRow("SELECT (SELECT COUNT(*) FROM hosts WHERE state='pending')+(SELECT COUNT(*) FROM host_codes WHERE until>?)", common.Now()).Scan(&n); err != nil {
+	if err := a.db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts WHERE state='pending')+(SELECT COUNT(*) FROM host_codes
+		WHERE until>?)`, common.Now()).Scan(&n); err != nil {
 		return nil, err
 	}
 	if n >= maxPending {
@@ -754,7 +775,9 @@ func (a *App) patchHost(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, bad("Use a name with letters, digits, dots, hyphens and underscores.")
 		}
 		var used int
-		if err := tx.QueryRow("SELECT (SELECT COUNT(*) FROM hosts WHERE name=?1 COLLATE NOCASE AND id<>?2 AND state='active')+(SELECT COUNT(*) FROM targets WHERE kind='host' AND name=?1 COLLATE NOCASE AND host_id<>?2)", name, id).Scan(&used); err != nil {
+		if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts
+			WHERE name=?1 COLLATE NOCASE AND id<>?2 AND state='active')+(SELECT COUNT(*) FROM targets
+			WHERE kind='host' AND name=?1 COLLATE NOCASE AND host_id<>?2)`, name, id).Scan(&used); err != nil {
 			return nil, err
 		}
 		if used > 0 || strings.EqualFold(name, a.cfg.HostLabel) {

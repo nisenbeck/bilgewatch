@@ -90,7 +90,8 @@ func (a *App) keepAudit(to *sql.DB, restored string) error {
 	}
 	defer tx.Rollback()
 	for _, e := range es {
-		if _, err := tx.Exec("INSERT INTO audit(at,user,action,detail) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM audit WHERE at=?1 AND user=?2 AND action=?3 AND detail=?4)", e["at"], e["user"], e["action"], e["detail"]); err != nil {
+		if _, err := tx.Exec(`INSERT INTO audit(at,user,action,detail) SELECT ?1,?2,?3,?4
+			WHERE NOT EXISTS(SELECT 1 FROM audit WHERE at=?1 AND user=?2 AND action=?3 AND detail=?4)`, e["at"], e["user"], e["action"], e["detail"]); err != nil {
 			return err
 		}
 	}
@@ -116,7 +117,8 @@ func (a *App) automatic(action, query string, args ...any) (int, error) {
 
 // endExclusions includes each target again when the end date of its exclusion is in the past.
 func (a *App) endExclusions() error {
-	n, err := a.automatic("Exclusion ended", "UPDATE targets SET enabled=1,"+noExclusion+" WHERE enabled=0 AND excluded_until>0 AND excluded_until<=? RETURNING ("+fullName+" WHERE t.id=targets.id) detail", common.Now())
+	n, err := a.automatic("Exclusion ended", "UPDATE targets SET enabled=1,"+noExclusion+` WHERE enabled=0 AND excluded_until>0
+		AND excluded_until<=? RETURNING (`+fullName+" WHERE t.id=targets.id) detail", common.Now())
 	if err != nil || n == 0 {
 		return err
 	}

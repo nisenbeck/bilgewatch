@@ -159,7 +159,8 @@ func (a *App) prepareRestore(name string) error {
 		return bad("This backup cannot be used: %v", err)
 	}
 	// The copy can contain the error of the backup before it. This error is not current.
-	_, err = db.Exec("INSERT INTO settings VALUES('engine','restore'),('require_totp','1'),('backup_error','') ON CONFLICT(key) DO UPDATE SET value=excluded.value;" +
+	_, err = db.Exec(`INSERT INTO settings VALUES('engine','restore'),('require_totp','1'),('backup_error','')
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value;` +
 		// An old backup can have hosts that an admin deleted later. For this reason, an admin must accept each host again.
 		"UPDATE hosts SET state='pending'; DELETE FROM host_codes")
 	if err == nil {
@@ -206,7 +207,9 @@ func checkBackup(path string) error {
 		return errors.New(result)
 	}
 	var version, tables, code int
-	if err := db.QueryRow("SELECT (SELECT user_version FROM pragma_user_version),COUNT(CASE WHEN type='table' AND name IN('targets','findings','ignores','settings') THEN 1 END),COUNT(CASE WHEN type IN('trigger','view') THEN 1 END) FROM sqlite_master").Scan(&version, &tables, &code); err != nil {
+	if err := db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version),
+		COUNT(CASE WHEN type='table' AND name IN('targets','findings','ignores','settings') THEN 1 END),
+		COUNT(CASE WHEN type IN('trigger','view') THEN 1 END) FROM sqlite_master`).Scan(&version, &tables, &code); err != nil {
 		return err
 	}
 	switch {
@@ -297,7 +300,9 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 	}
 	var stuck, failed, largest int64
 	if err := a.db.QueryRow(`SELECT (SELECT COUNT(*) FROM scans WHERE status IN('queued','running') AND queued_at<?),
-		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),COALESCE(MAX(CASE WHEN t.kind='image' AND t.host_id=0 THEN t.size END),0) FROM targets t WHERE t.present=1 AND t.enabled=1`, t-24*hour).Scan(&stuck, &failed, &largest); err != nil {
+		COUNT(CASE WHEN t.last_error<>'' OR t.warning<>'' THEN 1 END),
+			COALESCE(MAX(CASE WHEN t.kind='image' AND t.host_id=0 THEN t.size END),0) FROM targets t
+			WHERE t.present=1 AND t.enabled=1`, t-24*hour).Scan(&stuck, &failed, &largest); err != nil {
 		return nil, err
 	}
 	// The age of the last good scan is not a sign for this: a scan can fail each day, and a target
@@ -309,7 +314,9 @@ func (a *App) problems(dbUpdated int64) ([]problem, error) {
 		add("#/scans", "Show the scans", "The queue is slow: %d of its scans did not finish in 24 hours.", stuck)
 	}
 	var waits int64
-	if err := a.db.QueryRow("SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1 AND t.kind IN('image','dir') AND t.sbom_id<>t.image_id AND t.first_seen<?1 AND t.last_scan_at<?1"+scopeSQL(a.setting("scan_scope")), t-(48+hours)*hour).Scan(&waits); err != nil {
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM targets t
+		WHERE t.present=1 AND t.enabled=1 AND t.kind IN('image','dir') AND t.sbom_id<>t.image_id AND t.first_seen<?1
+		AND t.last_scan_at<?1`+scopeSQL(a.setting("scan_scope")), t-(48+hours)*hour).Scan(&waits); err != nil {
 		return nil, err
 	}
 	if hours > 0 && waits > 0 {

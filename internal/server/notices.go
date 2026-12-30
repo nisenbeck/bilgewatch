@@ -28,7 +28,9 @@ const (
 	notice    = "COALESCE((SELECT n.text FROM image_notices n WHERE n.target_id=t.id),'')"
 	// The findings that a new build of the image would correct. The date 1980 and earlier ones are not real.
 	stuck = "(CASE WHEN t.kind='image' AND t.update_state='current' AND t.created>315532800 AND t.created<unixepoch()-45*86400 THEN " +
-		"(SELECT COUNT(*) FROM findings f WHERE f.target_id=t.id AND f.resolved_at=0 AND f.ignore_id=0 AND f.class='vuln' AND f.sev>=3 AND f.fixed<>'' AND f.location='') ELSE 0 END)"
+		`(SELECT COUNT(*) FROM findings f
+			WHERE f.target_id=t.id AND f.resolved_at=0 AND f.ignore_id=0 AND f.class='vuln' AND f.sev>=3 AND f.fixed<>''
+			AND f.location='') ELSE 0 END)`
 )
 
 type hubRepo struct {
@@ -114,11 +116,13 @@ func askHub(ctx context.Context, repo string) (r hubRepo, err error) {
 
 // checkNotices asks one time each day. Only names that come from Docker Hub go to it, see imageOrigin.
 func (a *App) checkNotices(ctx context.Context) error {
-	if _, err := a.db.Exec("DELETE FROM image_notices WHERE target_id IN(SELECT id FROM targets WHERE present=0 OR kind='image' AND origin<>'registry')"); err != nil {
+	if _, err := a.db.Exec(`DELETE FROM image_notices WHERE target_id IN(SELECT id FROM targets WHERE present=0 OR kind='image'
+		AND origin<>'registry')`); err != nil {
 		return err
 	}
 	ts, err := rows(a.db, `SELECT t.id,t.name FROM targets t LEFT JOIN image_notices n ON n.target_id=t.id
-		WHERE t.present=1 AND t.enabled=1 AND (t.kind='registry' OR t.kind='image' AND t.origin='registry') AND COALESCE(n.checked,0)<? ORDER BY t.host_id>0,t.in_use DESC,t.id`, common.Now()-20*3600)
+		WHERE t.present=1 AND t.enabled=1 AND (t.kind='registry' OR t.kind='image' AND t.origin='registry') AND COALESCE(n.checked,0)<?
+			ORDER BY t.host_id>0,t.in_use DESC,t.id`, common.Now()-20*3600)
 	if err != nil {
 		return err
 	}
@@ -150,7 +154,8 @@ func (a *App) checkNotices(ctx context.Context) error {
 		if r.err != nil {
 			continue
 		}
-		if _, err := a.db.Exec("INSERT INTO image_notices(target_id,checked,text) SELECT id,?,? FROM targets WHERE id=? ON CONFLICT(target_id) DO UPDATE SET checked=excluded.checked,text=excluded.text", common.Now(), noticeFor(r.hubRepo, n.Tag), t["id"]); err != nil {
+		if _, err := a.db.Exec(`INSERT INTO image_notices(target_id,checked,text) SELECT id,?,? FROM targets WHERE id=?
+			ON CONFLICT(target_id) DO UPDATE SET checked=excluded.checked,text=excluded.text`, common.Now(), noticeFor(r.hubRepo, n.Tag), t["id"]); err != nil {
 			return err
 		}
 	}
@@ -160,7 +165,8 @@ func (a *App) checkNotices(ctx context.Context) error {
 // abandonedImages lists the images without more updates. An image without a container is only in the list if
 // the user wants all images, or if a different image in the view has it as its base.
 func (a *App) abandonedImages(imgs []imageRow, bases map[int64]*imageRow, where string, inUseOnly bool) (any, error) {
-	all, err := rows(a.db, "SELECT * FROM (SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.created,"+notice+" notice,"+stuck+" stuck"+present+where+") WHERE notice<>'' OR stuck>0 ORDER BY notice='',in_use DESC,stuck DESC,name")
+	all, err := rows(a.db, "SELECT * FROM (SELECT t.id,t.name,t.host_id,t.kind,t.running,t.in_use,t.exposed,t.created,"+notice+" notice,"+stuck+" stuck"+present+where+`)
+		WHERE notice<>'' OR stuck>0 ORDER BY notice='',in_use DESC,stuck DESC,name`)
 	if err != nil {
 		return nil, err
 	}

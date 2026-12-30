@@ -186,7 +186,8 @@ type cisResult struct {
 }
 
 func (a *App) getCIS(_ http.ResponseWriter, r *http.Request) (any, error) {
-	list, err := rows(a.db, "SELECT t.id,t.name,t.kind,t.host_id,t.project,t.running FROM targets t WHERE t.kind='container' AND t.present=1 AND t.enabled=1"+viewSQL(r.URL.Query())+" ORDER BY t.host_id,t.name")
+	list, err := rows(a.db, `SELECT t.id,t.name,t.kind,t.host_id,t.project,t.running FROM targets t
+		WHERE t.kind='container' AND t.present=1 AND t.enabled=1`+viewSQL(r.URL.Query())+" ORDER BY t.host_id,t.name")
 	if err != nil {
 		return nil, err
 	}

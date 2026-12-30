@@ -206,7 +206,8 @@ func refreshProducts(tx dbtx, targetID int64) error {
 			marks += ",?"
 		}
 	}
-	rs, err = tx.Query("SELECT DISTINCT target_id,name,src,version,eco,CASE WHEN location='' THEN 'system' ELSE eco END FROM packages WHERE (?1=0 OR target_id=?1) AND (lower(name) IN("+marks[1:]+") OR name GLOB 'postgresql-[0-9]*' OR name GLOB 'php[0-9]*-common')", names...)
+	rs, err = tx.Query(`SELECT DISTINCT target_id,name,src,version,eco,CASE WHEN location='' THEN 'system' ELSE eco END
+		FROM packages WHERE (?1=0 OR target_id=?1) AND (lower(name) IN(`+marks[1:]+") OR name GLOB 'postgresql-[0-9]*' OR name GLOB 'php[0-9]*-common')", names...)
 	if err != nil {
 		return err
 	}

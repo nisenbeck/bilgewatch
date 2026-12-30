@@ -10,7 +10,8 @@ import (
 // openPackages connects the services of the hosts that have an open port with their source packages. The findings of a
 // host have the name of the source package, but a service only knows the package that contains its unit.
 // ?1 is the result of openServices.
-const openPackages = `WITH o AS MATERIALIZED (SELECT t.id target_id,p.eco,COALESCE(NULLIF(p.src,''),p.name) pkg,GROUP_CONCAT(DISTINCT s.value->>'port') ports
+const openPackages = `WITH o AS MATERIALIZED (SELECT t.id target_id,p.eco,COALESCE(NULLIF(p.src,''),p.name) pkg,
+	GROUP_CONCAT(DISTINCT s.value->>'port') ports
 	FROM json_each(?1) s JOIN targets t ON t.kind='host' AND t.present=1 AND t.enabled=1 AND t.host_id=s.value->>'host'
 	JOIN packages p ON p.target_id=t.id AND p.name=s.value->>'package' GROUP BY 1,2,3) `
 
@@ -59,8 +60,11 @@ func (a *App) exposedServices(scope string) ([]*exposedService, error) {
 	if err != nil {
 		return nil, err
 	}
-	rs, err := rows(a.db, openPackages+`SELECT t.id,t.name,t.host_id,o.pkg,o.ports,f.rule,`+urgent+` urgent,f.sev=4 AND f.fixed<>'' critical,f.fixed<>'' fixed,`+urgentAt+` urgent_at,f.first_seen
-		FROM o JOIN targets t ON t.id=o.target_id JOIN findings f ON f.target_id=o.target_id AND f.pkg=o.pkg AND f.eco=o.eco JOIN rules r ON r.id=f.rule
+	rs, err := rows(a.db, openPackages+`SELECT t.id,t.name,t.host_id,o.pkg,o.ports,f.rule,`+urgent+` urgent,f.sev=4
+		AND f.fixed<>'' critical,f.fixed<>'' fixed,`+urgentAt+` urgent_at,
+		f.first_seen
+		FROM o JOIN targets t ON t.id=o.target_id JOIN findings f ON f.target_id=o.target_id AND f.pkg=o.pkg AND f.eco=o.eco
+			JOIN rules r ON r.id=f.rule
 		WHERE f.class='vuln' AND (`+urgent+` OR f.sev=4 AND f.fixed<>'') AND `+remote+open+scope+` ORDER BY t.id,o.pkg,f.rule`, list)
 	if err != nil {
 		return nil, err

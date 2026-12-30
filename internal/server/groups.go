@@ -60,7 +60,8 @@ func label(s string) (string, error) {
 
 // labels adds the groups and the tags to the status, because the filter in the menu needs them.
 func (a *App) labels(out map[string]any) (err error) {
-	const of = "COALESCE((SELECT group_id FROM group_hosts WHERE host_id=h.id),0) group_id,COALESCE((SELECT GROUP_CONCAT(tag_id) FROM host_tags WHERE host_id=h.id),'') tags"
+	const of = `COALESCE((SELECT group_id FROM group_hosts WHERE host_id=h.id),0) group_id,
+		COALESCE((SELECT GROUP_CONCAT(tag_id) FROM host_tags WHERE host_id=h.id),'') tags`
 	if out["hosts"], err = rows(a.db, "SELECT h.id,h.name,"+of+" FROM hosts h WHERE h.accepted_at>0 ORDER BY h.name"); err != nil {
 		return err
 	}

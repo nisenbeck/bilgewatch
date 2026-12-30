@@ -43,7 +43,8 @@ func (a *App) getSBOM(w http.ResponseWriter, r *http.Request) (any, error) {
 	var name, image, kind string
 	var programs int
 	var host int64
-	if err := a.db.QueryRow("SELECT name,CASE WHEN kind IN('registry','candidate') THEN image_id ELSE scanned_image_id END,(SELECT COUNT(*) FROM packages p WHERE p.target_id=t.id AND p.eco=?),host_id,kind FROM targets t WHERE id=?", ecoBinary, id).Scan(&name, &image, &programs, &host, &kind); err != nil {
+	if err := a.db.QueryRow(`SELECT name,CASE WHEN kind IN('registry','candidate') THEN image_id ELSE scanned_image_id END,
+		(SELECT COUNT(*) FROM packages p WHERE p.target_id=t.id AND p.eco=?),host_id,kind FROM targets t WHERE id=?`, ecoBinary, id).Scan(&name, &image, &programs, &host, &kind); err != nil {
 		return nil, err
 	}
 	f, err := os.Open(a.reportPath(id))
