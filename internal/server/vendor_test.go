@@ -115,7 +115,7 @@ func TestMatchVendor(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	program := func(s string) {
-		if err := os.WriteFile(filepath.Join(bin, "grype"), []byte("#!/bin/sh\n"+s), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, "grype"), []byte("#!/bin/sh\n[ \"$1\" = db ] && exit 0\n"+s), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

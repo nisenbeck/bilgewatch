@@ -37,7 +37,8 @@ The dashboard also shows problems of Bilgewatch, often with a link to the cause.
 | An image has no scan | Images without a container are not in the automatic scans. Change "Automatic scans include" in the settings, or start the scan yourself |
 | "The registry does not have this image, or it needs a login" | Add a login in the settings, in the tab "Registries" |
 | Too little disk space | Remove unused images. See the tab "Clean up" on the page Actions, or [use less disk space](configuration.md#less-disk-space) |
-| A scan stops because of its memory | Increase `MEM_LIMIT` |
+| A scan stops because of its memory | Increase `MEM_LIMIT`, or decrease `PARALLEL_SCANS` |
+| The queue becomes empty too slowly | [Increase the number of scans at the same time](configuration.md#many-servers) |
 | The host has an incomplete check | One of the mounts `/usr` or `/etc` is missing in `docker-compose.yml` |
 | Bilgewatch shows fewer vulnerabilities than `trivy` | This is normal. See [How Bilgewatch counts](detection.md#how-bilgewatch-counts) |
 | The host shows that the agent must not read `/snap` | [Turn on the mount for snaps](configuration.md#files-of-the-server) |

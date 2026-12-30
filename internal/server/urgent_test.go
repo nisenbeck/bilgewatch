@@ -20,7 +20,7 @@ func TestUrgentSince(t *testing.T) {
 	}
 	at := func() (n int64) {
 		t.Helper()
-		if err := applyIgnores(a.db); err != nil {
+		if err := applyIgnores(a.db, 0); err != nil {
 			t.Fatal(err)
 		}
 		a.db.QueryRow("SELECT at FROM urgent_since WHERE finding_id=1").Scan(&n)

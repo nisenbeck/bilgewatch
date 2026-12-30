@@ -219,7 +219,7 @@ func (a *App) replaceThreats(table, column string, fill func(*sql.Tx) error) err
 	if _, err := tx.Exec("UPDATE rules SET " + column + " WHERE class='vuln'"); err != nil {
 		return err
 	}
-	if err := applyIgnores(tx); err != nil { // An exception for a package ends for a CVE that is urgent now.
+	if err := applyIgnores(tx, 0); err != nil { // An exception for a package ends for a CVE that is urgent now.
 		return err
 	}
 	return tx.Commit()

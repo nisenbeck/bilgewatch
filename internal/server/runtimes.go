@@ -82,8 +82,7 @@ func (a *App) matchPrograms(ctx context.Context, tmp, sbom string) (scan.Result,
 		return res, nil
 	}
 	out := filepath.Join(tmp, "grype.json")
-	if err := a.runner().Tool(ctx, tmp, "grype", "sbom:"+sbom, "--output", "json", "--file", out); err != nil {
-		a.cleanGrype()
+	if err := a.grype(ctx, tmp, "sbom:"+sbom, "--output", "json", "--file", out); err != nil {
 		return res, err
 	}
 	f, err := os.Open(out)
@@ -298,8 +297,7 @@ func (a *App) matchVendor(ctx context.Context, tmp string, rep *scan.Report) err
 	if err := os.WriteFile(in, b, 0o600); err != nil {
 		return err
 	}
-	if err := a.runner().Tool(ctx, tmp, "grype", "sbom:"+in, "--output", "json", "--file", out); err != nil {
-		a.cleanGrype()
+	if err := a.grype(ctx, tmp, "sbom:"+in, "--output", "json", "--file", out); err != nil {
 		return err
 	}
 	f, err := os.Open(out)

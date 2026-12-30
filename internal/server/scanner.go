@@ -32,19 +32,23 @@ type App struct {
 	users *sql.DB // The users and their sessions.
 	tries limiter
 
-	mu            sync.Mutex
-	currentID     int64
-	cancelCurrent context.CancelFunc
-	dockerErr     string
-	dangling      int
-	danglingSize  int64
-	localAt       time.Time // The last report of the local agent.
-	credMu        sync.Mutex
-	updating      sync.Mutex
-	sbomMu        sync.Mutex
-	backupMu      sync.Mutex
-	authMu        sync.Mutex
-	hostMu        sync.Mutex // The files of the hosts.
+	mu           sync.Mutex
+	cancels      map[int64]context.CancelFunc // The scans that run now
+	snapshotAt   time.Time                    // The last snapshot after a scan
+	snapshotOld  bool                         // A scan changed the counts after that.
+	dockerErr    string
+	dangling     int
+	danglingSize int64
+	localAt      time.Time // The last report of the local agent.
+	credMu       sync.Mutex
+	updating     sync.Mutex
+	sbomMu       sync.Mutex
+	backupMu     sync.Mutex
+	authMu       sync.Mutex
+	hostMu       sync.Mutex // The files of the hosts.
+	claimMu      sync.Mutex
+	trivyDB      scannerData
+	grypeDB      scannerData
 }
 
 func (a *App) runner() scan.Runner {
@@ -321,7 +325,7 @@ func (a *App) housekeeping() error {
 			os.Remove(f) // The copy also has old password hashes, so it does not stay forever.
 		}
 	}
-	if err := applyIgnores(a.db); err != nil {
+	if err := applyIgnores(a.db, 0); err != nil {
 		return err
 	}
 	return a.snapshot()
@@ -331,18 +335,27 @@ type execer interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
+// applyIgnores connects the findings with their exceptions. After a scan, target limits this to its findings, because
+// the work for all findings of many hosts needs more time than the scan. 0 is all findings.
 // An exception for a finding is more exact than one for a package, so it is first.
-func applyIgnores(x execer) error {
+func applyIgnores(x execer, target int64) error {
 	_, err := x.Exec(`UPDATE findings SET ignore_id=n.v FROM (SELECT f.id fid, COALESCE((SELECT i.id FROM ignores i WHERE i.rule=f.rule
 		AND (i.batch=0 AND (i.pkg='' OR i.pkg=f.pkg) OR i.batch>0 AND i.pkg=f.pkg AND i.eco=f.eco AND i.location=f.location) AND (i.urgent=1 OR NOT ` + urgent + `) AND (i.target_id IS NULL OR i.target_id=f.target_id) AND ` + activeIgnore + ` LIMIT 1),
 		CASE WHEN ` + packageIgnorable + ` THEN (SELECT i.id FROM ignores i WHERE i.rule='' AND i.pkg=f.pkg AND (i.target_id IS NULL OR i.target_id=f.target_id)
 			AND ` + ignoreEco + ` AND ` + ignoreVersion("f.installed") + ` AND ` + activeIgnore + ` LIMIT 1) END,0) v
-		FROM findings f JOIN rules r ON r.id=f.rule WHERE f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores) OR f.pkg IN(SELECT pkg FROM ignores WHERE rule='')) n
+		FROM findings f JOIN rules r ON r.id=f.rule WHERE (f.ignore_id<>0 OR f.rule IN(SELECT rule FROM ignores) OR f.pkg IN(SELECT pkg FROM ignores WHERE rule=''))` + onlyTarget(target) + `) n
 		WHERE findings.id=n.fid AND findings.ignore_id<>n.v`)
 	if err != nil {
 		return err
 	}
-	return noteUrgent(x)
+	return noteUrgent(x, target)
+}
+
+func onlyTarget(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" AND f.target_id=%d ", id)
 }
 
 func (a *App) snapshot() error {
@@ -366,11 +379,24 @@ type target struct {
 	Host                int64
 }
 
+// work runs the scans until the program stops.
+func (a *App) work(ctx context.Context) {
+	var wg sync.WaitGroup
+	for range max(1, a.cfg.Scans) {
+		wg.Go(func() { a.worker(ctx) })
+	}
+	wg.Wait()
+}
+
 func (a *App) worker(ctx context.Context) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		if a.runNext(ctx) {
+		more := a.runNext(ctx)
+		if err := a.snapshotAfterScans(!more); err != nil {
+			log.Printf("snapshot: %v", err)
+		}
+		if more {
 			continue
 		}
 		select {
@@ -383,47 +409,74 @@ func (a *App) worker(ctx context.Context) {
 
 // queueSQL gives the waiting scans in the order in which runNext takes them: scans that a user started, then this server,
 // then newer versions of images, then the other hosts. These hosts take turns, so that a large host does not block the others.
-const queueSQL = ` FROM (SELECT s.*,t.name,t.kind,t.host_id,t.image_id,t.size,t.running>0 run,t.in_use,t.host_id>0 OR t.kind='candidate' later,COALESCE(h.scanned_at,0) host_scan,
+func queueSQL(where string) string {
+	return ` FROM (SELECT s.*,t.name,t.kind,t.host_id,t.image_id,t.size,t.running>0 run,t.in_use,t.host_id>0 OR t.kind='candidate' later,COALESCE(h.scanned_at,0) host_scan,
 		ROW_NUMBER() OVER(PARTITION BY s.trigger='manual',t.host_id>0 OR t.kind='candidate',t.host_id ORDER BY t.running>0 DESC,t.in_use DESC,s.id) turn
-		FROM scans s JOIN targets t ON t.id=s.target_id LEFT JOIN hosts h ON h.id=t.host_id WHERE s.status='queued')
+		FROM scans s JOIN targets t ON t.id=s.target_id LEFT JOIN hosts h ON h.id=t.host_id WHERE s.status='queued'` + where + `)
 	ORDER BY trigger='manual' DESC,later,host_id>0,turn,host_scan,run DESC,in_use DESC,id`
+}
 
-// runNext scans one target at a time. Trivy locks its cache, and one scan keeps the load low.
-func (a *App) runNext(ctx context.Context) bool {
-	var id int64
-	var t target
-	err := a.db.QueryRow("SELECT id,target_id,kind,name,image_id,size,host_id"+queueSQL+" LIMIT 1").Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
+// onePull: a scan of an image in a registry downloads and unpacks the image. Only one at a time does this, because a
+// prepared image can use much memory and disk space.
+const onePull = " AND NOT(t.kind IN('registry','candidate') AND EXISTS(SELECT 1 FROM scans o JOIN targets ot ON ot.id=o.target_id WHERE o.status='running' AND ot.kind IN('registry','candidate')))"
+
+// claim takes the next scan from the queue. ok is false if there is none.
+func (a *App) claim(cancel context.CancelFunc) (id int64, t target, ok bool) {
+	a.claimMu.Lock() // Two workers must not take the same scan, or two images from a registry.
+	defer a.claimMu.Unlock()
+	err := a.db.QueryRow("SELECT id,target_id,kind,name,image_id,size,host_id"+queueSQL(onePull)+" LIMIT 1").Scan(&id, &t.ID, &t.Kind, &t.Name, &t.ImageID, &t.Size, &t.Host)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("queue: %v", err)
 		}
-		return false
+		return 0, t, false
 	}
-	sctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
-	defer cancel()
 	a.mu.Lock()
-	a.currentID, a.cancelCurrent = id, cancel
+	if a.cancels == nil {
+		a.cancels = map[int64]context.CancelFunc{}
+	}
+	a.cancels[id] = cancel
 	a.mu.Unlock()
-	defer func() { a.mu.Lock(); a.currentID, a.cancelCurrent = 0, nil; a.mu.Unlock() }()
-
+	// A user can cancel the scan at this moment. Then the state is not "queued" anymore, and the scan must not run.
 	r, err := a.db.Exec("UPDATE scans SET status='running',started_at=? WHERE id=? AND status='queued'", common.Now(), id)
 	if err != nil {
 		log.Printf("scan %d: %v", id, err)
-		return false
+		a.endClaim(id)
+		return 0, t, false
 	}
 	if n, _ := r.RowsAffected(); n == 0 {
-		return true // A user canceled the scan at this moment.
-	}
-	if _, err := a.db.Exec("UPDATE targets SET tried_image_id=? WHERE id=?", t.ImageID, t.ID); err != nil {
-		log.Printf("scan %d: %v", id, err)
+		a.endClaim(id)
+		return 0, t, true
 	}
 	if t.Host != 0 { // The hosts take turns.
 		if _, err := a.db.Exec("UPDATE hosts SET scanned_at=? WHERE id=?", time.Now().UnixMilli(), t.Host); err != nil {
 			log.Printf("scan %d: %v", id, err)
 		}
 	}
+	a.kick() // There can be work for the next worker.
+	return id, t, true
+}
+
+func (a *App) endClaim(id int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.cancels, id)
+}
+
+// runNext does the next scan. It returns false if there is no work.
+func (a *App) runNext(ctx context.Context) bool {
+	sctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
+	id, t, ok := a.claim(cancel)
+	if id == 0 {
+		return ok
+	}
+	defer a.endClaim(id)
+	if _, err := a.db.Exec("UPDATE targets SET tried_image_id=? WHERE id=?", t.ImageID, t.ID); err != nil {
+		log.Printf("scan %d: %v", id, err)
+	}
 	start := time.Now()
-	err = a.scan(sctx, id, t)
+	err := a.scan(sctx, id, t)
 	if ctx.Err() != nil {
 		return false // Shutdown: recoverScans puts the scan back into the queue.
 	}
@@ -444,10 +497,25 @@ func (a *App) runNext(ctx context.Context) bool {
 		return true
 	}
 	log.Printf("scan %s %q done in %s", t.Kind, t.Name, time.Since(start).Round(time.Second))
-	if err := a.snapshot(); err != nil {
-		log.Printf("snapshot: %v", err)
-	}
+	a.mu.Lock()
+	a.snapshotOld = true
+	a.mu.Unlock()
 	return true
+}
+
+// snapshotAfterScans counts all findings of all hosts. This needs time, so it does not occur after each scan of a long
+// queue, but only each minute and at the end.
+func (a *App) snapshotAfterScans(idle bool) error {
+	a.mu.Lock()
+	due := a.snapshotOld && (idle || time.Since(a.snapshotAt) > time.Minute)
+	if due {
+		a.snapshotOld, a.snapshotAt = false, time.Now()
+	}
+	a.mu.Unlock()
+	if !due {
+		return nil
+	}
+	return a.snapshot()
 }
 
 // scanPlan tells which scanners run for a target, and which scanners the settings turn off.
@@ -471,7 +539,7 @@ func (a *App) scanPlan(kind string, inspected, programs bool) (on, off []string)
 }
 
 func trivyCommon(out string) []string {
-	return []string{"--quiet", "--disable-telemetry", "--skip-version-check", "--timeout", "45m", "--format", "json", "--list-all-pkgs", "--output", out}
+	return []string{"--quiet", "--disable-telemetry", "--skip-version-check", "--skip-db-update", "--timeout", "45m", "--format", "json", "--list-all-pkgs", "--output", out}
 }
 
 func registryArgs(name string, on []string, out string) []string {
@@ -562,7 +630,7 @@ func (a *App) scanTarget(ctx context.Context, scanID int64, t target) error {
 		}
 		args = append([]string{"sbom"}, append(trivyCommon(out), "--scanners", "vuln", list)...)
 	}
-	if err := a.runner().Trivy(ctx, tmp, args); err != nil {
+	if err := a.trivy(ctx, tmp, args); err != nil {
 		return err
 	}
 	f, err := os.Open(out)
@@ -856,7 +924,7 @@ func (a *App) save(scanID int64, t target, rep *scan.Report, n Normalized, on, o
 			return err
 		}
 	}
-	if err := applyIgnores(tx); err != nil {
+	if err := applyIgnores(tx, t.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE scans SET status='done',finished_at=?,critical=?,high=?,medium=?,low=?,new=?,resolved=? WHERE id=?`,

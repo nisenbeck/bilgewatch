@@ -154,6 +154,7 @@ services:
       PORT: ${PORT:-8088} # Only for the link that the command "admin" shows.
       HOST_LABEL: ${HOST_LABEL:-docker-host}
       THREAT_FEEDS: ${THREAT_FEEDS:-on}
+      PARALLEL_SCANS: ${PARALLEL_SCANS:-}
       AGENT_URL: ${AGENT_URL:-}
       TZ: ${TZ:-Europe/Berlin}
       # Only necessary to use the Docker logins of the server.

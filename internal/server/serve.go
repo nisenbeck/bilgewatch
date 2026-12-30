@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ type Config struct {
 	Listen, DataDir, ScanDir, HostRoot, HostLabel, DockerHost, DockerConfig, BackupDir, BackupSocket, AgentURL, AgentIn, AgentAuth, LocalIn string
 	AllowedHosts                                                                                                                            []string
 	Feeds                                                                                                                                   bool
+	Scans                                                                                                                                   int // The number of scans at the same time
 }
 
 func Env(k, def string) string {
@@ -50,6 +53,7 @@ func LoadConfig() Config {
 		AgentAuth:    Env("AGENT_AUTH", "/agents/auth"),
 		LocalIn:      Env("LOCAL_IN", "/local"),
 		Feeds:        Env("THREAT_FEEDS", "on") != "off",
+		Scans:        parallelScans(Env("PARALLEL_SCANS", ""), runtime.GOMAXPROCS(0)),
 	}
 	for _, h := range strings.Split(Env("ALLOWED_HOSTS", ""), ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
@@ -57,6 +61,21 @@ func LoadConfig() Config {
 		}
 	}
 	return c
+}
+
+// parallelScans returns the number of scans at the same time. A small server gets only one, so that the scans do not
+// slow down its other programs.
+func parallelScans(value string, cpus int) int {
+	if value != "" {
+		if n, err := strconv.Atoi(value); err == nil && n >= 1 && n <= 16 {
+			return n
+		}
+		log.Printf("PARALLEL_SCANS must be a number from 1 to 16, not %q", value)
+	}
+	if cpus < 4 {
+		return 1
+	}
+	return 2
 }
 
 func Healthcheck(c Config) error {
@@ -137,7 +156,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	go app.noteTools(ctx)
 	workerDone := make(chan struct{})
-	go func() { defer close(workerDone); app.worker(ctx) }()
+	go func() { defer close(workerDone); app.work(ctx) }()
 	if err := app.startLocal(); err != nil {
 		return fmt.Errorf("local agent: %w", err)
 	}

@@ -137,7 +137,7 @@ func (a *App) addIgnore(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	note(r, "%s for %s, %s. Reason: %s", what, where, untilText(exp), in.Reason)
-	if err := applyIgnores(a.db); err != nil {
+	if err := applyIgnores(a.db, 0); err != nil {
 		return nil, err
 	}
 	return okay, a.snapshot()
@@ -208,7 +208,7 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 	if added > maxBatch {
 		return nil, bad("One form can add a maximum of %d exceptions. Use a filter, or add an exception for a package.", maxBatch)
 	}
-	if err := applyIgnores(tx); err != nil {
+	if err := applyIgnores(tx, 0); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -249,7 +249,7 @@ func (a *App) deleteIgnore(_ http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		note(r, "%s", i["detail"])
 	}
-	if err := applyIgnores(a.db); err != nil {
+	if err := applyIgnores(a.db, 0); err != nil {
 		return nil, err
 	}
 	return okay, a.snapshot()

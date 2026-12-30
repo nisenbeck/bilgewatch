@@ -34,7 +34,7 @@ func (r Runner) Trivy(ctx context.Context, tmp string, args []string) error {
 func (r Runner) Tool(ctx context.Context, tmp, name string, args ...string) error {
 	return r.run(ctx, name, args, append(os.Environ(),
 		"TMPDIR="+tmp, "DOCKER_HOST="+r.DockerHost, "DOCKER_CONFIG="+r.DockerConfigDir(),
-		"SYFT_CHECK_FOR_APP_UPDATE=false", "GRYPE_CHECK_FOR_APP_UPDATE=false", "GRYPE_DB_CACHE_DIR="+filepath.Join(r.DataDir, "grype")))
+		"SYFT_CHECK_FOR_APP_UPDATE=false", "GRYPE_CHECK_FOR_APP_UPDATE=false", "GRYPE_DB_AUTO_UPDATE=false", "GRYPE_DB_CACHE_DIR="+filepath.Join(r.DataDir, "grype")))
 }
 
 func (r Runner) run(ctx context.Context, name string, args, environ []string) error {

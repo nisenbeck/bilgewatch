@@ -194,7 +194,7 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	cur, err := rows(a.db, "SELECT s.id,s.target_id,t.name,t.kind,t.host_id,s.started_at FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='running'")
+	cur, err := rows(a.db, "SELECT s.id,s.target_id,t.name,t.kind,t.host_id,s.started_at FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.status='running' ORDER BY s.started_at,s.id")
 	if err != nil {
 		return nil, err
 	}
@@ -776,7 +776,7 @@ func (a *App) getScans(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if out["running"], err = rows(a.db, from+"='running' ORDER BY s.id"); err != nil {
 		return nil, err
 	}
-	if out["queue"], err = rows(a.db, "SELECT id,target_id,name,kind,host_id,status,trigger,requested_by,queued_at"+queueSQL+" LIMIT 300"); err != nil {
+	if out["queue"], err = rows(a.db, "SELECT id,target_id,name,kind,host_id,status,trigger,requested_by,queued_at"+queueSQL("")+" LIMIT 300"); err != nil {
 		return nil, err
 	}
 	var queued int
@@ -839,8 +839,8 @@ func (a *App) cancelScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	n, _ := res.RowsAffected()
 	a.mu.Lock()
-	if a.currentID == id && a.cancelCurrent != nil {
-		a.cancelCurrent()
+	if cancel := a.cancels[id]; cancel != nil {
+		cancel()
 		n = 1
 	}
 	a.mu.Unlock()

@@ -14,6 +14,7 @@ Copy `.env.example` to `.env` and change the values. All values are optional. Th
 | `TZ` | `Europe/Berlin` | Time zone for the schedule and the logs |
 | `THREAT_FEEDS` | `on` | Downloads of threat data, support dates, the list of malicious packages, and the newest versions of the scanners. `off` stops all of them |
 | `MEM_LIMIT` | `6g` | Maximum memory of Bilgewatch, and also of the local agent |
+| `PARALLEL_SCANS` | empty | [Scans at the same time](#many-servers), from 1 to 16. Empty means 2, or 1 on a server with fewer than 4 processors |
 | `COMPOSE_PROFILES` | empty | `agents` starts the service for other servers |
 | `AGENT_URL` | empty | Public address of the service for other servers. It must start with `https://` |
 | `AGENT_PORT` | `8089` | Port of the service for other servers on 127.0.0.1 |
@@ -41,6 +42,12 @@ Admins change these values in the settings, in the tab "Scans".
 | Scan the newer versions | On | Only for images that are in use and have no more support |
 
 The vulnerability scan is always on.
+
+## Many servers
+
+Each scan mainly uses one processor. If the queue on the page Scans does not become empty before the next rescan, increase `PARALLEL_SCANS`. Use a maximum of the number of processors, and leave some of them for other programs.
+
+Images from a registry are an exception. Bilgewatch must download and unpack them, so it scans only one of them at a time.
 
 ## Private registries
 

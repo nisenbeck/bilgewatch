@@ -64,11 +64,11 @@ func TestIgnorePackage(t *testing.T) {
 	}
 	// A CVE that comes later is also accepted, until attacks are known.
 	a.db.Exec("INSERT INTO findings(id,target_id,fp,class,rule,pkg,eco,installed,sev,first_seen,last_seen) VALUES(9,1,'9','vuln','CVE-4','php7.4','ubuntu','7.4.33-14',4,1,1)")
-	if err := applyIgnores(a.db); err != nil || open() != "2 3 4 5 6 7 8" {
+	if err := applyIgnores(a.db, 0); err != nil || open() != "2 3 4 5 6 7 8" {
 		t.Error(err, open())
 	}
 	a.db.Exec("UPDATE rules SET kev=1 WHERE id='CVE-4'")
-	if err := applyIgnores(a.db); err != nil || open() != "2 3 4 5 6 7 8 9" {
+	if err := applyIgnores(a.db, 0); err != nil || open() != "2 3 4 5 6 7 8 9" {
 		t.Error(err, open())
 	}
 	// The user can accept this one separately.
@@ -77,7 +77,7 @@ func TestIgnorePackage(t *testing.T) {
 		t.Error(got)
 	}
 	a.db.Exec("UPDATE ignores SET expires_at=1")
-	if err := applyIgnores(a.db); err != nil || open() != "1 2 3 4 5 6 7 8 9" {
+	if err := applyIgnores(a.db, 0); err != nil || open() != "1 2 3 4 5 6 7 8 9" {
 		t.Error(err, open())
 	}
 	var detail string
@@ -134,7 +134,7 @@ func TestIgnoreFilter(t *testing.T) {
 	}
 	// Findings that come later stay open.
 	a.db.Exec("INSERT INTO findings(id,target_id,fp,class,rule,location,sev,first_seen,last_seen) VALUES(9,3,'9','secret','private-key','/new.key',3,1,1)")
-	if err := applyIgnores(a.db); err != nil || open() != "1 2 4 5 6 7 9" {
+	if err := applyIgnores(a.db, 0); err != nil || open() != "1 2 4 5 6 7 9" {
 		t.Error(err, open())
 	}
 }
@@ -190,7 +190,7 @@ func TestIgnoreExact(t *testing.T) {
 	a.db.Exec("DELETE FROM findings WHERE id=3")
 	// Attacks on the accepted vulnerability become known.
 	a.db.Exec("UPDATE rules SET kev=1 WHERE id='CVE-1'")
-	if err := applyIgnores(a.db); err != nil || open() != "1 2" {
+	if err := applyIgnores(a.db, 0); err != nil || open() != "1 2" {
 		t.Error(err, open())
 	}
 	api("POST", "/api/ignores", `{"filter":"target=3","number":2,"urgent":true,"reason":"x","days":30}`, 200)
@@ -251,7 +251,7 @@ func TestIgnoreStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := applyIgnores(db); err != nil {
+	if err := applyIgnores(db, 0); err != nil {
 		t.Fatal(err)
 	}
 	var got string

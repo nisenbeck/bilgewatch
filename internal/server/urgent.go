@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+
 	"bilgewatch/internal/common"
 )
 
@@ -15,14 +17,21 @@ const (
 )
 
 // noteUrgent must run after each change of the findings, the exceptions or the threat data.
-func noteUrgent(x execer) error {
-	const list = " FROM findings f JOIN rules r ON r.id=f.rule WHERE " + urgent + open
-	if _, err := x.Exec("DELETE FROM urgent_since WHERE finding_id NOT IN(SELECT f.id" + list + ")"); err != nil {
+func noteUrgent(x execer, target int64) error {
+	list := " FROM findings f JOIN rules r ON r.id=f.rule WHERE " + urgent + open + onlyTarget(target)
+	known := ""
+	if target != 0 {
+		known = fmt.Sprintf(" AND finding_id IN(SELECT id FROM findings WHERE target_id=%d)", target)
+	}
+	if _, err := x.Exec("DELETE FROM urgent_since WHERE finding_id NOT IN(SELECT f.id" + list + ")" + known); err != nil {
 		return err
 	}
 	// Nobody knows the time for the findings from before the first run, so they get the time of their first scan.
 	if _, err := x.Exec("INSERT OR IGNORE INTO urgent_since SELECT f.id,CASE WHEN EXISTS(SELECT 1 FROM settings WHERE key='urgent_since') THEN ? ELSE f.first_seen END"+list, common.Now()); err != nil {
 		return err
+	}
+	if target != 0 { // The first run is only complete after all findings.
+		return nil
 	}
 	_, err := x.Exec("INSERT OR IGNORE INTO settings VALUES('urgent_since','1')")
 	return err
