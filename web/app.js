@@ -215,38 +215,79 @@ function setQuery(changes) {
 }
 
 // ---- Dashboard ----
+// The time and the severities apply to all charts. Without a selection of the user, a chart shows critical and high findings.
 // Many containers have only findings with a lower severity. Two lines with the value 0 would then hide the change.
-const trendOf = (data) => data.some((d) => d.critical || d.high) || !data.some((d) => d.medium || d.low) ? [['critical', 'Critical', 4], ['high', 'High', 3]] : [['medium', 'Medium', 2], ['low', 'Low', 1]];
-const trendCard = (data) => { const [one, two] = trendOf(data); return section(`${one[1]} and ${two[0]}, by day`, null, trend(data)); };
-function trend(data) {
-  if (data.length < 2) return h('div', { class: 'empty' }, 'The trend starts on the second day with data.');
-  const W = 430, H = 180, L = 44, R = 92, T = 12, B = 24;
-  const [one, two] = trendOf(data), series = [one, two];
-  const top = Math.max(4, ...data.flatMap((d) => [d[one[0]], d[two[0]]]));
+const chart = { days: +saved('trend-days') || 90, levels: null };
+const LEVELS = [['critical', 4], ['high', 3], ['medium', 2], ['low', 1]];
+const usualLevels = (data) => data.some((d) => d.critical || d.high) || !data.some((d) => d.medium || d.low) ? ['critical', 'high'] : ['medium', 'low'];
+function trendCard(all, target) {
+  const box = h('section', { class: 'card trend' }), title = h('h2', {}, 'Findings, by day');
+  const draw = (focus) => {
+    const levels = chart.levels || usualLevels(all), last = all.at(-1);
+    const first = last && new Date(new Date(last.day) - (chart.days - 1) * 864e5).toISOString().slice(0, 10);
+    let data = all.filter((d) => d.day >= first);
+    if (data.length < 2) data = all.slice(-2);
+    const toggle = (k) => () => {
+      const next = LEVELS.map(([x]) => x).filter((x) => levels.includes(x) !== (x === k));
+      if (next.length) chart.levels = next;
+      draw(k);
+    };
+    box.replaceChildren(h('div', { class: 'sech' }, title, h('span', { class: 'sp' }), all.length < 2 ? null : h('div', { class: 'seg noprint', role: 'group', 'aria-label': 'Time' }, [7, 30, 90].map((n) => h('button', { 'data-key': n, 'aria-pressed': String(n === chart.days), onclick: () => { chart.days = n; localStorage.setItem('trend-days', n); draw(n); } }, `${n} days`)))),
+      ...(all.length < 2 ? [h('div', { class: 'empty' }, 'The trend starts on the second day with data.')] : [
+        h('div', { class: 'levels', role: 'group', 'aria-label': 'Severities in the chart' }, LEVELS.map(([k, s]) => h('button', { 'data-key': k, 'aria-pressed': String(levels.includes(k)), onclick: toggle(k) }, sev(s, h('b', {}, num(last[k])))))),
+        trend(data, LEVELS.filter(([k]) => levels.includes(k)), (d) => openDay(d, data[data.indexOf(d) - 1], target))].flat()));
+    if (focus) box.querySelector(`[data-key="${focus}"]`).focus();
+  };
+  draw();
+  return box;
+}
+function trend(data, series, open) {
+  const W = 430, H = 180, L = 44, R = 92, T = 12, B = 24, last = data.at(-1);
+  const top = Math.max(4, ...data.flatMap((d) => series.map(([k]) => d[k])));
   const mag = 10 ** Math.floor(Math.log10(top / 4)), step = [1, 2, 5, 10].map((x) => x * mag).find((x) => x * 4 >= top);
   const x = (i) => L + (W - L - R) * i / (data.length - 1), y = (v) => T + (H - T - B) * (1 - v / (step * 4));
-  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', style: 'max-width:600px;display:block', role: 'img', 'aria-label': `Open ${one[0]} and ${two[0]} findings per day` });
+  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', class: 'chart', role: 'img', 'aria-label': `Open findings per day: ${series.map(([k]) => k).join(', ')}. The table has the same numbers.` });
   for (let i = 0; i < 5; i++) svg.append(h('line', { x1: L, x2: W - R, y1: y(i * step), y2: y(i * step), stroke: i ? 'var(--line)' : 'var(--off)' }), h('text', { x: L - 8, y: y(i * step) + 4, 'text-anchor': 'end' }, num(i * step)));
-  svg.append(h('text', { x: L, y: H - 6 }, day(data[0].day)), h('text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(data.at(-1).day)));
+  svg.append(h('text', { x: L, y: H - 6 }, day(data[0].day)), h('text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(last.day)));
   const cross = h('line', { y1: T, y2: H - B, stroke: 'var(--off)', visibility: 'hidden' });
   svg.append(cross);
-  const last = data.at(-1), [a, b] = [last[one[0]], last[two[0]]], apart = Math.abs(y(a) - y(b)) > 14;
-  for (const [k, name, s] of series) {
+  // The names at the end of the lines must not be on top of each other.
+  const names = series.map(([k, s]) => ({ k, s, at: y(last[k]) + 4 })).sort((a, b) => a.at - b.at || b.s - a.s);
+  names.forEach((n, i) => { if (i) n.at = Math.max(n.at, names[i - 1].at + 14); });
+  names.reduceRight((below, n) => { n.at = Math.min(n.at, below - 14); return n.at; }, H - B + 18);
+  for (const { k, s, at } of names) {
     svg.append(h('path', { d: data.map((d, i) => (i ? 'L' : 'M') + x(i) + ' ' + y(d[k])).join(''), fill: 'none', stroke: `var(--s${s})`, 'stroke-width': 2, 'stroke-linejoin': 'round' }),
-      h('circle', { cx: x(data.length - 1), cy: y(last[k]), r: 4, fill: `var(--s${s})`, stroke: 'var(--sheet)', 'stroke-width': 2 }));
-    svg.append(h('text', { x: W - R + 9, y: y(last[k]) + (apart ? 4 : (k === one[0] ? a >= b : b > a) ? -3 : 12), style: 'fill:var(--ink)' }, `${name} ${num(last[k])}`));
+      h('circle', { cx: x(data.length - 1), cy: y(last[k]), r: 4, fill: `var(--s${s})`, stroke: 'var(--sheet)', 'stroke-width': 2 }),
+      h('text', { x: W - R + 9, y: at, style: 'fill:var(--ink)' }, `${SEV[s]} ${num(last[k])}`));
   }
+  const near = (e) => { const b = svg.getBoundingClientRect(); return Math.max(0, Math.min(data.length - 1, Math.round(((e.clientX - b.left) / b.width * W - L) / (W - L - R) * (data.length - 1)))); };
   svg.addEventListener('pointermove', (e) => {
-    const b = svg.getBoundingClientRect();
-    const i = Math.max(0, Math.min(data.length - 1, Math.round(((e.clientX - b.left) / b.width * W - L) / (W - L - R) * (data.length - 1))));
+    const i = near(e);
     cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
     const t = $('tip'); t.hidden = false;
-    t.replaceChildren(h('b', {}, day(data[i].day)), ...['critical', 'high', 'medium', 'low'].map((k, j) => h('div', {}, sev(4 - j, ' ' + num(data[i][k])))));
-    t.style.left = Math.min(e.clientX + 14, innerWidth - 150) + 'px'; t.style.top = Math.min(e.clientY + 14, innerHeight - 120) + 'px';
+    t.replaceChildren(h('b', {}, day(data[i].day)), ...LEVELS.map(([k, s]) => h('div', {}, sev(s, ' ' + num(data[i][k])))), h('div', { class: 'm' }, 'Click to see the changes'));
+    t.style.left = Math.min(e.clientX + 14, innerWidth - 190) + 'px'; t.style.top = Math.min(e.clientY + 14, innerHeight - 140) + 'px';
   });
-  svg.addEventListener('pointerleave', () => { $('tip').hidden = true; cross.setAttribute('visibility', 'hidden'); });
-  return h('div', {}, svg,
-    h('details', {}, h('summary', {}, 'Show as table'), table([{ h: 'Day', desc: 1, s: (d) => d.day, f: (d) => day(d.day) }, ...['critical', 'high', 'medium', 'low', 'fixable'].map((k) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, s: (d) => d[k], f: (d) => num(d[k]) }))], [...data].reverse(), { id: 'trend' })));
+  const leave = () => { $('tip').hidden = true; cross.setAttribute('visibility', 'hidden'); };
+  svg.addEventListener('pointerleave', leave);
+  svg.addEventListener('click', (e) => { leave(); open(data[near(e)]); });
+  return [svg, h('details', {}, h('summary', {}, 'Show as table'), table([{ h: 'Day', desc: 1, s: (d) => d.day, f: (d) => h('button', { class: 'linkbtn', title: 'Show the changes of this day', onclick: () => open(d) }, day(d.day)) }, ...[...LEVELS.map(([k]) => k), 'fixable'].map((k) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, s: (d) => d[k], f: (d) => num(d[k]) }))], [...data].reverse(), { id: 'trend' }))];
+}
+const dayList = (d, target, state) => api('findings' + (target ? '?' + new URLSearchParams({ target, state, day: d.day }) : view({ state, day: d.day })));
+// The findings that came or went on one day of a chart. before is the day before it in the chart.
+async function openDay(d, before, target) {
+  let came, went;
+  try { [came, went] = await Promise.all([dayList(d, target, 'came'), dayList(d, target, 'resolved')]); } catch (e) { toast(e.message); return; }
+  const MOST = 15;
+  const list = (r, state, title) => section(`${num(r.total.n)} ${title}`, r.total.n > MOST ? h('a', { href: target ? inTarget(target, { state, day: d.day }) : allFindings({ state, day: d.day }), onclick: closeDrawer }, 'Show all') : null, table([
+    { h: 'Finding', f: (f) => [ruleLink(f.rule, f), h('div', { class: 'm' }, cut(f.title, 90))] }, { h: 'Severity', f: (f) => sev(f.sev) }, { h: 'Package or file', f: (f) => cut(f.pkg || f.location, 90) || '–' },
+    target ? null : { h: 'Target', f: (f) => [h('a', { href: '#/target/' + f.target_id, onclick: closeDrawer }, f.target), h('div', {}, hostTag(f))] },
+  ].filter(Boolean), r.items.slice(0, MOST), { empty: 'None on this day.' }));
+  $('drawer').replaceChildren(h('div', {}, h('div', { class: 'head' }, h('h1', { tabindex: '-1' }, day(d.day)), h('span', { class: 'sp' }), h('button', { onclick: closeDrawer }, 'Close')),
+    h('p', {}, LEVELS.map(([k, s]) => h('span', { style: 'margin-right:18px' }, sev(s, h('b', {}, before && before[k] !== d[k] ? `${num(before[k])} → ${num(d[k])}` : num(d[k])))))),
+    list(came, 'came', 'found'), list(went, 'resolved', 'resolved'),
+    h('p', { class: 'm' }, target ? 'The findings of the first scan are also here. Accepted findings are not in the lists.' : 'Exceptions, and targets that are new, deleted or excluded, also change the numbers. Accepted findings and deleted targets are not in the lists.')));
+  showDrawer('', 'Changes of a day', false);
 }
 
 const startAll = async () => { const r = await api('scans', 'POST', { all: true }); toast(`${r.queued} scans are in the queue.`); poll(); };
@@ -922,7 +963,7 @@ function overview(d, x) {
     section(`${num(c.total)} open ${c.total === 1 ? 'finding' : 'findings'}`, sevLegend(c), marks(c, marksOf([c], innerWidth < 800 ? 45 : 100)),
       h('p', { class: 'm' }, t.kind === 'container' ? 'These findings are about the settings of the container and the programs in it. The vulnerabilities are on the page of its image.' : `${num(c.vulns)} vulnerabilities, ${num(c.misconfigs + c.hardening)} setting problems, ${num(c.secrets)} secrets. ${num(c.new)} are new in the last 7 days.`),
       layers.length > 1 ? [h('div', { class: 'm' }, `The layers with the most findings. ${markText(unit)}.`), layers.map((l) => h('a', { class: 'layer few', href: find({ layer: l.diff_id }) }, h('span', { class: 'm' }, l.idx + 1), h('span', {}, d.base && l.idx < d.base.layers ? h('span', { class: 'm' }, `From the base image ${d.base.name}`) : null, h('span', { class: 'mono cmd', title: l.command }, cleanCmd(l.command) || 'No build instruction available')), marks(l, unit)))] : null),
-    trendCard(d.trend),
+    trendCard(d.trend, t.id),
     section('What to do', null, advice.length ? h('ol', { class: 'steps' }, advice.sort((a, b) => b[0] - a[0]).map(([b, ...x]) => h('li', { class: b ? 'now' : '' }, x))) : h('p', { class: 'm' }, c.total ? 'Bilgewatch knows no step for the open findings. Wait for a fix.' : 'No steps are necessary.')),
     d.upgrades.length ? section('Newer versions', null, upgradeCell(d.upgrades[0])) : null),
   h('div', {},
@@ -985,7 +1026,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
   const csv = new URLSearchParams(p); for (const k of ['group', 'page', 'sort', 'dir']) csv.delete(k);
   return [
     h('div', { class: 'filters' }, search(q, 'CVE, package, title or file'),
-      select('State', 'state', q, [['new', 'New in 7 days'], ['urgent', 'Newly urgent in 7 days'], ['resolved', 'Resolved'], ['ignored', 'With exception']]),
+      select('State', 'state', q, [['new', 'New in 7 days'], ['urgent', 'Newly urgent in 7 days'], ['resolved', 'Resolved'], ['ignored', 'With exception'], ...(q.get('state') === 'came' ? [['came', 'Found, also if resolved']] : [])]),
       select('Severity', 'sev', q, [['4', 'Critical'], ['4,3', 'Critical and high'], ['3', 'High'], ['2', 'Medium'], ['1', 'Low']]),
       select('Type', 'class', q, Object.entries(CLASS)),
       select('Fix', 'fix', q, [['can', 'You can correct'], ['yes', 'Fixed version exists'], ['upstream', 'Fixed upstream'], ['no_source', 'Fix not in sources'], ['no', 'No fix to install']]),
@@ -993,10 +1034,11 @@ async function findingsList(q, fixed = {}, onMap = true) {
       check('Known attacks', 'kev', q), check('Act now', 'urgent', q),
       q.get('pkg') ? h('button', { onclick: () => setQuery({ pkg: '', eco: '' }) }, `Package ${q.get('pkg')}${q.get('eco') ? ` (${q.get('eco')})` : ''} ✕`) : null,
       q.get('rule') ? h('button', { onclick: () => setQuery({ rule: '', group: '' }) }, `${q.get('rule').replaceAll(',', ', ')} ✕`) : null,
+      q.get('day') ? h('button', { onclick: () => setQuery({ day: '', state: '' }) }, `Only ${day(q.get('day'))} ✕`) : null,
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
       h('span', { class: 'sp' }),
       fixed.target ? null : h('select', { 'aria-label': 'Grouping', onchange: (e) => setQuery({ group: e.target.value, sort: '', dir: '' }) }, h('option', { value: '' }, 'Group by CVE'), h('option', { value: 'none', selected: !grouped }, 'One row per finding')),
-      me.admin && !grouped && r.total.n && !['resolved', 'ignored'].includes(q.get('state')) ? h('button', { onclick: () => acceptAll(csv.toString(), r.total.n) }, 'Accept all') : null,
+      me.admin && !grouped && r.total.n && !['resolved', 'ignored', 'came'].includes(q.get('state')) ? h('button', { onclick: () => acceptAll(csv.toString(), r.total.n) }, 'Accept all') : null,
       h('a', { class: 'btn', href: 'api/findings.csv?' + csv, download: true }, 'CSV')),
     h('div', { class: 'card' }, table([
       { h: 'Finding', k: 'rule', f: (f) => [ruleLink(f.rule, f), h('div', { class: 'm' }, cut(f.title, 130))] },

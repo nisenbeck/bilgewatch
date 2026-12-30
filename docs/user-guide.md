@@ -28,7 +28,7 @@ To go directly to a host, image, container, CVE or package, press Ctrl+K (Cmd+K 
 
 The menu has two filters for most pages. "In use" shows only targets in use, and "All" also shows images without a container. If you have more than one server, you can also select a host, a [group or tags](#groups-and-tags).
 
-The page of each host, image, container and directory shows how its open findings changed in the last 90 days, from its first scan. The chart shows critical and high findings, or medium and low ones if there are no others. Some points are important:
+The page of each host, image, container and directory shows how its open findings changed in the last 90 days, from its first scan. The chart shows critical and high findings, or medium and low ones if there are no others. Click a severity to add or remove its line, and click a day to see which findings came or went. The chart on the dashboard works the same way. Some points are important:
 
 - It does not count accepted findings, also not for the days before the exception. All findings have their present severity.
 - If a resolved finding comes back, it counts only from this day.

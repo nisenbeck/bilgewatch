@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -59,5 +60,41 @@ func TestTargetTrend(t *testing.T) {
 	}
 	if w := call(h, "GET", "/api/targets/900", ""); !strings.Contains(w.Body.String(), `"trend":[{"day":"`+now.AddDate(0, 0, -4).Format("2006-01-02")) {
 		t.Error(w.Code, w.Body)
+	}
+}
+
+// A click on a day in the chart shows what changed.
+func TestChangesOfADay(t *testing.T) {
+	a, h := testApp(t)
+	now := time.Now()
+	at := func(back, hour int) int64 {
+		return time.Date(now.Year(), now.Month(), now.Day()-back, hour, 0, 0, 0, now.Location()).Unix()
+	}
+	if _, err := a.db.Exec(`INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(900,'image','a',1,1); INSERT INTO rules(id,class) VALUES('CVE-1','vuln');
+		INSERT INTO findings(target_id,fp,class,rule,pkg,sev,first_seen,last_seen,resolved_at,ignore_id) VALUES
+		(900,'1','vuln','CVE-1','start',3,?1,1,0,0),(900,'2','vuln','CVE-1','end',3,?2-1,1,?3,0),(900,'3','vuln','CVE-1','late',3,?2,1,0,0),(900,'4','vuln','CVE-1','accepted',3,?1,1,0,7),(900,'5','vuln','CVE-1','early',3,?1-1,1,?1,0)`,
+		at(3, 0), at(2, 0), at(1, 5)); err != nil {
+		t.Fatal(err)
+	}
+	day := func(back int) string { return now.AddDate(0, 0, -back).Format("2006-01-02") }
+	for q, want := range map[string]string{"came&day=" + day(3): "end start", "came&day=" + day(2): "late", "resolved&day=" + day(3): "early", "resolved&day=" + day(1): "end", "open&day=" + day(3): "start"} {
+		w := call(h, "GET", "/api/findings?sort=pkg&target=900&state="+q, "")
+		var r struct{ Items []struct{ Pkg string } }
+		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+			t.Fatal(err, w.Body)
+		}
+		got := []string{}
+		for _, x := range r.Items {
+			got = append(got, x.Pkg)
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("%s: %q, want %q", q, s, want)
+		}
+	}
+	if w := call(h, "GET", "/api/findings?day=2026-13-01", ""); w.Code != 400 {
+		t.Error(w.Code)
+	}
+	if w := call(h, "POST", "/api/ignores", `{"filter":"state=came&day=`+day(3)+`","number":2,"reason":"x","days":30}`); w.Code != 400 {
+		t.Error("a resolved finding cannot get an exception:", w.Code, w.Body)
 	}
 }

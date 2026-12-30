@@ -167,7 +167,7 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 	if err != nil {
 		return nil, bad("The filter is not valid.")
 	}
-	if s := q.Get("state"); s == "resolved" || s == "ignored" {
+	if s := q.Get("state"); s == "resolved" || s == "ignored" || s == "came" {
 		return nil, bad("Only open findings can get an exception.")
 	}
 	w, args, err := filter(q)

@@ -133,7 +133,7 @@ svg text{fill:var(--ink2);font-size:12px}
 #side>*{grid-column:1/-1}#find{margin:14px 18px 0;min-height:44px}#find kbd{display:none}#found li{padding:12px 18px}#side>.scope{grid-column:auto;padding:14px 0 0 18px}#side>.scope+.scope{padding:14px 18px 0}#host:empty+*{margin-top:0}
 nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:6px 0 0}nav a{padding:12px 18px;align-items:center}nav div{grid-column:1/-1;margin:10px 18px 2px}#scope button,#host select,#tags select,#tags button{min-height:44px}
 #status{display:flex;flex-wrap:wrap;gap:2px 14px;padding:14px 18px 0}#status p{margin:0}#me{padding:8px 18px;margin-top:12px}#me a{padding:10px 0}
-dialog{padding:18px 18px 40px}.layer,.layer.few{grid-template-columns:24px minmax(0,1fr)}.layer .hide{display:none}.layer>:nth-child(n+3){grid-column:2;text-align:left}dialog button,dialog .btn{min-height:44px}
+dialog{padding:18px 18px 40px}.layer,.layer.few{grid-template-columns:24px minmax(0,1fr)}.layer .hide{display:none}.layer>:nth-child(n+3){grid-column:2;text-align:left}dialog button,dialog .btn,.levels button,.seg button{min-height:44px}
 /* Safari on a phone zooms into a field with smaller letters. */
 input,select,textarea{font-size:16px}.legend{gap:4px 11px;font-size:13px}.legend .sev{gap:5px}.strip{flex-wrap:wrap;row-gap:2px}.cmd-card .head{flex-wrap:nowrap}.cmd-card .head b{flex:1 1 auto;min-width:0}.cmd-card .head .sp{display:none}
 .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-right:30px;mask-image:linear-gradient(90deg,#000 calc(100% - 34px),transparent)}.tabs a{flex:none;margin:0;padding:12px 0}
@@ -157,6 +157,11 @@ td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left
 .lead{font-size:18px;margin:4px 0 12px}
 @media print{#rail,#toast,#tip,.noprint,.note.filter,details{display:none!important}body{display:block;background:#fff}main{margin:0;padding:0;max-width:none}.card,.issue,tr{break-inside:avoid}h2,h3{break-after:avoid}.card:has(.issue){break-inside:auto}@page{margin:16mm}}
 table.fixed.slim{min-width:0}
+
+/* Chart */
+.chart{max-width:600px;display:block;cursor:pointer}.levels,.seg{display:flex;flex-wrap:wrap}.levels{gap:6px;margin:4px 0 10px}.levels button,.seg button{min-height:28px;padding:0 9px;font-size:12.5px;font-weight:400;border-color:var(--line)}
+.levels button[aria-pressed=false]{color:var(--ink2);border-style:dashed}.levels button[aria-pressed=false] .lad{filter:grayscale(1);opacity:.6}.levels button[aria-pressed=true]{border-color:var(--ink2)}
+.seg button{border-radius:0}.seg button+button{margin-left:-1px}.seg button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--sheet)}
 
 /* Quick search */
 #find{margin:0 22px 14px;justify-content:space-between;color:var(--rail-t);border-color:var(--rail-m);font-weight:400}#find:hover{background:var(--rail-on)}kbd{font:12px/1.4 Archivo,Arial,sans-serif}#find kbd{color:var(--rail-m)}

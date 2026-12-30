@@ -1392,14 +1392,25 @@ def test_services_of_a_host(open_page):
 
 def test_trend_of_a_target(open_page):
     page = open_page("#/target/2")
-    card = page.locator("main section, main .card").filter(has_text="Critical and high, by day").last
-    expect(card.get_by_role("img", name="Open critical and high findings per day")).to_be_visible()
-    card.get_by_text("Show as table").click()
+    card = page.locator("main .trend")
+    picture = card.locator("svg.chart")
+    expect(picture).to_have_attribute("aria-label", re.compile("critical, high\\."))
     # The last day has the same number as the page.
     total = page.evaluate("fetch('/api/targets/2').then((r) => r.json()).then((d) => d.counts)")
-    cells = card.locator("tbody tr").first.locator("td")
-    expect(cells.nth(1)).to_have_text(str(total["critical"]))
-    expect(cells.nth(2)).to_have_text(str(total["high"]))
+    for name in ("Critical", "High", "Medium", "Low"):
+        expect(card.get_by_role("button", name=name)).to_contain_text(str(total[name.lower()]))
+    card.get_by_role("button", name="Medium").click()
+    expect(card.get_by_role("button", name="Medium")).to_be_focused()
+    card.get_by_role("button", name="Critical").click()
+    expect(picture).to_have_attribute("aria-label", re.compile("high, medium\\."))
+    card.get_by_role("button", name="High").click()
+    card.get_by_role("button", name="Medium").click()  # One line always stays.
+    expect(picture).to_have_attribute("aria-label", re.compile(": medium\\."))
+    card.get_by_role("button", name="7 days").click()
+    card.get_by_text("Show as table").click()
+    expect(card.locator("tbody tr")).to_have_count(7)
+    page.reload()
+    expect(card.get_by_role("button", name="7 days")).to_have_attribute("aria-pressed", "true")
 
     def lower(route):
         body = route.fetch().json()
@@ -1408,7 +1419,42 @@ def test_trend_of_a_target(open_page):
 
     page.route("**/api/targets/3", lower)
     page.goto(page.url.split("#")[0] + "#/target/3")
-    expect(page.get_by_role("img", name="Open medium and low findings per day")).to_contain_text("Medium 3")
+    expect(picture).to_have_attribute("aria-label", re.compile("medium, low\\."))
+    expect(picture).to_contain_text("Medium 3")
+
+
+def test_changes_of_a_day(open_page):
+    page = open_page("#/target/2")
+    box = page.locator("main .trend svg.chart").bounding_box()
+    # CVE 60 went yesterday, and CVE 3 came. Today is at the right end of the lines.
+    page.locator("main .trend").get_by_role("button", name="7 days").click()
+    width = box["width"] / 430
+    page.mouse.click(box["x"] + (44 + 294 * 5 / 6) * width, box["y"] + 60)
+    panel = page.locator("dialog[open]")
+    expect(panel.locator("h2").nth(0)).to_have_text("1 found")
+    expect(panel.locator("h2").nth(1)).to_have_text("1 resolved")
+    expect(panel.locator("section").nth(0)).to_contain_text("CVE-2026-0003")
+    expect(panel.locator("section").nth(1)).to_contain_text("CVE-2026-0060")
+    panel.get_by_role("link", name="CVE-2026-0003").click()
+    expect(panel.locator("h1")).to_have_text("CVE-2026-0003")
+    page.keyboard.press("Escape")
+    # The first day has more findings than the short list, and the keyboard can use the table.
+    page.locator("main .trend").get_by_role("button", name="90 days").click()
+    page.locator("main .trend").get_by_text("Show as table").click()
+    page.locator("main .trend tbody tr").last.get_by_role("button").press("Enter")
+    number = int(panel.locator("h2").nth(0).inner_text().split()[0])
+    assert number > 15
+    panel.get_by_role("link", name="Show all").click()
+    page.wait_for_selector("main .pager")
+    assert rows(page) == number
+    assert page.locator('main button:has-text("Accept all")').count() == 0
+    page.get_by_role("button", name=re.compile("^Only .* ✕")).click()
+    expect(page.locator('main button:has-text("Accept all")')).to_be_visible()
+    page = open_page("#/")  # The dashboard has the changes of all targets.
+    page.locator("main .trend").get_by_text("Show as table").click()
+    page.locator("main .trend tbody tr").nth(1).get_by_role("button").click()
+    expect(page.locator("dialog[open]")).to_contain_text("CVE-2026-0060")
+    expect(page.locator("dialog[open]")).to_contain_text("node:20")
 
 
 def test_old_list_of_services(open_page):

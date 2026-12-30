@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func filter(q url.Values) (string, []any, error) {
@@ -26,8 +27,21 @@ func filter(q url.Values) (string, []any, error) {
 		w += open + "AND " + newlyUrgent
 	case "ignored":
 		w += " AND f.resolved_at=0 AND f.ignore_id<>0"
+	case "came": // Also the findings that are resolved now. Only useful together with a day.
 	default:
 		return "", nil, bad("invalid state")
+	}
+	if s := q.Get("day"); s != "" { // The changes of one day in a chart
+		d, err := time.ParseInLocation("2006-01-02", s, time.Local)
+		if err != nil {
+			return "", nil, bad("invalid day")
+		}
+		field := "f.first_seen"
+		if q.Get("state") == "resolved" {
+			field = "f.resolved_at"
+		}
+		w += " AND f.ignore_id=0 AND " + field + ">=? AND " + field + "<?"
+		args = append(args, d.Unix(), d.AddDate(0, 0, 1).Unix())
 	}
 	w += viewSQL(q)
 	if s := q.Get("sev"); s != "" {
