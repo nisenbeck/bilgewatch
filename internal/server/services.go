@@ -60,10 +60,11 @@ func (a *App) exposedServices(scope string) ([]*exposedService, error) {
 	if err != nil {
 		return nil, err
 	}
+	// CROSS JOIN: there are few services but many findings, so SQLite must start with the services.
 	rs, err := rows(a.db, openPackages+`SELECT t.id,t.name,t.host_id,o.pkg,o.ports,f.rule,`+urgent+` urgent,f.sev=4
 		AND f.fixed<>'' critical,f.fixed<>'' fixed,`+urgentAt+` urgent_at,
 		f.first_seen
-		FROM o JOIN targets t ON t.id=o.target_id JOIN findings f ON f.target_id=o.target_id AND f.pkg=o.pkg AND f.eco=o.eco
+		FROM o CROSS JOIN targets t ON t.id=o.target_id CROSS JOIN findings f INDEXED BY findings_target ON f.target_id=o.target_id AND f.pkg=o.pkg AND f.eco=o.eco
 			JOIN rules r ON r.id=f.rule
 		WHERE f.class='vuln' AND (`+urgent+` OR f.sev=4 AND f.fixed<>'') AND `+remote+open+scope+` ORDER BY t.id,o.pkg,f.rule`, list)
 	if err != nil {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -145,5 +146,67 @@ func TestServiceIssues(t *testing.T) {
 	}
 	if w := call(h, "GET", "/api/rules/CVE-1", ""); !strings.Contains(w.Body.String(), `"services_known":false`) {
 		t.Error(w.Body)
+	}
+}
+
+// The issues read only some findings. If a condition in issueNumbers gets no findings from issueFindings, an issue is missing.
+func TestIssueFindings(t *testing.T) {
+	a, _ := testApp(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := a.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO ignores(id,rule,reason,created_at) VALUES(1,'x','x',1)")
+	pick := func(i, step int, l ...any) any { return l[i/step%len(l)] }
+	classes := []string{"vuln", "vuln", "compromise", "secret", "container", "misconfig"}
+	for i := range 24 {
+		exec("INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(?,'image',?,1,1)", 500+i, fmt.Sprint("t", i))
+	}
+	// Two thirds of the rules are for a CVE, with all combinations of known attacks, probability and score.
+	n := 0
+	for i := range 12 {
+		for c, class := range classes {
+			rule := fmt.Sprintf("R-%d-%d", i, c)
+			if class == "container" {
+				rule = fmt.Sprintf("CTR-%03d", i+1)
+			}
+			exec("INSERT INTO rules(id,class,kev,epss,cvss) VALUES(?,?,?,?,?)", rule, class, pick(i, 1, 0, 1), pick(i, 2, 0.05, 0.1, 0.9), pick(i, 6, 5, 9.5))
+			exec("INSERT INTO vectors VALUES(?,?)", rule, pick(i, 1, "N", "L", "A"))
+			for sev := range 5 {
+				for v := range 6 { // Closed, accepted, and with or without a fix
+					n++
+					exec("INSERT INTO findings(target_id,fp,class,rule,sev,fixed,resolved_at,ignore_id,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?,1)",
+						500+n*7%24, fmt.Sprint(n), class, rule, sev, pick(v, 1, "", "2"), pick(v, 2, 0, 0, 5), pick(v, 3, 0, 1), n)
+				}
+			}
+		}
+	}
+	all := strings.Replace(issueNumbers, issueFindings, "WITH hit AS (SELECT f.id FROM findings f WHERE 1=1"+open+")", 1)
+	read := func(q string) string {
+		t.Helper()
+		l, err := rows(a.db, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := ""
+		for _, x := range l {
+			for _, k := range []string{"signs", "urgent", "urgent_fix", "critical", "secrets", "control", "db"} {
+				if x[k] != int64(0) { // A target without a number gives no issue.
+					s += fmt.Sprintln(x["target_id"], k, x[k], x[k+"_at"])
+				}
+			}
+		}
+		return s
+	}
+	want := read(all)
+	for _, k := range []string{" signs ", " urgent ", " urgent_fix ", " critical ", " secrets ", " control ", " db "} {
+		if !strings.Contains(want, k) {
+			t.Errorf("the test has no case for%s", k)
+		}
+	}
+	if got := read(issueNumbers); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

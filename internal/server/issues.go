@@ -41,20 +41,28 @@ type evidence struct {
 // control: with this setting, an attacker in the container can take control of the host.
 const control = "(f.rule IN('CTR-001','CTR-002') OR f.rule IN('CTR-003','CTR-005') AND f.sev>=3 OR f.rule='CTR-004' AND f.location='pid')"
 
-// issueNumbers has one line for each target with open findings.
-const issueNumbers = `WITH g AS MATERIALIZED (SELECT f.target_id,
-	COUNT(CASE WHEN f.class='compromise' AND f.sev>=3 THEN 1 END) signs,
-		MIN(CASE WHEN f.class='compromise' AND f.sev>=3 THEN f.first_seen END) signs_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN f.rule END) urgent,
-		MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND ` + remote + ` THEN ` + urgentAt + ` END) urgent_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN f.rule END) urgent_fix,
-		MIN(CASE WHEN f.class='vuln' AND ` + urgent + ` AND f.fixed<>'' THEN ` + urgentAt + ` END) urgent_fix_at,
-	COUNT(DISTINCT CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.rule END) critical,
-		MIN(CASE WHEN f.class='vuln' AND f.sev=4 AND f.fixed<>'' AND ` + remote + ` THEN f.first_seen END) critical_at,
-	COUNT(CASE WHEN f.class='secret' THEN 1 END) secrets,MIN(CASE WHEN f.class='secret' THEN f.first_seen END) secrets_at,
-	COUNT(CASE WHEN ` + control + ` THEN 1 END) control,MIN(CASE WHEN ` + control + ` THEN f.first_seen END) control_at,
-	COUNT(CASE WHEN f.rule='CTR-006' AND f.sev>=3 THEN 1 END) db,MIN(CASE WHEN f.rule='CTR-006' AND f.sev>=3 THEN f.first_seen END) db_at
-	FROM findings f JOIN rules r ON r.id=f.rule WHERE 1=1` + open + `GROUP BY f.target_id) `
+// issueFindings has each finding that can be a part of an issue. Most findings are not in it. With many hosts, it is much
+// faster to get these few through the indexes than to read all findings. CROSS JOIN tells SQLite to start with the rules.
+// Each condition in issueNumbers must have its findings here.
+const issueFindings = `WITH hit AS MATERIALIZED (SELECT f.id FROM rules r CROSS JOIN findings f INDEXED BY findings_rule ON f.rule=r.id
+		WHERE (r.kev=1 OR r.epss>=0.1) AND f.class='vuln' AND ` + urgent + open + `
+	UNION SELECT f.id FROM findings f INDEXED BY findings_open WHERE f.sev=4 AND f.class='vuln' AND f.fixed<>''` + open + `
+	UNION SELECT f.id FROM findings f INDEXED BY findings_other WHERE f.class<>'vuln'` + open + `)`
+
+// issueNumbers has one line for each target with such findings. The table x has the conditions, so that SQLite calculates
+// each one only one time for each finding.
+const issueNumbers = issueFindings + `,x AS MATERIALIZED (SELECT f.target_id,f.rule,f.first_seen,f.class='compromise' AND f.sev>=3 sign,
+		f.class='vuln' AND ` + urgent + ` urgent,f.class='vuln' AND ` + remote + ` remote,f.fixed<>'' fix,f.sev=4 worst,` + urgentAt + ` urgent_at,
+		f.class='secret' secret,` + control + ` control,f.rule='CTR-006' AND f.sev>=3 db
+		FROM hit CROSS JOIN findings f ON f.id=hit.id JOIN rules r ON r.id=f.rule)
+	SELECT target_id,COUNT(CASE WHEN sign THEN 1 END) signs,MIN(CASE WHEN sign THEN first_seen END) signs_at,
+	COUNT(DISTINCT CASE WHEN urgent AND remote THEN rule END) urgent,MIN(CASE WHEN urgent AND remote THEN urgent_at END) urgent_at,
+	COUNT(DISTINCT CASE WHEN urgent AND fix THEN rule END) urgent_fix,MIN(CASE WHEN urgent AND fix THEN urgent_at END) urgent_fix_at,
+	COUNT(DISTINCT CASE WHEN worst AND fix AND remote THEN rule END) critical,MIN(CASE WHEN worst AND fix AND remote THEN first_seen END) critical_at,
+	COUNT(CASE WHEN secret THEN 1 END) secrets,MIN(CASE WHEN secret THEN first_seen END) secrets_at,
+	COUNT(CASE WHEN control THEN 1 END) control,MIN(CASE WHEN control THEN first_seen END) control_at,
+	COUNT(CASE WHEN db THEN 1 END) db,MIN(CASE WHEN db THEN first_seen END) db_at
+	FROM x GROUP BY target_id`
 
 func (a *App) issues(scope string) ([]issue, error) {
 	out := []issue{}
@@ -62,9 +70,15 @@ func (a *App) issues(scope string) ([]issue, error) {
 	if err != nil {
 		return nil, err
 	}
-	single, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.kind,t.host_id,t.project,g.signs,COALESCE(g.signs_at,0) signs_at,
-		g.urgent_fix,COALESCE(g.urgent_fix_at,0) urgent_fix_at
-		FROM g JOIN targets t ON t.id=g.target_id WHERE t.present=1 AND t.enabled=1 AND (g.signs>0 OR t.kind='host' AND g.urgent_fix>0)`+scope)
+	list, err := rows(a.db, issueNumbers)
+	if err != nil {
+		return nil, err
+	}
+	numbers := map[int64]map[string]any{} // For each target
+	for _, g := range list {
+		numbers[g["target_id"].(int64)] = g
+	}
+	single, err := rows(a.db, "SELECT t.id,t.name,t.kind,t.host_id,t.project FROM targets t WHERE t.present=1 AND t.enabled=1"+scope)
 	if err != nil {
 		return nil, err
 	}
@@ -106,32 +120,30 @@ func (a *App) issues(scope string) ([]issue, error) {
 	}
 	for _, t := range single {
 		id := i64(t["id"])
-		if n := i64(t["signs"]); n > 0 {
-			add(t, "attack", sevCritical, i64(t["signs_at"]), "There are signs of an attack", "Bilgewatch found traces that are usual after an attack.",
+		found := numbers[id]
+		if n := i64(found["signs"]); n > 0 {
+			add(t, "attack", sevCritical, i64(found["signs_at"]), "There are signs of an attack", "Bilgewatch found traces that are usual after an attack.",
 				"Examine the signs before you change anything. Do not delete the files, because they are evidence.",
 				evidence{plural(n, "sign") + " of an attack", id, map[string]string{"class": "compromise", "sev": "4,3"}})
 		}
-		if n := i64(t["urgent_fix"]); n > int64(len(inService[id])) && t["kind"] == "host" {
-			add(t, "host", sevHigh, i64(t["urgent_fix_at"]), "The host has urgent vulnerabilities with a fix", "Attackers use these vulnerabilities, or an attack is probable. The packages are on the host, not in a container.",
+		if n := i64(found["urgent_fix"]); n > int64(len(inService[id])) && t["kind"] == "host" {
+			add(t, "host", sevHigh, i64(found["urgent_fix_at"]), "The host has urgent vulnerabilities with a fix", "Attackers use these vulnerabilities, or an attack is probable. The packages are on the host, not in a container.",
 				"Install the package updates on the host. The page \"Missing updates\" shows them.",
 				evidence{plural(n, "urgent CVE") + " with a fix", id, map[string]string{"urgent": "1", "class": "vuln", "fix": "yes"}})
 		}
 	}
 	// A local port is only possibly open: a reverse proxy can publish it. The user can answer this for each container.
-	cons, err := rows(a.db, issueNumbers+`SELECT t.id,t.name,t.host_id,t.project,t.exposed,COALESCE(i.id,0) image_id,COALESCE(`+strings.ReplaceAll(eolPast, "t.", "i.")+`,
-		0) eol,
-		COALESCE(v.urgent,0) urgent,COALESCE(v.urgent_at,0) urgent_at,COALESCE(v.critical,0) critical,
-			COALESCE(v.critical_at,0) critical_at,COALESCE(v.secrets,0) secrets,COALESCE(v.secrets_at,0) secrets_at,
-		COALESCE(c.control,0) control,COALESCE(c.control_at,0) control_at,COALESCE(c.db,0) db,COALESCE(c.db_at,0) db_at
+	cons, err := rows(a.db, `SELECT t.id,t.name,t.host_id,t.project,t.exposed,COALESCE(i.id,0) image_id,
+		COALESCE(`+strings.ReplaceAll(eolPast, "t.", "i.")+`,0) eol
 		FROM targets t LEFT JOIN reach re ON re.target_id=t.id
-			LEFT JOIN targets i ON i.host_id=t.host_id AND i.kind='image' AND i.name=t.image_name AND i.present=1 AND i.enabled=1
-		LEFT JOIN g v ON v.target_id=i.id LEFT JOIN g c ON c.target_id=t.id
+		LEFT JOIN targets i ON i.host_id=t.host_id AND i.kind='image' AND i.name=t.image_name AND i.present=1 AND i.enabled=1
 		WHERE t.kind='container' AND t.present=1 AND t.enabled=1 AND t.running>0 AND (t.exposed=1 OR re.port=? AND re.choice='')`+scope, portLocal)
 	if err != nil {
 		return nil, err
 	}
 	for _, t := range cons {
 		id, image, isOpen := i64(t["id"]), i64(t["image_id"]), i64(t["exposed"]) == 1
+		own, inImage := numbers[id], numbers[image]
 		way, less := "The container is open to the network.", 0
 		t["reach"] = "open"
 		if !isOpen {
@@ -146,36 +158,36 @@ func (a *App) issues(scope string) ([]issue, error) {
 		}
 		var hole []evidence
 		var since int64
-		if n := i64(t["urgent"]); n > 0 {
-			hole, since = []evidence{{plural(n, "urgent CVE") + " in the image", image, map[string]string{"urgent": "1", "class": "vuln", "from": "network"}}}, i64(t["urgent_at"])
-		} else if n := i64(t["critical"]); n > 0 {
-			hole, since = []evidence{{plural(n, "critical CVE") + " with a fix in the image", image, map[string]string{"sev": "4", "class": "vuln", "fix": "yes", "from": "network"}}}, i64(t["critical_at"])
+		if n := i64(inImage["urgent"]); n > 0 {
+			hole, since = []evidence{{plural(n, "urgent CVE") + " in the image", image, map[string]string{"urgent": "1", "class": "vuln", "from": "network"}}}, i64(inImage["urgent_at"])
+		} else if n := i64(inImage["critical"]); n > 0 {
+			hole, since = []evidence{{plural(n, "critical CVE") + " with a fix in the image", image, map[string]string{"sev": "4", "class": "vuln", "fix": "yes", "from": "network"}}}, i64(inImage["critical_at"])
 		}
 		old := evidence{"End of life software in the image", image, nil}
 		if len(hole) > 0 && i64(t["eol"]) == 1 {
 			hole = append(hole, old)
 		}
-		rights := evidence{plural(i64(t["control"]), "setting") + " with control of the host", id, map[string]string{"class": "container"}}
+		rights := evidence{plural(i64(own["control"]), "setting") + " with control of the host", id, map[string]string{"class": "container"}}
 		// An issue starts when its last part starts.
-		switch controls := i64(t["control"]) > 0; {
+		switch controls := i64(own["control"]) > 0; {
 		case len(hole) > 0 && controls:
-			add(t, "takeover", sevCritical-less, max(since, i64(t["control_at"])), "An attacker can get from the network to the host",
+			add(t, "takeover", sevCritical-less, max(since, i64(own["control_at"])), "An attacker can get from the network to the host",
 				way+" Its image has a dangerous vulnerability, and its settings give control of the host.", ask("Remove the settings first, then update the image."), append(hole, rights)...)
 		case len(hole) > 0:
 			sev := sevHigh
-			if i64(t["urgent"]) > 0 {
+			if i64(inImage["urgent"]) > 0 {
 				sev = sevCritical
 			}
 			add(t, "entry", sev-less, since, "An attacker can get into the container", way+" Its image has a dangerous vulnerability.", ask("Update the image, then create the container again."), hole...)
 		case controls:
-			add(t, "control", sevHigh-less, i64(t["control_at"]), "A container with a way in has control of the host", way+" One vulnerability in its software is sufficient to lose the full host.", ask("Remove the settings that give control of the host."), rights)
+			add(t, "control", sevHigh-less, i64(own["control_at"]), "A container with a way in has control of the host", way+" One vulnerability in its software is sufficient to lose the full host.", ask("Remove the settings that give control of the host."), rights)
 		}
-		if n := i64(t["secrets"]); n > 0 {
-			add(t, "secret", sevHigh-less, i64(t["secrets_at"]), "An attacker in the container finds secrets", way+" Its image contains keys or passwords.",
+		if n := i64(inImage["secrets"]); n > 0 {
+			add(t, "secret", sevHigh-less, i64(inImage["secrets_at"]), "An attacker in the container finds secrets", way+" Its image contains keys or passwords.",
 				ask("Make new keys and passwords, then remove the old ones from the image."), evidence{plural(n, "secret") + " in the image", image, map[string]string{"class": "secret"}})
 		}
-		if n := i64(t["db"]); n > 0 && isOpen {
-			add(t, "database", sevHigh, i64(t["db_at"]), "A database or administration port is open to the network", "Other computers can connect directly to the service.",
+		if n := i64(own["db"]); n > 0 && isOpen {
+			add(t, "database", sevHigh, i64(own["db_at"]), "A database or administration port is open to the network", "Other computers can connect directly to the service.",
 				"Bind the port to 127.0.0.1, or remove it if only other containers use the service.", evidence{plural(n, "open port"), id, map[string]string{"rule": "CTR-006"}})
 		}
 		if i64(t["eol"]) == 1 && isOpen && len(hole) == 0 {

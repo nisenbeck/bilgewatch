@@ -70,7 +70,8 @@ func (a *App) getStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 // menuCounts returns the numbers of the menu. Each one agrees with the list that its entry opens. The updates are only
 // the ones that a usual upgrade installs.
 func (a *App) menuCounts(q url.Values) (map[string]any, error) {
-	c, err := row(a.db, `SELECT (SELECT COUNT(DISTINCT f.rule)`+fromOpen+open+viewSQL(q)+`) findings,
+	c, err := row(a.db, `SELECT (SELECT COUNT(*) FROM rules r WHERE EXISTS(SELECT 1 FROM findings f INDEXED BY findings_rule CROSS JOIN targets t ON t.id=f.target_id
+			WHERE f.rule=r.id AND t.present=1 AND t.enabled=1`+open+viewSQL(q)+`)) findings,
 		(SELECT COUNT(*) FROM targets t WHERE t.present=1 AND t.enabled=1`+viewSQL(q)+`) inventory,
 		(SELECT COUNT(*) FROM `+shownHosts(q)+`) hosts,(SELECT COUNT(DISTINCT CASE WHEN i.batch=0 THEN -i.id ELSE i.batch END)
 			FROM ignores i LEFT JOIN targets t ON t.id=i.target_id WHERE t.id IS NULL OR 1=1`+hostSQL(q)+`) exceptions`)

@@ -72,6 +72,8 @@ var dbSteps = []string{
 	CREATE TABLE tags(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
 	CREATE TABLE host_tags(host_id INTEGER NOT NULL, tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY(host_id,tag_id)) WITHOUT ROWID;
 	CREATE INDEX host_tags_tag ON host_tags(tag_id);`,
+	// Most findings are vulnerabilities. The issues need all others.
+	"CREATE INDEX findings_other ON findings(target_id) WHERE class<>'vuln'",
 }
 
 const schema = `
