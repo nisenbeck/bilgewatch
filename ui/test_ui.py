@@ -221,6 +221,68 @@ def test_menu_numbers(open_page):
     expect(page.locator('nav a:text-is("Inventory")')).to_have_attribute("data-n", "5")
 
 
+def test_quick_search(open_page):
+    page = open_page("#/packages")
+    field, options = page.get_by_role("combobox", name="Search for a page"), page.locator("#found li")
+    page.keyboard.press("Control+k")
+    expect(field).to_be_focused()
+    expect(options.first).to_contain_text("Dashboard")
+    field.fill("node:2")
+    expect(options.first).to_contain_text("node:20")
+    expect(options.filter(has_text="on web1")).to_have_count(1)
+    assert [(v["id"], v["nodes"][0]["html"][:150]) for v in Axe().run(open_check(open_page), options={"runOnly": ["wcag2a", "wcag2aa", "best-practice"]}).response["violations"]] == []
+    page.keyboard.press("ArrowDown")
+    expect(options.nth(1)).to_have_attribute("aria-selected", "true")
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("Enter")
+    expect(page.locator("main h1")).to_have_text("node:20")
+    expect(page.locator("#palette")).to_be_hidden()
+
+    page.click("#find")
+    field.fill("cve-2026-0002")
+    expect(options.first).to_contain_text("CVE-2026-0002")
+    page.keyboard.press("Enter")
+    expect(page.locator("#drawer h1")).to_have_text("CVE-2026-0002")
+    page.keyboard.press("Control+k")  # Also above the details
+    field.fill("only customer a / cloud")
+    expect(options).to_have_count(1)
+    page.keyboard.press("Enter")
+    expect(page.locator("#drawer")).to_be_hidden()
+    assert page.evaluate("localStorage.getItem('host')") == "g2"
+    page.keyboard.press("Control+k")
+    field.fill("nothing has this name")
+    expect(page.locator("#palette [role=status]")).to_have_text("No result.")
+    page.keyboard.press("Escape")
+    expect(page.locator("#palette")).to_be_hidden()
+
+
+def open_check(open_page):
+    """The accessibility check needs a page without the content security policy."""
+    page = open_page("#/", bypass_csp=True)
+    page.keyboard.press("Control+k")
+    page.get_by_role("combobox", name="Search for a page").fill("web")
+    expect(page.locator("#found li").first).to_contain_text("web1")
+    return page
+
+
+def test_quick_search_scans(open_page):
+    page = open_page("#/")
+    sent = []
+    page.route("**/api/scans", lambda r: (sent.append(r.request.post_data_json), r.fulfill(json={"ok": True})))
+    page.keyboard.press("Control+k")
+    page.keyboard.type("scan node:24")  # A newer version is not present, so there is no target.
+    expect(page.locator("#palette [role=status]")).to_have_text("No result.")
+    page.get_by_role("combobox", name="Search for a page").fill("scan redis")
+    expect(page.locator("#found li")).to_have_text([re.compile("Scan redis:7-alpine now")])
+    page.keyboard.press("Enter")
+    expect(page.locator("#toast.on")).to_have_text("The scan is in the queue.")
+    assert sent == [{"target": 3}]
+    page = open_page("#/", user="guest")
+    page.keyboard.press("Control+k")
+    page.keyboard.type("scan")
+    expect(page.locator("#found li")).to_have_text([re.compile("^Scans")])
+
+
 def test_updates_tab(open_page):
     page = open_page("#/updates")
     tab = page.locator('.tabs a:text-is("Missing updates")')

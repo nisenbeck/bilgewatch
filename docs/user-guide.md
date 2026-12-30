@@ -24,6 +24,8 @@
 | Exceptions | Accepted risks and excluded targets |
 | Settings | Scans, registries, backup, users, audit log, third-party tools and your account |
 
+To go directly to a host, image, container, CVE or package, press Ctrl+K (Cmd+K on a Mac) or click "Search" in the menu. The search also knows the pages, the filters and the scans: type "scan" and a name to scan a target. The filters of the menu do not limit the results.
+
 The menu has two filters for most pages. "In use" shows only targets in use, and "All" also shows images without a container. If you have more than one server, you can also select a host, a [group or tags](#groups-and-tags).
 
 The page of each host, image, container and directory shows how its open findings changed in the last 90 days, from its first scan. The chart shows critical and high findings, or medium and low ones if there are no others. Some points are important:

@@ -48,6 +48,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	// Each route that writes must use a.change: it examines the role and fills the audit log.
 	api.HandleFunc("GET /api/status", handle(a.getStatus))
 	api.HandleFunc("GET /api/summary", handle(a.getSummary))
+	api.HandleFunc("GET /api/search", handle(a.getSearch))
 	api.HandleFunc("GET /api/issues", handle(a.getIssues))
 	api.HandleFunc("GET /api/cis", handle(a.getCIS))
 	api.HandleFunc("GET /api/actions", handle(a.getActions))

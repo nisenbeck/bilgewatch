@@ -43,7 +43,7 @@ All containers start the same program with a different command: `serve`, `local-
 | Reports of the agents and the hosts | `hosts.go`, `local.go`, `inventory.go`, `hostupdates.go`, `services.go`, `hardening.go`, `volumes.go`, `groups.go`, `ratings.go`, `reach.go` |
 | Scans: when, in which order, how, and how to store the result | `schedule.go`, `queue.go`, `scan.go`, `scannerdata.go`, `save.go` |
 | From the results of the scanners to findings | `report.go`, `runtimes.go`, `ubuntu.go`, `containers.go`, `compromise.go`, `cis.go` |
-| Pages | `dashboard.go`, `issues.go`, `urgent.go`, `findings.go`, `targets.go`, `actions.go`, `ignores.go`, `tools.go`, `sbom.go` |
+| Pages | `dashboard.go`, `issues.go`, `urgent.go`, `findings.go`, `targets.go`, `actions.go`, `ignores.go`, `tools.go`, `sbom.go`, `search.go` |
 | Data from the internet | `feeds.go`, `lifecycle.go`, `notices.go`, `registry.go`, `upgrades.go` |
 | Backup | `backup.go`, `keeper.go`, `restore.go` |
 

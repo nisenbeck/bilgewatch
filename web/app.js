@@ -249,7 +249,8 @@ function trend(data) {
     h('details', {}, h('summary', {}, 'Show as table'), table([{ h: 'Day', desc: 1, s: (d) => d.day, f: (d) => day(d.day) }, ...['critical', 'high', 'medium', 'low', 'fixable'].map((k) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, s: (d) => d[k], f: (d) => num(d[k]) }))], [...data].reverse(), { id: 'trend' })));
 }
 
-const scanAll = () => me.admin && h('button', { class: 'p', onclick: act(async () => { const r = await api('scans', 'POST', { all: true }); toast(`${r.queued} scans are in the queue.`); poll(); }) }, 'Scan all now');
+const startAll = async () => { const r = await api('scans', 'POST', { all: true }); toast(`${r.queued} scans are in the queue.`); poll(); };
+const scanAll = () => me.admin && h('button', { class: 'p', onclick: act(startAll) }, 'Scan all now');
 
 function splitCard(s) {
   const parts = [['can', 'You can correct', 'Update, new image or changed setting'], ['upstream', 'Fixed upstream', 'Wait for a new image, or update your project'], ['no', 'No fix that you can install', 'Wait, remove the package or use a different image']]
@@ -1707,6 +1708,69 @@ async function registryCard() {
       h('label', { class: 'f' }, 'Registry', host), h('label', { class: 'f' }, 'User name', user), h('label', { class: 'f' }, 'Password or token', pass), hint, h('div', {}, button)));
 }
 
+// ---- Quick search ----
+// Commands that need no data from the server. "text" has more words for the search.
+function commands() {
+  const r = route(), go = (to) => () => { location.hash = to; }, list = NAV.flatMap(([, items]) => items).concat([['updates', 'Missing updates'], ['report', 'Report'], ['compare', 'Compare images']], SETTINGS.filter(([k, , admin]) => k !== 'settings' && (!admin || me.admin))).map(([k, l]) => ({ name: l, kind: 'Page', run: go(k === 'dashboard' ? '#/' : '#/' + k) }));
+  const state = $('scanstate')?.dataset.state;
+  if (me.admin && r.page === 'target' && state === '') list.unshift({ name: 'Scan this target now', kind: 'Action', run: () => scanNow(r.id) });
+  if (me.admin) list.push({ name: 'Scan all targets now', kind: 'Action', run: startAll });
+  list.push(scope.value === 'all' ? { name: 'Show only targets in use', kind: 'Filter', run: () => { scope.value = 'in_use'; } } : { name: 'Show all targets', text: 'images without a container', kind: 'Filter', run: () => { scope.value = 'all'; } });
+  if (isFiltered()) list.push({ name: 'Show all hosts', kind: 'Filter', run: showAllHosts });
+  if (me.hosts?.length) list.push(...groupTree().map((g) => ({ name: 'Show only ' + groupPath(g.id), kind: 'Filter', run: () => { host.value = 'g' + g.id; } })), ...[{ id: 0, name: me.label }, ...me.hosts].map((x) => ({ name: 'Show only ' + x.name, kind: 'Filter', run: () => { host.value = String(x.id); } })));
+  return list;
+}
+async function scanNow(id) {
+  await api('scans', 'POST', { target: +id });
+  toast('The scan is in the queue.'); setScanControl(id, 'queued'); poll();
+}
+function openPalette() {
+  if ($('palette') || me.setup) return;
+  const dlg = h('dialog', { id: 'palette', 'aria-label': 'Search', onclick: (e) => { if (e.target === dlg) dlg.close(); }, onclose: () => { asked++; dlg.remove(); } }), all = commands();
+  let shown = [], at = 0, asked = 0, wait;
+  const list = h('ul', { id: 'found', role: 'listbox', 'aria-label': 'Results' }), state = h('p', { class: 'm', role: 'status' });
+  const field = h('input', { type: 'text', role: 'combobox', 'aria-label': 'Search for a page, host, image, container, CVE or package', placeholder: 'Host, image, CVE, package or command', 'aria-controls': 'found', 'aria-expanded': 'true', 'aria-autocomplete': 'list', autocomplete: 'off', spellcheck: 'false', maxlength: 100 });
+  const move = (n) => {
+    at = shown.length ? (n + shown.length) % shown.length : 0;
+    [...list.children].forEach((li, i) => li.setAttribute('aria-selected', String(i === at)));
+    shown.length ? field.setAttribute('aria-activedescendant', 'found-' + at) : field.removeAttribute('aria-activedescendant');
+    list.children[at]?.scrollIntoView({ block: 'nearest' });
+  };
+  const start = (x) => { dlg.close(); closeDrawer(); act(async () => x.run())(); };
+  const draw = (items) => {
+    shown = items;
+    list.replaceChildren(...items.map((x, i) => h('li', { id: 'found-' + i, role: 'option', onclick: () => start(x), onpointermove: () => { if (at !== i) move(i); } }, h('span', {}, x.name, x.more ? h('span', { class: 'm' }, ' ', x.more) : null), h('span', { class: 'm' }, x.kind))));
+    move(0);
+  };
+  const look = () => {
+    const my = ++asked, text = field.value.trim(), words = text.toLowerCase().split(/\s+/), scan = me.admin && /^scan\s+(.+)/i.exec(text), q = scan ? scan[1] : text;
+    const own = all.filter((x) => words.every((w) => `${x.name} ${x.text || ''}`.toLowerCase().includes(w))).slice(0, text ? 6 : 20);
+    draw(own); clearTimeout(wait);
+    const some = () => { state.textContent = shown.length ? '' : 'No result.'; };
+    if (q.length < 2) { some(); return; }
+    state.textContent = 'Search runs.';
+    wait = setTimeout(async () => {
+      let r;
+      try { r = await api('search?' + new URLSearchParams({ q })); } catch (e) { if (my === asked) state.textContent = e.message; return; }
+      if (my !== asked) return; // The user typed more.
+      const before = shown[at];
+      const targets = r.targets.map((t) => scan ? { name: `Scan ${t.name} now`, more: on(t), kind: 'Action', run: () => scanNow(t.id) } : { name: t.name, more: on(t), kind: KIND[t.kind], run: () => { location.hash = '#/target/' + t.id; } });
+      const others = scan ? [] : [...r.rules.map((x) => ({ name: x.id, more: cut(x.title, 80), kind: 'Finding', run: () => openRule(x.id) })), ...r.packages.map((p) => ({ name: p.name, kind: 'Package', run: () => { location.hash = link('packages', { q: p.name }); } }))];
+      draw([...targets, ...others, ...own]);
+      if (at === 0 && before && !targets.length && !others.length) move(shown.indexOf(before));
+      some();
+    }, 150);
+  };
+  field.addEventListener('input', look);
+  field.addEventListener('keydown', (e) => {
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); move(to); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (shown[at]) start(shown[at]); }
+  });
+  dlg.append(field, list, state); document.body.append(dlg);
+  look(); openMenu(false); dlg.showModal(); field.focus();
+}
+
 // ---- Shell ----
 const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['packages', 'Packages'], ['cis', 'Benchmark']]],
   ['Records', [['scans', 'Scans'], ['exceptions', 'Exceptions'], ['settings', 'Settings']]]];
@@ -1823,8 +1887,10 @@ async function poll() {
 addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else poll(); });
 $('drawer').addEventListener('click', (e) => { if (e.target === $('drawer') && e.clientX < $('drawer').getBoundingClientRect().left) $('drawer').close(); });
 $('drawer').addEventListener('close', () => { document.body.append(toastBox); mark(); });
+$('find').addEventListener('click', openPalette);
 addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || modal()) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  if (e.key !== 'Escape' || modal() || $('palette')) return;
   if ($('rail').classList.contains('open')) { openMenu(false); $('menu').focus(); } else closeDrawer();
 });
 function openMenu(open) {
