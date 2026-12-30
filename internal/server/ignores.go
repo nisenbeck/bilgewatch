@@ -183,7 +183,9 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 	if err := tx.QueryRow("SELECT COUNT(*)"+fromFor(q)+w, args...).Scan(&n); err != nil {
 		return nil, err
 	}
-	if n != in.Number {
+	// The IDs already tell what the user saw. A selected finding can be resolved or accepted in the meantime.
+	selected := q.Get("id") != ""
+	if !selected && n != in.Number {
 		return nil, common.Fail(409, "The list of findings changed. Look at it again.")
 	}
 	if !in.Urgent {
@@ -210,6 +212,19 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 	if added > maxBatch {
 		return nil, bad("One form can add a maximum of %d exceptions. Use a filter, or add an exception for a package.", maxBatch)
 	}
+	what := ""
+	if selected { // The IDs would tell nothing to a person who reads the audit log.
+		names, err := rows(tx, "SELECT trim(rule||' '||pkg)||' for '||("+fullName+" WHERE t.id=target_id) x FROM ignores WHERE batch=? ORDER BY id LIMIT 50", batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range names {
+			what += fmt.Sprintf("%.300s, ", x["x"])
+		}
+		if more := added - int64(len(names)); more > 0 {
+			what += fmt.Sprintf("and %d more, ", more)
+		}
+	}
 	if err := applyIgnores(tx, 0); err != nil {
 		return nil, err
 	}
@@ -219,8 +234,12 @@ func (a *App) ignoreFilter(r *http.Request, in ignoreForm, exp int64) (any, erro
 	for _, k := range []string{"group", "page", "sort", "dir"} {
 		q.Del(k)
 	}
-	note(r, "%d findings of the filter %.500q, %s. Reason: %s", added, q.Encode(), untilText(exp), in.Reason)
-	return map[string]any{"added": added}, a.snapshot()
+	if selected {
+		note(r, "%d selected findings: %s%s. Reason: %s", added, what, untilText(exp), in.Reason)
+	} else {
+		note(r, "%d findings of the filter %.500q, %s. Reason: %s", added, q.Encode(), untilText(exp), in.Reason)
+	}
+	return map[string]any{"added": added, "open": n - added}, a.snapshot()
 }
 
 // deleteIgnore removes one exception. With batch=1, it removes all exceptions of the same form.

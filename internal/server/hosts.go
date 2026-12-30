@@ -675,6 +675,10 @@ func (a *App) getHosts(_ http.ResponseWriter, r *http.Request) (any, error) {
 			COUNT(CASE WHEN f.sev=3 THEN 1 END) high,COUNT(DISTINCT CASE WHEN `+urgent+" THEN f.rule||' '||t.id END) urgent"+
 			fromOpen+open+scopeSQL(r.URL.Query().Get("scope"))+" GROUP BY t.host_id")
 	}
+	if err == nil { // Without this, a host with images that nobody examined looks safe.
+		out["unchecked"], err = rows(a.db, `SELECT t.host_id,COUNT(*) n FROM targets t WHERE t.present=1 AND t.kind<>'candidate'
+			AND (t.enabled=0 AND t.kind='host' OR t.enabled=1 AND (t.last_scan_at=0 OR t.last_error<>'' OR t.warning<>''))`+scopeSQL(r.URL.Query().Get("scope"))+scopeSQL(a.setting("scan_scope"))+" GROUP BY t.host_id")
+	}
 	if err == nil && a.cfg.AgentURL != "" {
 		out["update"], err = agentCommand(a.cfg.AgentURL, "", "update")
 	}

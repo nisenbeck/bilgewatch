@@ -276,8 +276,10 @@ function trend(data, series, open) {
 const dayList = (d, target, state) => api('findings' + (target ? '?' + new URLSearchParams({ target, state, day: d.day }) : view({ state, day: d.day })));
 // The findings that came or went on one day of a chart. before is the day before it in the chart.
 async function openDay(d, before, target) {
+  const my = ++ruleSeq;
   let came, went;
   try { [came, went] = await Promise.all([dayList(d, target, 'came'), dayList(d, target, 'resolved')]); } catch (e) { toast(e.message); return; }
+  if (my !== ruleSeq) return; // The user already opened something else.
   const MOST = 15;
   const list = (r, state, title) => section(`${num(r.total.n)} ${title}`, r.total.n > MOST ? h('a', { href: target ? inTarget(target, { state, day: d.day }) : allFindings({ state, day: d.day }), onclick: closeDrawer }, 'Show all') : null, table([
     { h: 'Finding', f: (f) => [ruleLink(f.rule, f), h('div', { class: 'm' }, cut(f.title, 90))] }, { h: 'Severity', f: (f) => sev(f.sev) }, { h: 'Package or file', f: (f) => cut(f.pkg || f.location, 90) || '–' },
@@ -1095,7 +1097,7 @@ function listKey(e) {
   const links = [...list.querySelectorAll('tbody [data-rule]')], at = links.findIndex((a) => a.dataset.rule === cursor);
   e.preventDefault();
   if (e.key === 'e') {
-    const form = dlg.open && dlg.querySelector('form');
+    const form = dlg.open && dlg.dataset.key === cursor && dlg.querySelector('form'); // Not the form of the finding before, while the next one loads
     if (form) { form.closest('details').open = true; form.querySelector('textarea').focus(); }
   } else if (e.key === 'x') links[at]?.closest('tr').querySelector('input[type=checkbox]')?.click();
   else {
@@ -1215,7 +1217,7 @@ function acceptAll(filter, n, selected) {
   const reason = reasonField(), days = daysField(), urgent = h('input', { type: 'checkbox' });
   const submit = act(async () => {
     const r = await api('ignores', 'POST', { filter, number: n, urgent: urgent.checked, reason: reason.value, days: +days.value });
-    picked.clear(); $('drawer').close(); toast(`${count(r.added, 'exception')} added.${r.added < n ? ` ${count(n - r.added, 'finding')} of the type "Act now" or with a sign of an attack ${n - r.added === 1 ? 'stays' : 'stay'} open.` : ''}`); render(); poll();
+    picked.clear(); $('drawer').close(); toast(`${count(r.added, 'exception')} added.${r.open ? ` ${count(r.open, 'finding')} of the type "Act now" or with a sign of an attack ${r.open === 1 ? 'stays' : 'stay'} open.` : ''}`); render(); poll();
   });
   dialog(selected ? 'Accept the selected findings' : 'Accept the findings of this list', h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } },
     h('p', { style: 'margin:0' }, `${selected ? `You selected ${count(n, 'finding')}` : `The list has ${count(n, 'open finding')}`}. Each one gets an exception with the same reason. New findings stay open. If attacks on an accepted vulnerability become known, it is open again.`),
@@ -1289,7 +1291,7 @@ async function openRule(id, ctx = {}) {
   const my = ++ruleSeq;
   cursor = id + ' ' + (ctx.id || '');
   let r;
-  try { r = await api('rules/' + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
+  try { r = await api('rules/' + encodeURIComponent(id)); } catch (e) { if (my === ruleSeq) { cursor = $('drawer').dataset.key || ''; toast(e.message); } return; }
   if (my !== ruleSeq) return; // The user already opened the next one.
   const dlg = $('drawer'), openF = r.findings.filter((f) => !f.ignore_id);
   const reason = reasonField();
@@ -1372,7 +1374,7 @@ async function packageList(q, target, ecos, onMap = true) {
       { h: 'Findings', n: 1, k: 'findings', w: '84px', title: 'Open vulnerabilities of this package. Packages from the same source share them.', l: (x) => x.findings && inTarget(x.target_id, { pkg: x.risk, eco: x.eco }), f: (x) => num(x.findings) }, { h: 'Type', k: 'eco', w: '92px', f: (x) => x.eco },
       ...(target ? [{ h: 'Layer', n: 1, k: 'layer', w: '70px', f: (x) => x.layer_idx == null ? '–' : x.layer_idx + 1 }] : [{ h: 'Target', k: 'target', w: '18%', f: (x) => [h('a', { href: '#/target/' + x.target_id }, x.target), ' ', hostTag(x), x.running ? tag('Running', 'good') : null] }]),
       { h: 'Location', k: 'location', f: (x) => h('span', { class: 'm', title: x.location || null }, cut(x.location, 120) || 'System package') }, { h: 'License', k: 'licenses', w: '12%', f: (x) => h('span', { class: 'm' }, cut(x.licenses, 80)) }, ...(onMap ? [mapCol((x) => x.risk ? [{ pkg: x.risk, eco: x.eco }, x.name] : null)] : []),
-    ], r.items, { q, fixed: true, empty: 'No package agrees with the search.' }), pager(r, q)),
+    ], r.items, { q, fixed: true, empty: !target && scope.value === 'in_use' ? ['No package of the targets in use agrees with the search. ', h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')] : 'No package agrees with the search.' }), pager(r, q)),
   ];
 }
 async function packages({ q }) {
@@ -1484,8 +1486,10 @@ async function tiles() {
   const [d, issues] = await Promise.all([api('hosts' + view()), api('issues' + view())]);
   const all = [d.local, ...d.items.filter((x) => x.state === 'active')].filter((x) => onHost({ host_id: x.id })).map((x) => {
     const mine = issues.filter((i) => i.host_id === x.id), top = Math.max(0, ...mine.map((i) => i.sev));
-    const problem = !x.target_id || x.no_packages || !x.pkg_count ? 'Not examined' : x.silent ? 'Late report' : x.docker_error ? 'Docker does not answer' : '';
-    return { ...x, mine, top, problem, state: top ? 'k' + top : problem ? 'unknown' : 'good', urgent: d.findings.find((f) => f.host_id === x.id)?.urgent || 0, group: labelsOf(x.id).group_id };
+    const unchecked = d.unchecked.find((u) => u.host_id === x.id)?.n;
+    const problem = !x.target_id || x.no_packages || !x.pkg_count ? 'Not examined' : x.silent ? 'Late report' : x.docker_error ? 'Docker does not answer' : unchecked ? `${count(unchecked, 'target')} not examined` : '';
+    const urgent = d.findings.find((f) => f.host_id === x.id)?.urgent || 0;
+    return { ...x, mine, top, problem, state: top ? 'k' + top : problem ? 'unknown' : urgent ? '' : 'good', urgent, group: labelsOf(x.id).group_id };
   }).sort((a, b) => b.top - a.top || !!b.problem - !!a.problem || a.name.localeCompare(b.name, 'en', { numeric: true }));
   const tile = (x) => h('a', { class: 'tile ' + x.state, 'data-keep': 'host-' + x.id, href: x.target_id ? '#/target/' + x.target_id : '#/hosts' }, h('b', {}, x.name),
     x.top ? sev(x.top) : h('span', {}, x.problem || 'No issue'), h('span', { class: 'm' }, x.top ? [count(x.mine.length, 'issue'), x.problem].filter(Boolean).join(', ') : x.urgent ? `${num(x.urgent)} to act on now` : ''),
@@ -1495,7 +1499,7 @@ async function tiles() {
   const tree = groupTree(), below = (g) => all.filter((x) => inGroup(x.group, g.id)), rest = all.filter((x) => !groupOf(x.group));
   const name = (g, text) => h('button', { class: 'linkbtn', 'data-keep': 'group-' + g.id, title: 'Show only this group', onclick: () => { host.value = 'g' + g.id; } }, text);
   return [hostsHead('tiles', document.fullscreenEnabled ? h('button', { 'data-keep': 'full', onclick: act(() => document.fullscreenElement ? document.exitFullscreen() : $('main').requestFullscreen()) }, 'Full screen') : null),
-    h('p', { class: 'sub' }, `${summary(all)}. The colour shows the worst issue of the server with its images and containers.`),
+    h('p', { class: 'sub' }, `${summary(all)}. The colour shows the worst issue of the server with its images and containers. Last update: ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.`),
     ...tree.filter((g) => !g.level && below(g).length).map((g) => h('section', { class: 'card customer' }, h('div', { class: 'sech' }, h('h2', {}, name(g, g.name)), h('span', { class: 'm' }, summary(below(g)))),
       box(all.filter((x) => x.group === g.id)), tree.filter((s) => s.level && inGroup(s.id, g.id) && all.some((x) => x.group === s.id)).map((s) => [h('h3', {}, name(s, groupPath(s.id).slice(g.name.length + 3))), box(all.filter((x) => x.group === s.id))]))),
     rest.length ? h('section', { class: 'card customer' }, tree.length ? h('div', { class: 'sech' }, h('h2', {}, 'Without a group'), h('span', { class: 'm' }, summary(rest))) : null, box(rest)) : null,
@@ -1849,7 +1853,7 @@ async function scanNow(id) {
 function openPalette() {
   if ($('palette') || me.setup) return;
   const dlg = h('dialog', { id: 'palette', 'aria-label': 'Search', onclick: (e) => { if (e.target === dlg) dlg.close(); }, onclose: () => { asked++; dlg.remove(); } }), all = commands();
-  let shown = [], at = 0, asked = 0, wait;
+  let shown = [], at = 0, asked = 0, wait, chosen = false, enter = null; // enter: 'wait' while the server searches, 'now' if the user already pressed Enter
   const list = h('ul', { id: 'found', role: 'listbox', 'aria-label': 'Results' }), state = h('p', { class: 'm', role: 'status' });
   const field = h('input', { type: 'text', role: 'combobox', 'aria-label': 'Search for a page, host, image, container, CVE or package', placeholder: 'Host, image, CVE, package or command', 'aria-controls': 'found', 'aria-expanded': 'true', 'aria-autocomplete': 'list', autocomplete: 'off', spellcheck: 'false', maxlength: 100 });
   const move = (n) => {
@@ -1861,33 +1865,36 @@ function openPalette() {
   const start = (x) => { dlg.close(); closeDrawer(); act(async () => x.run())(); };
   const draw = (items) => {
     shown = items;
-    list.replaceChildren(...items.map((x, i) => h('li', { id: 'found-' + i, role: 'option', onclick: () => start(x), onpointermove: () => { if (at !== i) move(i); } }, h('span', {}, x.name, x.more ? h('span', { class: 'm' }, ' ', x.more) : null), h('span', { class: 'm' }, x.kind))));
+    list.replaceChildren(...items.map((x, i) => h('li', { id: 'found-' + i, role: 'option', onclick: () => start(x), onpointermove: () => { if (at !== i) { chosen = true; move(i); } } }, h('span', {}, x.name, x.more ? h('span', { class: 'm' }, ' ', x.more) : null), h('span', { class: 'm' }, x.kind))));
     move(0);
   };
   const look = () => {
     const my = ++asked, text = field.value.trim(), words = text.toLowerCase().split(/\s+/), scan = me.admin && /^scan\s+(.+)/i.exec(text), q = scan ? scan[1] : text;
     const own = all.filter((x) => words.every((w) => `${x.name} ${x.text || ''}`.toLowerCase().includes(w))).slice(0, text ? 6 : 20);
+    chosen = false; enter = null;
     draw(own); clearTimeout(wait);
     const some = () => { state.textContent = shown.length ? '' : 'No result.'; };
     if (q.length < 2) { some(); return; }
-    state.textContent = 'Search runs.';
+    state.textContent = 'Search runs.'; enter = 'wait';
     wait = setTimeout(async () => {
       let r;
-      try { r = await api('search?' + new URLSearchParams({ q })); } catch (e) { if (my === asked) state.textContent = e.message; return; }
+      try { r = await api('search?' + new URLSearchParams({ q })); } catch (e) { if (my === asked) { state.textContent = e.message; enter = null; } return; }
       if (my !== asked) return; // The user typed more.
       const before = shown[at];
       const targets = r.targets.map((t) => scan ? { name: `Scan ${t.name} now`, more: on(t), kind: 'Action', run: () => scanNow(t.id) } : { name: t.name, more: on(t), kind: KIND[t.kind], run: () => { location.hash = '#/target/' + t.id; } });
       const others = scan ? [] : [...r.rules.map((x) => ({ name: x.id, more: cut(x.title, 80), kind: 'Finding', run: () => openRule(x.id) })), ...r.packages.map((p) => ({ name: p.name, kind: 'Package', run: () => { location.hash = link('packages', { q: p.name }); } }))];
       draw([...targets, ...others, ...own]);
-      if (at === 0 && before && !targets.length && !others.length) move(shown.indexOf(before));
+      if (before && chosen) move(shown.indexOf(before)); // The new results must not change the selection of the user.
       some();
+      const now = enter === 'now'; enter = null;
+      if (now && shown[at]) start(shown[at]);
     }, 150);
   };
   field.addEventListener('input', look);
   field.addEventListener('keydown', (e) => {
     const to = { ArrowDown: at + 1, ArrowUp: at - 1 }[e.key];
-    if (to !== undefined) { e.preventDefault(); move(to); }
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (shown[at]) start(shown[at]); }
+    if (to !== undefined) { e.preventDefault(); chosen = true; move(to); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (enter && !chosen) enter = 'now'; else if (shown[at]) start(shown[at]); } // Before the answer, the first entry can be a different one.
   });
   dlg.append(field, list, state); document.body.append(dlg);
   look(); openMenu(false); dlg.showModal(); field.focus();
@@ -1937,6 +1944,7 @@ async function render() {
   if (tab) tab.parentElement.scrollLeft = tab.offsetLeft - tab.parentElement.offsetLeft - 40;
   document.title = [...$('main').querySelectorAll('h1,.tabs a[data-page][aria-current]')].map((x) => x.textContent + ' · ').join('') + 'Bilgewatch';
   if (path !== lastPath) {
+    ruleSeq++; // Details that still load belong to the page before.
     if (!modal()) closeDrawer(); // The details beside the list belong to the page before.
     openMenu(false);
     scrollTo(0, 0);
@@ -2003,7 +2011,11 @@ async function poll() {
     lastFinished = s.last_finished; wasBusy = busy;
     const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts', 'tiles'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
     if ((changed || r.page === 'tiles') && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) { background = true; try { await render(); } finally { background = false; } }
-  } catch { $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.'))); } finally {
+  } catch {
+    $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.')));
+    // The full screen does not show the menu, and old tiles must not look like the present state.
+    if (route().page === 'tiles' && !$('offline')) $('main').prepend(h('div', { class: 'note bad', id: 'offline', role: 'alert' }, h('b', {}, 'No connection to the server. '), 'The tiles can be old.'));
+  } finally {
     clearTimeout(timer);
     if (!document.hidden) timer = setTimeout(poll, wait);
   }
@@ -2013,8 +2025,8 @@ $('drawer').addEventListener('click', (e) => { if (e.target === $('drawer') && e
 $('drawer').addEventListener('close', () => { document.body.append(toastBox); mark(); });
 $('find').addEventListener('click', openPalette);
 addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
-  if (e.key.length === 1) { listKey(e); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  if (e.key?.length === 1) { listKey(e); return; } // When a browser fills in a form, the event has no key.
   if (e.key === 'Escape') ruleSeq++; // Details that still load do not open any more.
   if (e.key !== 'Escape' || modal() || $('palette')) return;
   if ($('rail').classList.contains('open')) { openMenu(false); $('menu').focus(); } else closeDrawer();

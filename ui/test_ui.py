@@ -284,6 +284,23 @@ def test_quick_search_scans(open_page):
     expect(page.locator("#found li")).to_have_text([re.compile("^Scans")])
 
 
+def test_quick_search_does_not_start_too_early(open_page):
+    page = open_page("#/")
+    sent = []
+    page.route("**/api/scans", lambda r: (sent.append(r.request.post_data_json), r.fulfill(json={"ok": True})))
+    page.keyboard.press("Control+k")
+    page.get_by_role("combobox", name="Search for a page").fill("scan al")  # This is also a part of "Scan all targets now".
+    page.keyboard.press("Enter")
+    expect(page.locator("#toast.on")).to_have_text("The scan is in the queue.")
+    assert len(sent) == 1 and sent[0].get("target"), sent
+    page.keyboard.press("Control+k")
+    page.get_by_role("combobox", name="Search for a page").fill("inventory")
+    page.keyboard.press("ArrowDown")  # Only one entry: the selection stays also with the later results.
+    page.keyboard.press("Enter")
+    expect(page.locator("main h1")).to_have_text("Inventory")
+    page.evaluate("document.body.dispatchEvent(new Event('keydown', {bubbles: true}))")  # The browser filled in a form.
+
+
 def test_tiles(open_page):
     page = open_page("#/hosts")
     page.click('.tabs a:text-is("Overview")')
@@ -297,10 +314,36 @@ def test_tiles(open_page):
     expect(tile("mail")).to_contain_text("Late report")
     expect(tile("shop")).to_have_class("tile unknown")  # Without a report, the host must not look safe.
     expect(tile("shop")).to_contain_text("Not examined")
+    expect(tile("web1")).to_contain_text("1 target not examined")
+
+    data = page.evaluate("fetch('/api/hosts?scope=all').then((r) => r.json())")
+    next(x for x in data["items"] if x["name"] == "mail").update(silent=False)
+
+    def change(hosts):  # The host "mail" has no issue now, but something is still open.
+        data.update(hosts)
+        page.reload()
+    page.route("**/api/hosts?*", lambda route: route.fulfill(json=data))
+    page.route("**/api/issues?*", lambda route: route.fulfill(json=[]))
+    change({"unchecked": [], "findings": []})
+    expect(tile("mail")).to_have_class("tile good")
+    change({"unchecked": [], "findings": [{"host_id": 2, "urgent": 2}]})
+    expect(tile("mail")).to_have_class("tile ")
+    change({"unchecked": [{"host_id": 2, "n": 3}], "findings": []})
+    expect(tile("mail")).to_have_class("tile unknown")
+    expect(tile("mail")).to_contain_text("3 targets not examined")
+    page.unroute_all(behavior="wait")
+    page.reload()
+    expect(tile("web1")).to_have_class("tile k4")
     tile("web1").focus()
-    page.evaluate("dispatchEvent(new Event('visibilitychange'))")  # The live update
-    page.wait_for_timeout(500)
+    page.evaluate("document.querySelector('main .tile').id = 'old'; dispatchEvent(new Event('visibilitychange'))")  # The live update
+    expect(page.locator("#old")).to_have_count(0)
     expect(tile("web1")).to_be_focused()
+    page.route("**/api/status*", lambda route: route.fulfill(status=200, content_type="text/html", body=""))
+    page.evaluate("dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("main #offline")).to_contain_text("No connection to the server.")
+    page.unroute_all(behavior="wait")
+    page.evaluate("dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("main #offline")).to_have_count(0)
     page.get_by_role("button", name="Office").click()
     expect(page.locator(".tile")).to_have_count(1)
     expect(page.locator(".note.filter")).to_contain_text("Customer A / Office")
@@ -1509,9 +1552,51 @@ def test_keys_for_findings(open_page):
         expect(page.locator("dialog[open]")).to_have_count(0)
 
 
+def test_details_that_load_slowly(open_page):
+    page = open_page("#/findings")
+    name = lambda i: page.locator("main tbody tr").nth(i).locator("[data-rule]").inner_text()
+    panel, second, wait = page.locator("dialog[open] h1"), name(1), []
+    page.keyboard.press("j")
+    expect(panel).to_have_text(name(0))
+    page.route(f"**/api/rules/{second}", lambda route: wait.append(route))
+    page.keyboard.press("j")
+    page.keyboard.press("e")  # The form of the first finding must not open for the second one.
+    expect(page.locator("dialog textarea")).not_to_be_focused()
+    while not wait:
+        page.wait_for_timeout(20)
+    page.keyboard.press("Escape")
+    page.click('#nav a[data-page="issues"]')
+    expect(page.locator("main h1")).to_have_text("Issues")
+    wait[0].continue_()
+    page.wait_for_timeout(300)
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def test_package_outside_of_the_scope(open_page):
+    page = open_page("#/packages?q=openssl", scope="in_use")
+    page.route("**/api/packages?*", lambda route: route.fulfill(json={"items": [], "total": 0}) if "scope=in_use" in route.request.url else route.continue_())
+    page.reload()
+    expect(page.locator("main")).to_contain_text("No package of the targets in use agrees")
+    page.click('main button:has-text("Show all targets")')
+    expect(page.locator("main tbody tr").first).to_contain_text("openssl")
+
+
 def test_accept_selected_findings(open_page):
     with server() as own:
         page = open_page("#/target/2?tab=findings&sort=rule&dir=asc", at=own)
+        # An exception for a selected finding must not block the selection.
+        page.get_by_label("Select CVE-2026-0008").check()
+        page.locator('main [data-rule^="CVE-2026-0008"]').click()
+        expect(page.locator("dialog[open] h1")).to_have_text("CVE-2026-0008")
+        page.keyboard.press("e")
+        page.locator("dialog textarea").fill("One.")
+        page.click('dialog button:has-text("Add exception")')
+        expect(page.locator('main [data-rule^="CVE-2026-0008"]')).to_have_count(0)
+        page.get_by_label("Select CVE-2026-0012").check()
+        page.click('main button:has-text("Accept 2 selected")')
+        page.get_by_label("Reason").fill("Two.")
+        page.click('dialog button:has-text("Add exceptions")')
+        expect(page.locator("#toast.on")).to_have_text("1 exception added.")
         button = page.locator('main button:has-text("selected")')
         expect(button).to_be_hidden()
         page.get_by_label("Select CVE-2026-0002").check()

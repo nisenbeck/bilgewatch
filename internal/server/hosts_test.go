@@ -645,3 +645,16 @@ func TestHostWithoutPackages(t *testing.T) {
 		t.Error("the local server lost its packages, but there is no message")
 	}
 }
+
+// The tiles show these numbers. A host with a target that nobody examined must not look safe.
+func TestUncheckedTargets(t *testing.T) {
+	a, h := testApp(t)
+	if _, err := a.db.Exec(`DELETE FROM targets; INSERT INTO targets(kind,name,host_id,in_use,enabled,present,first_seen,last_seen,last_scan_at,last_error,warning) VALUES
+		('host','good',1,1,1,1,1,1,1,'',''),('image','new',1,1,1,1,1,1,0,'',''),('image','failed',1,1,1,1,1,1,1,'x',''),('image','partly',1,1,1,1,1,1,1,'','x'),
+		('image','excluded',1,1,0,1,1,1,0,'',''),('image','gone',1,1,1,0,1,1,0,'',''),('image','unused',1,0,1,1,1,1,0,'',''),('host','excluded',2,1,0,1,1,1,1,'','')`); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(h, "GET", "/api/hosts?scope=in_use", ""); !strings.Contains(w.Body.String(), `"unchecked":[{"host_id":1,"n":3},{"host_id":2,"n":1}]`) {
+		t.Error(w.Code, w.Body)
+	}
+}

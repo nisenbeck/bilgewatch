@@ -40,7 +40,10 @@ func filter(q url.Values) (string, []any, error) {
 		if q.Get("state") == "resolved" {
 			field = "f.resolved_at"
 		}
-		w += " AND f.ignore_id=0 AND " + field + ">=? AND " + field + "<?"
+		if q.Get("state") != "ignored" { // The chart does not count accepted findings.
+			w += " AND f.ignore_id=0"
+		}
+		w += " AND " + field + ">=? AND " + field + "<?"
 		args = append(args, d.Unix(), d.AddDate(0, 0, 1).Unix())
 	}
 	w += viewSQL(q)

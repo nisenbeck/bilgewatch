@@ -88,7 +88,7 @@ func TestChangesOfADay(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := func(back int) string { return now.AddDate(0, 0, -back).Format("2006-01-02") }
-	for q, want := range map[string]string{"came&day=" + day(3): "end start", "came&day=" + day(2): "late", "resolved&day=" + day(3): "early", "resolved&day=" + day(1): "end", "open&day=" + day(3): "start"} {
+	for q, want := range map[string]string{"came&day=" + day(3): "end start", "came&day=" + day(2): "late", "resolved&day=" + day(3): "early", "resolved&day=" + day(1): "end", "open&day=" + day(3): "start", "ignored&day=" + day(3): "accepted"} {
 		w := call(h, "GET", "/api/findings?sort=pkg&target=900&state="+q, "")
 		var r struct{ Items []struct{ Pkg string } }
 		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
@@ -121,8 +121,12 @@ func TestSelectedFindings(t *testing.T) {
 			t.Error(id[:1], w.Code)
 		}
 	}
-	if w := call(h, "POST", "/api/ignores", `{"filter":"target=900&id=1,3","number":2,"reason":"x","days":30}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"added":2`) {
+	if w := call(h, "POST", "/api/ignores", `{"filter":"target=900&id=1,3,77","number":3,"reason":"x","days":30}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"added":2`) {
 		t.Fatal(w.Code, w.Body)
+	}
+	var log string
+	if err := a.db.QueryRow("SELECT detail FROM audit ORDER BY id DESC").Scan(&log); err != nil || !strings.HasPrefix(log, "2 selected findings: CVE-1 a for a, CVE-1 c for a, ") {
+		t.Error("the audit log does not name the findings:", log, err)
 	}
 	if l, err := rows(a.db, "SELECT pkg FROM findings WHERE ignore_id=0"); err != nil || len(l) != 1 || l[0]["pkg"] != "b" {
 		t.Error("the wrong findings are accepted:", l, err)

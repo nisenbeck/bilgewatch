@@ -82,9 +82,9 @@ Groups and tags only sort and filter. Each user of Bilgewatch sees all hosts, so
 
 ### Overview of the hosts
 
-The tab "Overview" of the page Hosts shows one tile for each server, below its group. The colour is the worst [issue](#issues) of the server with its images and containers. A server without an issue is green. If Bilgewatch cannot examine a server without an issue, or if its report is late, the tile has a striped line. Click a group to see only this group.
+The tab "Overview" of the page Hosts shows one tile for each server, below its group. The colour is the worst [issue](#issues) of the server with its images and containers. A server without an issue is green. It is grey if it has findings of the type "Act now" that are not a part of an issue. If Bilgewatch cannot examine a server without an issue, or one of its images or containers, or if its report is late, the tile has a striped line. Click a group to see only this group.
 
-The page updates itself, and it has a button for the full screen. It does not keep the session, so a screen on a wall needs a new login after 12 hours without a click.
+The page updates itself, and it has a button for the full screen. It shows the time of the last update, and a message if it has no connection. It does not keep the session, so a screen on a wall needs a new login after 12 hours without a click.
 
 ### Rate a host
 
