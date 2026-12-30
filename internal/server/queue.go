@@ -247,6 +247,28 @@ func (a *App) endClaim(id int64) {
 	delete(a.cancels, id)
 }
 
+const tryAgain = 5 * time.Second
+
+// endScan tries until the database accepts the state. A scan that stays "running" would block its target and all images
+// from a registry until the next start of the program.
+func (a *App) endScan(ctx context.Context, id, target int64, status, msg string) {
+	for {
+		_, err := a.db.Exec("UPDATE scans SET status=?,finished_at=?,error=? WHERE id=?", status, common.Now(), msg, id)
+		if err == nil && status == "failed" {
+			_, err = a.db.Exec("UPDATE targets SET last_error=? WHERE id=?", msg, target)
+		}
+		if err == nil {
+			return
+		}
+		log.Printf("scan %d: the database does not accept the result: %v", id, err)
+		select {
+		case <-ctx.Done():
+			return // recoverScans puts the scan back into the queue.
+		case <-time.After(tryAgain):
+		}
+	}
+}
+
 // runNext does the next scan. It returns false if there is no work.
 func (a *App) runNext(ctx context.Context) bool {
 	sctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
@@ -274,10 +296,7 @@ func (a *App) runNext(ctx context.Context) bool {
 			status, msg = "canceled", "The container does not exist anymore." // For example "docker run --rm".
 		}
 		log.Printf("scan %s %q %s: %q", t.Kind, t.Name, status, msg)
-		a.db.Exec("UPDATE scans SET status=?,finished_at=?,error=? WHERE id=?", status, common.Now(), msg, id)
-		if status == "failed" {
-			a.db.Exec("UPDATE targets SET last_error=? WHERE id=?", msg, t.ID)
-		}
+		a.endScan(ctx, id, t.ID, status, msg)
 		return true
 	}
 	log.Printf("scan %s %q done in %s", t.Kind, t.Name, time.Since(start).Round(time.Second))

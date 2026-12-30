@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,16 +19,16 @@ import (
 func TestJoinServices(t *testing.T) {
 	all, local := netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("127.0.0.1")
 	groups := map[uint64]string{1: "system.slice/ssh.service", 2: "user.slice/user-1000.slice/session-3.scope", 3: "system.slice/docker.service",
-		4: "system.slice/docker-0123456789ab.scope", 5: "system.slice/system-postgresql.slice/postgresql@16-main.service", 6: "machine.slice/libpod-1.scope"}
+		4: "system.slice/docker-" + strings.Repeat("0a", 32) + ".scope", 5: "system.slice/system-postgresql.slice/postgresql@16-main.service", 6: "machine.slice/libpod-1.scope", 7: "system.slice/docker-registry.service"}
 	got := joinServices([]socket{
 		{"tcp", 22, all, 1}, {"tcp", 22, netip.MustParseAddr("::1"), 1}, // One service with two addresses
 		{"tcp", 8000, all, 2}, {"tcp", 40001, local, 2}, // Programs of a user
 		{"tcp", 443, all, 3}, {"tcp", 2375, all, 3}, // A port of a container, and Docker itself
 		{"tcp", 9100, all, 4}, {"tcp", 9101, local, 4}, {"tcp", 9200, all, 6},
-		{"tcp", 5432, local, 5}, {"udp", 40000, all, 1}, {"udp", 53, netip.MustParseAddr("192.0.2.1"), 99},
+		{"tcp", 5432, local, 5}, {"udp", 40000, all, 1}, {"udp", 53, netip.MustParseAddr("192.0.2.1"), 99}, {"tcp", 5000, local, 7}, // The name is only similar to Docker.
 	}, groups)
-	want := []Service{{"tcp", 22, true, "ssh.service", ""}, {"udp", 53, true, "", ""}, {"tcp", 2375, true, "docker.service", ""}, {"tcp", 8000, true, "", ""},
-		{"tcp", 9100, true, inContainer, ""}, {"tcp", 9200, true, inContainer, ""}, {"tcp", 5432, false, "postgresql@16-main.service", ""}}
+	want := []Service{{"tcp", 22, true, "ssh.service", ""}, {"tcp", 2375, true, "docker.service", ""}, {"tcp", 9100, true, inContainer, ""}, {"tcp", 9200, true, inContainer, ""},
+		{"tcp", 5000, false, "docker-registry.service", ""}, {"tcp", 5432, false, "postgresql@16-main.service", ""}, {"udp", 53, true, "", ""}, {"tcp", 8000, true, "", ""}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
@@ -37,6 +38,33 @@ func TestJoinServices(t *testing.T) {
 	}
 	if got := joinServices(append(many, socket{"tcp", 60000, all, 1}), groups); len(got) != maxServices || got[0].Port != 60000 {
 		t.Error("the open port must stay:", len(got), got[0])
+	}
+}
+
+// A user without rights can open many ports. The report must still have the services of the system.
+func TestManyPortsOfAUser(t *testing.T) {
+	socks := []socket{{"tcp", 3306, netip.MustParseAddr("127.0.0.1"), 2}}
+	for i := range 700 {
+		socks = append(socks, socket{"tcp", i + 1024, netip.MustParseAddr("0.0.0.0"), 1})
+	}
+	got := joinServices(socks, map[uint64]string{1: "user.slice/user-1000.slice/session-3.scope", 2: "system.slice/mariadb.service"})
+	if len(got) != maxServices || !slices.ContainsFunc(got, func(s Service) bool { return s.Unit == "mariadb.service" }) {
+		t.Error("the service is not in the report:", len(got))
+	}
+}
+
+// If the kernel cannot examine a protocol, it sends an empty list with an error number at the end.
+func TestKernelWithoutProtocol(t *testing.T) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 4)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer syscall.Close(fd)
+	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := askKernel(fd, syscall.AF_INET, 253, 1<<10); err == nil {
+		t.Error("an error looks like a server without open ports:", l)
 	}
 }
 

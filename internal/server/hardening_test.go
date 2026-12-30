@@ -60,6 +60,18 @@ func TestHardening(t *testing.T) {
 	if open, _ := save(&agent.Hardening{SSH: []agent.Setting{password}, Kernel: []agent.Setting{}}); open != "HST-001:PasswordAuthentication:1" {
 		t.Error(open)
 	}
+	// The setting was in a file that the agent must not read anymore.
+	password.File = "/etc/ssh/sshd_config.d/x.conf"
+	save(&agent.Hardening{SSH: []agent.Setting{password}, Kernel: []agent.Setting{}})
+	if open, _ := save(&agent.Hardening{SSH: []agent.Setting{}, Kernel: []agent.Setting{}, Unread: []string{password.File}}); open != "HST-001:PasswordAuthentication:1" {
+		t.Error("a finding is closed, but nobody examined it:", open)
+	}
+	if open, _ := save(&agent.Hardening{SSH: []agent.Setting{}, Kernel: []agent.Setting{}, Unread: []string{"/etc/ssh/sshd_config.d"}}); open != "HST-001:PasswordAuthentication:1" {
+		t.Error("a finding is closed, but nobody examined it:", open)
+	}
+	if open, _ := save(&agent.Hardening{SSH: []agent.Setting{}, Kernel: []agent.Setting{}, Unread: []string{"/etc/ssh/other.conf"}}); open != "" {
+		t.Error(open)
+	}
 	// The agent can be newer than the server, and a list can have a rule of the other check.
 	if open, note := save(&agent.Hardening{SSH: []agent.Setting{kernel, {Rule: "HST-900", Name: "x", Value: "1"}}, Kernel: []agent.Setting{}}); open != "" || !strings.Contains(note, "newest version") {
 		t.Error(open, note)
@@ -203,6 +215,14 @@ func TestRestartFindings(t *testing.T) {
 	old := &agent.Restarts{Old: []agent.OldService{{Unit: "cron.service", Packages: []string{"libc6"}}}, Unknown: []string{"own.service"}}
 	if on := n.addRestarts(old); len(on) != 1 || len(n.Findings) != 1 || n.Findings[0].Pkg != "cron.service" || !strings.Contains(n.Findings[0].Message, "libc6") || !strings.Contains(n.Note, "\n- own.service") {
 		t.Error(on, n.Findings, n.Note)
+	}
+	first := func(f Finding) bool { return f.Class == "compromise" }
+	n = Normalized{Rules: map[string]Rule{}, keep: first}
+	n.addRestarts(old)
+	for f, want := range map[*Finding]bool{{Class: "hardening", Rule: "HST-007", Pkg: "own.service"}: true, {Class: "hardening", Rule: "HST-007", Pkg: "good.service"}: false, {Class: "compromise"}: true, {Class: "vuln"}: false} {
+		if n.keep(*f) != want {
+			t.Errorf("keep %+v: %v", f, !want)
+		}
 	}
 	seen := map[string]bool{}
 	for _, r := range []*agent.Restarts{nil, {}, old} {

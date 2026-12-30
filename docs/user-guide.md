@@ -127,7 +127,7 @@ The page of an image shows its findings, packages, layers with their build comma
 
 ## Reports and export
 
-The button "Report" on the dashboard makes a summary for one host, one project or all targets. You can print it or save it as PDF. The page Findings has a CSV export.
+The button "Report" on the dashboard makes a summary for one host, one project or all targets. With the filter in the menu, it can also be for a group or for the hosts with a tag. You can print it or save it as PDF. The page Findings has a CSV export.
 
 ## Exceptions
 

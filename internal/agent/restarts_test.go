@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -74,11 +77,11 @@ func TestRestarts(t *testing.T) {
 		if err != nil || r.check() != nil {
 			t.Fatal(err, r.check())
 		}
-		return fmt.Sprint(r.Old, r.Unknown)
+		return fmt.Sprint(r.Old, " ", r.Unknown)
 	}
 	old("info/a.list", "info/libb1:amd64.list", "info/python3.list")
 	const unknown = " [broken.service gone.service shell.service]"
-	if got := show(findRestarts(root, starts)); got != "[]"+unknown {
+	if got := show(findRestarts(root, starts)); got != "[] []" { // There was no update since the start.
 		t.Error(got)
 	}
 	// An update of a library is important for each program that needs it, also through a different library.
@@ -119,6 +122,59 @@ func TestRestarts(t *testing.T) {
 	if g.State.RestartsAt = time.Now().Add(-maxAge - time.Hour).Unix(); g.restarts() != nil {
 		t.Error("the last result is too old")
 	}
+}
+
+func TestProgramOfAService(t *testing.T) {
+	root, start := t.TempDir(), time.Now().Add(-10*time.Hour)
+	const lib = "usr/lib/x86_64-linux-gnu/"
+	large := []byte(smallELF("liba.so.1"))
+	binary.LittleEndian.PutUint64(large[binary.LittleEndian.Uint64(large[40:])+64+32:], 3<<30) // The size of the table with the names
+	units := map[string]string{
+		"python.service": "ExecStart=/usr/bin/tool", "postgresql@.service": "Type=forking\nExecStart=-/usr/bin/pg_ctlcluster --skip-systemctl-redirect %i start",
+		"env.service": "ExecStart=/usr/bin/env a", "forks.service": "Type=forking\nExecStart=/usr/bin/tool", "large.service": "ExecStart=/usr/bin/large",
+		"names.service": "ExecStart=/usr/bin/names", "partly.service": "ExecStart=/usr/bin/partly", "pipe.service": "ExecStart=/usr/bin/pipe",
+	}
+	files := map[string]string{
+		lib + "liba.so.1": smallELF(), "usr/bin/python3.13": smallELF("liba.so.1"), "usr/bin/tool": "#!/usr/bin/python3\n", "usr/bin/env": smallELF(),
+		"usr/lib/postgresql/16/bin/postgres": smallELF("liba.so.1"), "usr/bin/pg_ctlcluster": "#!/usr/bin/perl\n", "usr/bin/perl": smallELF(),
+		"usr/bin/large": string(large), "usr/bin/names": smallELF(strings.Fields(strings.Repeat("liba.so.1 ", maxNeeds+1))...), "usr/bin/partly": smallELF("gone.so.1"),
+		"var/lib/dpkg/info/liba1:amd64.list": "/" + lib + "liba.so.1\n", "var/lib/dpkg/info/python3.13-minimal.list": "/usr/bin/python3.13\n", "var/lib/dpkg/info/perl-base.list": "/usr/bin/perl\n",
+	}
+	starts := map[string]time.Time{}
+	for u, text := range units {
+		files["usr/lib/systemd/system/"+u] = "[Service]\n" + text + "\n"
+		starts[strings.Replace(u, "@", "@16-main", 1)] = start
+	}
+	writeFiles(t, root, files)
+	if err := errors.Join(os.Symlink("python3.13", filepath.Join(root, "usr/bin/python3")), syscall.Mkfifo(filepath.Join(root, "usr/bin/pipe"), 0o600), os.Truncate(filepath.Join(root, "usr/bin/large"), 4<<30)); err != nil {
+		t.Fatal(err)
+	}
+	find := func(want string) {
+		t.Helper()
+		got := make(chan string, 1)
+		go func() {
+			r, err := findRestarts(root, starts)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			got <- fmt.Sprint(r.Old, " ", r.Unknown)
+		}()
+		select {
+		case s := <-got:
+			if s != want {
+				t.Errorf("got  %s\nwant %s", s, want)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a file of a service blocks the agent")
+		}
+	}
+	find("[{postgresql@16-main.service [liba1]} {python.service [liba1 python3.13-minimal]}] [env.service forks.service large.service names.service partly.service pipe.service]")
+	// After the last update, each start uses the new version, also if the program is not known.
+	for u := range starts {
+		starts[u] = time.Now().Add(time.Minute)
+	}
+	find("[] []")
 }
 
 func TestRestartsReport(t *testing.T) {

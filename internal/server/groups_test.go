@@ -67,7 +67,7 @@ func TestGroups(t *testing.T) {
 	}
 	for _, x := range []struct{ got, want string }{
 		{names(""), "a b main"}, {names("0"), "main"}, {names("1"), "a"}, {names("g1"), "a b"}, {names("g3"), "a"}, {names("g4"), "main"}, {names("g5"), ""}, {names("g99"), ""},
-		{names("", tag("extranet")), "a b"}, {names("", tag("extranet"), tag("web server")), "a"}, {names("g2", tag("intranet")), ""}, {names("g1) OR (1=1"), "a b main"},
+		{names("", tag("extranet")), "a b"}, {names("", tag("extranet"), tag("web server")), "a"}, {names("g2", tag("intranet")), ""}, {names("g1) OR (1=1"), ""}, {names("x"), ""}, {names("1,2"), ""},
 	} {
 		if x.got != x.want {
 			t.Errorf("%q, want %q", x.got, x.want)

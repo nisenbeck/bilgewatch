@@ -998,7 +998,9 @@ def test_restore_command(open_page):
 
 def test_invalid_image_name(open_page):
     page = open_page("#/inventory")
-    page.fill("input[list=tags]", "Not Valid!")
+    # The suggestions work only if the ID of the list is not used in a different place.
+    assert page.evaluate("document.querySelector('input[aria-label=\"Registry image\"]').list !== null")
+    page.get_by_label("Registry image").fill("Not Valid!")
     page.keyboard.press("Enter")
     expect(page.locator("#toast.on")).to_contain_text("not a valid image reference")
     # The browser writes each answer with status 400 to the console.
@@ -1243,7 +1245,7 @@ def test_host_filter_is_visible(open_page):
     page = open_page("#/")
     expect(page.locator(".note.filter")).to_have_count(0)
     page.locator("#host select").select_option(label="web1")
-    for path in ["#/", "#/map", "#/findings", "#/packages", "#/inventory", "#/updates"]:
+    for path in ["#/", "#/map", "#/findings", "#/packages", "#/inventory", "#/updates", "#/exceptions"]:
         page.evaluate("(p) => { location.hash = p; }", path)
         expect(page.locator(".note.filter")).to_contain_text("only web1")
     page.evaluate("location.hash = '#/target/2'")
@@ -1326,6 +1328,20 @@ def test_services_of_a_host(open_page):
     expect(page.locator("main table")).to_have_count(0)
 
 
+def test_old_list_of_services(open_page):
+    page = open_page("#/hosts")
+
+    def old(route):
+        body = route.fetch().json()
+        body["services_at"] = int(time.time()) - 3 * 86400
+        route.fulfill(json=body)
+
+    page.route("**/api/targets/1", old)
+    page.goto(page.url.split("#")[0] + "#/target/1?tab=services")
+    expect(page.locator("main .note")).to_contain_text("This is the last list, from 3 d ago. Use the current Compose file")
+    expect(page.locator("main tbody tr")).to_have_count(4)
+
+
 def test_settings_of_a_host(open_page):
     page = open_page("#/target/1")
     page.get_by_role("link", name="3 problems with the settings and services").click()
@@ -1372,7 +1388,9 @@ def test_issue_of_the_login(open_page):
         expect(panel.locator(".route.open li")).to_have_text([re.compile("Network"), "SSHservice on 22/tcp", re.compile("host$")])
         expect(panel).to_contain_text("accepts passwords")
         panel.get_by_role("link", name="1 setting of SSH").click()
-        page.wait_for_selector("main .pager")
+        # The other settings of the host are not a reason for this issue.
+        expect(page.locator("main tbody tr")).to_have_count(1)
+        expect(page.locator("main tbody tr")).to_contain_text("HST-001")
     finally:
         rate("")
 

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -91,6 +90,12 @@ func (n *Normalized) addHardening(h *agent.Hardening) (on []string) {
 			text = "Bilgewatch did not examine the settings of SSH, because the agent must not read these files. If they contain no secrets, permit all users to read them with \"chmod 644\"."
 		}
 		n.addNote(text + itemList(h.Unread, 20))
+		n.keepAlso(func(f Finding) bool {
+			return hardeningSource(f.Rule) == "ssh" && slices.ContainsFunc(h.Unread, func(file string) bool {
+				_, from, _ := strings.Cut(f.Message, fromFile)
+				return strings.HasPrefix(from, file+".") || strings.HasPrefix(from, file+"/") // It can be a folder.
+			})
+		})
 	}
 	if unknown {
 		n.addNote("The agent found a setting that this version of Bilgewatch does not know. Install the newest version.")
@@ -157,15 +162,24 @@ func (n *Normalized) addRestarts(r *agent.Restarts) (on []string) {
 	}
 	if len(r.Unknown) > 0 {
 		n.addNote("Bilgewatch does not know the programs of these services, so it did not examine if they need a restart after an update." + itemList(r.Unknown, 20))
+		n.keepAlso(func(f Finding) bool { return f.Rule == "HST-007" && slices.Contains(r.Unknown, f.Pkg) })
 	}
 	return []string{"restarts"}
 }
+
+// keepAlso adds findings that stay open, because their check did not examine all things.
+func (n *Normalized) keepAlso(keep func(Finding) bool) {
+	first := n.keep
+	n.keep = func(f Finding) bool { return f.Class == "hardening" && keep(f) || first != nil && first(f) }
+}
+
+const fromFile = ", from the file "
 
 func settingText(s agent.Setting) string {
 	if t, ok := kernelTexts[s.Name]; ok {
 		return fmt.Sprintf("%s has the value %s. %s", s.Name, s.Value, t)
 	}
-	text := fmt.Sprintf("%s has the value %q, from the file %s.", s.Name, s.Value, cmp.Or(s.File, "?"))
+	text := fmt.Sprintf("%s has the value %q%s%s.", s.Name, s.Value, fromFile, s.File)
 	if s.File == "" {
 		text = fmt.Sprintf("%s has the value %q. This is the default of SSH, because no file sets it.", s.Name, s.Value)
 	}

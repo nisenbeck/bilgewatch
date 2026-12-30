@@ -55,7 +55,8 @@ func (a *App) getTarget(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	out := map[string]any{"target": t, "products": products}
 	if t["kind"] == "host" {
-		out["services"] = a.readUpdates(t["host_id"].(int64)).Services // null: not examined
+		u := a.readUpdates(t["host_id"].(int64))
+		out["services"], out["services_at"] = u.Services, u.ServicesAt // null: not examined
 	}
 	if out["reach"], err = a.containersOf("t.id=?", id); err != nil {
 		return nil, err

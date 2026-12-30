@@ -38,7 +38,7 @@ The proxy also reads the settings of the SSH server in `/etc/ssh`. It gives only
 
 Only a program in the network of the server can see its ports. For this reason, `host-ports` uses the network of the server. This service has no other task, no capabilities and no data of Bilgewatch. It opens no port. It asks the kernel for the ports and gives only the number, the protocol, the service of systemd, and if other computers can connect. The local agent gets this list through a socket in a volume. An attacker in `host-ports` could connect to the local services of the server. But `host-ports` reads no data from strangers, except the names of the services.
 
-To turn this check off, remove the service from the Compose file. The host then shows that its services are not examined.
+To turn this check off, remove the service from the Compose file. The host then shows that its services are not examined. If there is a list from an earlier check, the host continues to show it with its age, and its issues stay.
 
 ### Scanners
 

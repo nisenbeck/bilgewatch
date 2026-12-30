@@ -72,14 +72,14 @@ func (a *App) save(scanID int64, t target, rep *scan.Report, n Normalized, on, o
 		f            Finding
 	}
 	existing := map[string]old{}
-	rs, err := tx.Query("SELECT id,fp,resolved_at,class,eco,rule,pkg,location FROM findings WHERE target_id=?", t.ID)
+	rs, err := tx.Query("SELECT id,fp,resolved_at,class,eco,rule,pkg,location,CASE WHEN class='hardening' THEN message ELSE '' END FROM findings WHERE target_id=?", t.ID)
 	if err != nil {
 		return err
 	}
 	for rs.Next() {
 		var o old
 		var fp string
-		if err := rs.Scan(&o.id, &fp, &o.resolved, &o.f.Class, &o.f.Eco, &o.f.Rule, &o.f.Pkg, &o.f.Location); err != nil {
+		if err := rs.Scan(&o.id, &fp, &o.resolved, &o.f.Class, &o.f.Eco, &o.f.Rule, &o.f.Pkg, &o.f.Location, &o.f.Message); err != nil {
 			rs.Close()
 			return err
 		}

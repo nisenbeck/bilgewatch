@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"bilgewatch/internal/common"
@@ -24,8 +25,11 @@ import (
 const (
 	unitLinks   = "run/systemd/units"
 	maxRestarts = 300
-	maxPackages = 20 // For one service
-	maxLibs     = 2000
+	maxPackages = 20   // For one service
+	maxLibs     = 5000 // Also names that do not exist
+	maxNeeds    = 500
+	maxDynamic  = 1 << 20
+	maxELFRead  = 16 << 20
 
 	restartCheck = 10 * time.Minute
 )
@@ -42,8 +46,8 @@ type OldService struct {
 
 var (
 	unitSetting = regexp.MustCompile(`^\s*(ExecStart|Type)\s*=\s*(.*?)\s*$`)
-	// The service can be a different program that the shell starts.
-	shell       = regexp.MustCompile(`^(ba|da|)sh$`)
+	// The service is a different program that these programs start.
+	starter     = regexp.MustCompile(`^((ba|da|)sh|env|nice|ionice|chrt|taskset|numactl|setpriv|setsid|runuser|su|sudo|flock|timeout|stdbuf|chroot|unshare|nsenter|start-stop-daemon|systemd-run|systemd-inhibit)$`)
 	unitFolders = []string{"etc/systemd/system", "run/systemd/system", "run/systemd/generator", "run/systemd/generator.late", "usr/local/lib/systemd/system", "usr/lib/systemd/system", "lib/systemd/system"}
 )
 
@@ -89,8 +93,8 @@ func unitStarts(root string) (map[string]time.Time, error) {
 	return out, nil
 }
 
-// unitProgram returns the program of a service. once is true if the program does its task and ends.
-func unitProgram(root, unit string) (program string, once bool) {
+// unitProgram returns the program of a service. kind is the type of the service.
+func unitProgram(root, unit string) (program, kind string) {
 	names := []string{unit}
 	if name, _, ok := strings.Cut(unit, "@"); ok {
 		names = append(names, name+"@.service")
@@ -106,7 +110,10 @@ func unitProgram(root, unit string) (program string, once bool) {
 		}
 	}
 	if len(files) == 0 {
-		return "", false
+		return "", ""
+	}
+	if m := postgresql.FindStringSubmatch(unit); m != nil { // Its unit starts a script.
+		return "/usr/lib/postgresql/" + m[1] + "/bin/postgres", ""
 	}
 	for _, n := range names {
 		for _, d := range unitFolders {
@@ -122,7 +129,7 @@ func unitProgram(root, unit string) (program string, once bool) {
 			return string(b)
 		}) {
 			if m := unitSetting.FindStringSubmatch(l); m != nil && m[1] == "Type" {
-				once = m[2] == "oneshot"
+				kind = m[2]
 			} else if m != nil { // An empty value removes the earlier one.
 				program, _, _ = strings.Cut(strings.TrimLeft(m[2], "-@:+!|"), " ")
 			}
@@ -130,9 +137,9 @@ func unitProgram(root, unit string) (program string, once bool) {
 	}
 	program = strings.Trim(program, `"'`)
 	if !readable || strings.ContainsAny(program, "%$") {
-		return "", once
+		return "", kind
 	}
-	return program, once
+	return program, kind
 }
 
 // inUsr gives one name to a file: /bin, /sbin and /lib are links to the folders in /usr.
@@ -158,8 +165,8 @@ type libraries struct {
 	seen map[string]*elfFile // nil: not a program or a library
 }
 
-// place returns the path to open a file. In the container, a link such as /bin/x would lead to the files of the container.
-func (l *libraries) place(name string) string {
+// real follows the links of a file. In the container, a link such as /bin/x would lead to the files of the container.
+func (l *libraries) real(name string) string {
 	for range 10 {
 		to, err := os.Readlink(filepath.Join(l.root, name))
 		if err != nil {
@@ -170,7 +177,34 @@ func (l *libraries) place(name string) string {
 		}
 		name = inUsr(to)
 	}
-	return filepath.Join(l.root, name)
+	return name
+}
+
+// openFile opens only a regular file. The program of a service can belong to a user, and a pipe would block the agent.
+func (l *libraries) openFile(name string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(l.root, l.real(name)), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("not a regular file")
+	}
+	return f, nil
+}
+
+// limitedFile stops a file that wants to fill the memory. A usual file needs much less, because the code does not read
+// the program itself.
+type limitedFile struct {
+	f    *os.File
+	left int
+}
+
+func (r *limitedFile) ReadAt(b []byte, at int64) (int, error) {
+	if r.left -= len(b); r.left < 0 {
+		return 0, errors.New("the file is too large")
+	}
+	return r.f.ReadAt(b, at)
 }
 
 // open reads which libraries a file needs. A damaged file must not stop the agent.
@@ -184,61 +218,113 @@ func (l *libraries) open(name string) (lib *elfFile) {
 			lib = nil
 		}
 	}()
-	st, err := os.Stat(l.place(name))
-	if err != nil || !st.Mode().IsRegular() {
-		return nil
-	}
-	f, err := elf.Open(l.place(name))
+	file, err := l.openFile(name)
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer file.Close()
+	f, err := elf.NewFile(&limitedFile{file, maxELFRead})
+	if err != nil {
+		return nil
+	}
 	lib = &elfFile{class: f.Class, machine: f.Machine}
-	lib.needs, _ = f.ImportedLibraries() // A static program has none.
-	for _, tag := range []elf.DynTag{elf.DT_RUNPATH, elf.DT_RPATH} {
-		v, _ := f.DynString(tag)
-		for _, p := range v {
-			for _, d := range strings.Split(p, ":") {
-				d = strings.NewReplacer("$ORIGIN", path.Dir(name), "${ORIGIN}", path.Dir(name)).Replace(d)
-				if path.IsAbs(d) {
-					lib.dirs = append(lib.dirs, d)
-				}
-			}
-		}
+	if !lib.read(f, path.Dir(name)) {
+		return nil
 	}
 	l.seen[name] = lib
 	return lib
 }
 
+// read is in place of the functions of debug/elf. These make a copy of a name for each entry, without a limit.
+func (x *elfFile) read(f *elf.File, dir string) bool {
+	dyn := f.SectionByType(elf.SHT_DYNAMIC)
+	if dyn == nil {
+		return true // A static program needs no library.
+	}
+	if dyn.Size > maxDynamic || int(dyn.Link) >= len(f.Sections) {
+		return false
+	}
+	b, err := dyn.Data()
+	if err != nil {
+		return false
+	}
+	names, size := f.Sections[dyn.Link], 8
+	if f.Class == elf.ELFCLASS64 {
+		size = 16
+	}
+	for ; len(b) >= size; b = b[size:] {
+		tag, at := uint64(0), uint64(0)
+		if size == 16 {
+			tag, at = f.ByteOrder.Uint64(b), f.ByteOrder.Uint64(b[8:])
+		} else {
+			tag, at = uint64(f.ByteOrder.Uint32(b)), uint64(f.ByteOrder.Uint32(b[4:]))
+		}
+		t := elf.DynTag(tag)
+		if tag == uint64(elf.DT_NULL) {
+			break
+		}
+		if t != elf.DT_NEEDED && t != elf.DT_RUNPATH && t != elf.DT_RPATH {
+			continue
+		}
+		text := make([]byte, min(4096, names.Size-min(at, names.Size)))
+		if _, err := names.ReadAt(text, int64(at)); err != nil {
+			return false
+		}
+		value, _, ok := strings.Cut(string(text), "\x00")
+		if !ok {
+			return false
+		}
+		if t == elf.DT_NEEDED {
+			x.needs = append(x.needs, value)
+		} else {
+			for _, d := range strings.Split(value, ":") {
+				if d = strings.NewReplacer("$ORIGIN", dir, "${ORIGIN}", dir).Replace(d); path.IsAbs(d) {
+					x.dirs = append(x.dirs, d)
+				}
+			}
+		}
+		if len(x.needs) > maxNeeds || len(x.dirs) > maxNeeds {
+			return false
+		}
+	}
+	return true
+}
+
+// program has the files that a service uses.
+type program struct {
+	files map[string]bool
+	part  bool // Some libraries are not known.
+}
+
 // add puts a file and all libraries that it needs into the list. It returns false if the file is not a program.
-func (l *libraries) add(name string, to map[string]bool) bool {
+func (l *libraries) add(name string, to *program) bool {
 	name = inUsr(name)
-	if to[name] {
+	if to.files[name] {
 		return true
 	}
 	lib := l.open(name)
 	if lib == nil {
 		return false
 	}
-	to[name] = true
+	// The link and the file can be from different packages, for example python3 and python3.13.
+	to.files[name], to.files[l.real(name)] = true, true
 	for _, n := range lib.needs {
-		if strings.Contains(n, "/") {
-			continue
-		}
+		found := false
 		for _, d := range slices.Concat(lib.dirs, l.dirs) {
 			p := inUsr(path.Join(d, n))
 			if x := l.open(p); x != nil && x.class == lib.class && x.machine == lib.machine {
-				l.add(p, to)
+				found = l.add(p, to)
 				break
 			}
 		}
+		to.part = to.part || !found
 	}
 	return true
 }
 
 // program returns the files of a program. For a script, these are the script and its interpreter.
-func (l *libraries) program(name string) map[string]bool {
-	if name == "" || shell.MatchString(path.Base(name)) {
+func (l *libraries) program(name string, forks bool) *program {
+	if name == "" || starter.MatchString(path.Base(name)) {
 		return nil
 	}
 	if !path.IsAbs(name) {
@@ -249,11 +335,11 @@ func (l *libraries) program(name string) map[string]bool {
 			}
 		}
 	}
-	out := map[string]bool{}
+	out := &program{files: map[string]bool{}}
 	if l.add(name, out) {
 		return out
 	}
-	f, err := os.Open(l.place(inUsr(name)))
+	f, err := l.openFile(inUsr(name))
 	if err != nil {
 		return nil
 	}
@@ -262,13 +348,13 @@ func (l *libraries) program(name string) map[string]bool {
 	n, _ := f.Read(b)
 	first, _, _ := strings.Cut(string(b[:n]), "\n")
 	args := strings.Fields(strings.TrimPrefix(first, "#!"))
-	if !strings.HasPrefix(first, "#!") || len(args) == 0 {
-		return nil
+	if !strings.HasPrefix(first, "#!") || len(args) == 0 || forks {
+		return nil // A script that ends after the start is not the service.
 	}
 	if path.Base(args[0]) == "env" && len(args) > 1 {
 		args[0] = path.Join("/usr/bin", args[1])
 	}
-	if out[inUsr(name)] = true; shell.MatchString(path.Base(args[0])) || !l.add(args[0], out) {
+	if out.files[inUsr(name)] = true; starter.MatchString(path.Base(args[0])) || !l.add(args[0], out) {
 		return nil
 	}
 	return out
@@ -279,19 +365,22 @@ type installed struct {
 	at   time.Time
 }
 
-// packagesOf finds the package of each file, and the time of its last installation.
-func packagesOf(root string, files map[string]bool) (map[string]installed, error) {
+// packagesOf finds the package of each file, and the time of its last installation. newest is the last time for all packages.
+func packagesOf(root string, files map[string]bool) (out map[string]installed, newest time.Time, err error) {
 	lists, _ := filepath.Glob(filepath.Join(root, "var/lib/dpkg/info/*.list"))
 	if len(lists) == 0 {
-		return nil, errors.New("there are no lists of dpkg")
+		return nil, newest, errors.New("there are no lists of dpkg")
 	}
-	out := map[string]installed{}
+	out = map[string]installed{}
 	for _, l := range lists {
 		f, err := os.Open(l)
 		if err != nil {
-			return nil, err
+			return nil, newest, err
 		}
 		st, err := f.Stat()
+		if err == nil && st.ModTime().After(newest) {
+			newest = st.ModTime()
+		}
 		name, _, _ := strings.Cut(strings.TrimSuffix(filepath.Base(l), ".list"), ":")
 		s := bufio.NewScanner(f)
 		for err == nil && s.Scan() {
@@ -301,10 +390,10 @@ func packagesOf(root string, files map[string]bool) (map[string]installed, error
 		}
 		f.Close()
 		if err := errors.Join(err, s.Err()); err != nil {
-			return nil, err
+			return nil, newest, err
 		}
 	}
-	return out, nil
+	return out, newest, nil
 }
 
 func findRestarts(root string, starts map[string]time.Time) (*Restarts, error) {
@@ -314,36 +403,34 @@ func findRestarts(root string, starts map[string]time.Time) (*Restarts, error) {
 		l.dirs = append(l.dirs, inRoot(root, d))
 	}
 	l.dirs = append(l.dirs, "/usr/lib", "/usr/lib64")
-	out, all, uses := &Restarts{Old: []OldService{}}, map[string]bool{}, map[string]map[string]bool{}
+	out, all, uses := &Restarts{Old: []OldService{}}, map[string]bool{}, map[string]*program{}
 	units := []string{}
 	for u := range starts {
 		units = append(units, u)
 	}
 	slices.Sort(units)
 	for _, u := range units {
-		program, once := unitProgram(root, u)
-		if once || path.Base(program) == "snap" { // snapd starts the services of a snap again by itself.
+		name, kind := unitProgram(root, u)
+		if kind == "oneshot" || path.Base(name) == "snap" { // snapd starts the services of a snap again by itself.
 			continue
 		}
-		files := l.program(program)
-		if files == nil {
-			if len(out.Unknown) < maxRestarts {
-				out.Unknown = append(out.Unknown, u)
-			}
-			continue
+		if uses[u] = l.program(name, kind == "forking"); uses[u] == nil {
+			uses[u] = &program{part: true}
 		}
-		uses[u] = files
-		for f := range files {
+		for f := range uses[u].files {
 			all[f] = true
 		}
 	}
-	owners, err := packagesOf(root, all)
+	owners, newest, err := packagesOf(root, all)
 	if err != nil {
 		return nil, err
 	}
 	for _, u := range units {
+		if uses[u] == nil {
+			continue
+		}
 		s := OldService{Unit: u}
-		for f := range uses[u] {
+		for f := range uses[u].files {
 			if p, ok := owners[f]; ok && p.at.After(starts[u]) && !slices.Contains(s.Packages, p.name) {
 				s.Packages = append(s.Packages, p.name)
 			}
@@ -352,6 +439,8 @@ func findRestarts(root string, starts map[string]time.Time) (*Restarts, error) {
 		s.Packages = s.Packages[:min(len(s.Packages), maxPackages)]
 		if len(s.Packages) > 0 && len(out.Old) < maxRestarts {
 			out.Old = append(out.Old, s)
+		} else if uses[u].part && newest.After(starts[u]) && len(out.Unknown) < maxRestarts {
+			out.Unknown = append(out.Unknown, u)
 		}
 	}
 	return out, nil

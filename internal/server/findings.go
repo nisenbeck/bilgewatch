@@ -74,8 +74,14 @@ func filter(q url.Values) (string, []any, error) {
 		args = append(args, s)
 	}
 	if s := q.Get("rule"); s != "" {
-		w += " AND f.rule=?"
-		args = append(args, s)
+		l := strings.Split(s, ",")
+		if len(l) > 20 {
+			return "", nil, bad("too many rules")
+		}
+		w += " AND f.rule IN(?" + strings.Repeat(",?", len(l)-1) + ")"
+		for _, x := range l {
+			args = append(args, x)
+		}
 	}
 	if q.Get("exposed") == "1" {
 		w += " AND t.exposed=1"

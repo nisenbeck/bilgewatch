@@ -15,26 +15,51 @@ type scannerData struct {
 	checked time.Time
 }
 
-// The scanners decide if there is something to load. This is only the time between two questions.
-const checkDataEach = 30 * time.Minute
+const (
+	// The scanners decide if there is something to load. This is only the time between two questions.
+	checkDataEach = 30 * time.Minute
+	// While other scans read the data, a scan uses the present data. After this time, all new scans wait for the update.
+	lateData = 3 * time.Hour
+)
 
-func (d *scannerData) use(update, run func() error) error {
+// use never blocks without looking at ctx: a user can cancel a scan that waits.
+func (d *scannerData) use(ctx context.Context, update, run func() error) error {
+	read := func(limit time.Duration) bool {
+		if !d.mu.TryRLock() {
+			return false
+		}
+		if time.Since(d.checked) < limit {
+			return true
+		}
+		d.mu.RUnlock()
+		return false
+	}
 	for {
-		d.mu.RLock()
-		if time.Since(d.checked) < checkDataEach {
+		if read(checkDataEach) {
 			defer d.mu.RUnlock()
 			return run()
 		}
-		d.mu.RUnlock()
-		if err := d.refresh(update); err != nil {
-			return err
+		if d.mu.TryLock() { // No scan reads the data now.
+			err := d.refresh(update)
+			d.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if read(lateData) {
+			defer d.mu.RUnlock()
+			return run()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
 
 func (d *scannerData) refresh(update func() error) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if time.Since(d.checked) < checkDataEach { // A different scan was faster.
 		return nil
 	}
@@ -46,13 +71,13 @@ func (d *scannerData) refresh(update func() error) error {
 }
 
 func (a *App) trivy(ctx context.Context, tmp string, args []string) error {
-	return a.trivyDB.use(func() error {
+	return a.trivyDB.use(ctx, func() error {
 		return a.runner().Trivy(ctx, tmp, []string{"image", "--download-db-only", "--quiet", "--disable-telemetry", "--skip-version-check"})
 	}, func() error { return a.runner().Trivy(ctx, tmp, args) })
 }
 
 func (a *App) grype(ctx context.Context, tmp string, args ...string) error {
-	return a.grypeDB.use(func() error {
+	return a.grypeDB.use(ctx, func() error {
 		err := a.runner().Tool(ctx, tmp, "grype", "db", "update", "--quiet")
 		if err == nil || ctx.Err() != nil {
 			return err

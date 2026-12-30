@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -154,13 +155,22 @@ type hostUpdates struct {
 
 	Volumes *docker.UnusedVolumes `json:"volumes"`
 
-	Services []agent.Service `json:"services,omitzero"` // Missing: not examined
+	Services   []agent.Service `json:"services,omitzero"`    // Missing: not examined
+	ServicesAt int64           `json:"services_at,omitzero"` // The check does not work anymore, and this is the time of its last list.
 }
 
 func (a *App) updatesFile(id int64) string { return filepath.Join(a.hostDir(id), "updates.json") }
 
 func (a *App) keepUpdates(id int64, rep agent.Report) error {
 	u := hostUpdates{Token: rep.Token, Kernel: rep.Kernel, NewKernel: newerKernel(rep), List: rep.Updates, Programs: rep.Programs, NoPackages: !rep.HasPackages(), Services: rep.Services}
+	// Without its open ports, a dangerous service would look safe.
+	if last := a.readUpdates(id); u.Services == nil && last.Services != nil && last.Token == u.Token {
+		u.Services, u.ServicesAt = last.Services, last.ServicesAt
+		if st, err := os.Stat(a.updatesFile(id)); err == nil && u.ServicesAt == 0 {
+			u.ServicesAt = st.ModTime().Unix()
+		}
+		u.ServicesAt = max(1, u.ServicesAt)
+	}
 	if rep.Inventory != nil {
 		u.Volumes = rep.Inventory.Volumes
 	}

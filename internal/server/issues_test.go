@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"bilgewatch/internal/agent"
 )
@@ -120,6 +121,9 @@ func TestServiceIssues(t *testing.T) {
 	exec(`INSERT INTO findings(id,target_id,fp,class,rule,pkg,eco,fixed,sev,first_seen,last_seen) VALUES(1,1,'1','vuln','CVE-1','openssh','debian','2',3,10,1),
 		(2,1,'2','vuln','CVE-2','nginx','debian','2',4,20,1),(3,1,'3','vuln','CVE-3','nginx','debian','',4,30,1)`)
 
+	if w := call(h, "GET", "/api/targets/1", ""); !strings.Contains(w.Body.String(), `"services":null`) {
+		t.Error("an old agent looks like a host without services:", w.Body)
+	}
 	check("host-1:3:") // Not examined: only the urgent CVE with a fix counts, as before.
 	keep([]agent.Service{{Proto: "tcp", Port: 22, Unit: "ssh.service", Package: "openssh-server"}})
 	check("host-1:3:") // Only this server can open the port.
@@ -140,12 +144,52 @@ func TestServiceIssues(t *testing.T) {
 	if w := call(h, "GET", "/api/targets/1", ""); !strings.Contains(w.Body.String(), `"port":2222`) {
 		t.Error(w.Body)
 	}
+	if w := call(h, "GET", "/api/targets/1", ""); !strings.Contains(w.Body.String(), `"services_at":0`) {
+		t.Error(w.Body)
+	}
+	// The check does not work anymore: the issues stay, and the page tells the age of the list.
 	keep(nil)
-	if w := call(h, "GET", "/api/targets/1", ""); !strings.Contains(w.Body.String(), `"services":null`) {
-		t.Error("an old agent looks like a host without services:", w.Body)
+	at := a.readUpdates(0).ServicesAt
+	keep(nil)
+	check("service-1-openssh:3:22/tcp, 2222/tcp service-1-nginx:2:80/tcp host-1:2:")
+	if w := call(h, "GET", "/api/targets/1", ""); at < 2 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"services_at":%d`, at)) || !strings.Contains(w.Body.String(), `"port":2222`) {
+		t.Error(at, w.Body)
 	}
 	if w := call(h, "GET", "/api/rules/CVE-1", ""); !strings.Contains(w.Body.String(), `"services_known":false`) {
 		t.Error(w.Body)
+	}
+}
+
+// A host can send 50000 packages with one name and 500 services from it. This must not block the server.
+func TestManyPackagesOfAService(t *testing.T) {
+	a, _ := testApp(t)
+	if err := os.MkdirAll(a.hostDir(0), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := []agent.Service{}
+	for i := range 500 {
+		l = append(l, agent.Service{Proto: "tcp", Port: i + 1, Open: true, Package: "x"})
+	}
+	if err := a.keepUpdates(0, agent.Report{Services: l}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(1,'host','server',1,1);
+		INSERT INTO rules(id,class,kev) VALUES('CVE-1','vuln',1);
+		WITH n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50000) INSERT INTO packages SELECT 1,'x',i,'debian','','','','s'||i FROM n;
+		WITH n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO findings(target_id,fp,class,rule,pkg,eco,sev,first_seen,last_seen) SELECT 1,i,'vuln','CVE-1','s'||i,'debian',3,1,1 FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	list, err := a.exposedServices("")
+	if err != nil || len(list) != 20000 || list[0].ports != "1/tcp, 2/tcp, 3/tcp, 4/tcp, 5/tcp and 495 more" {
+		t.Fatal(len(list), err)
+	}
+	f := []map[string]any{{"kind": "host", "host_id": int64(0), "target_id": int64(1), "eco": "debian", "pkg": "s7"}}
+	if err := a.addPorts(f); err != nil || f[0]["ports"] != list[0].ports {
+		t.Error(f, err)
+	}
+	if d := time.Since(start); d > 20*time.Second { // Usually 1 second
+		t.Error("too slow:", d)
 	}
 }
 

@@ -796,7 +796,7 @@ async function inventory({ q }) {
   const items = all.filter((t) => (!f.q || t.name.toLowerCase().includes(f.q) || t.os.includes(f.q)) && (!f.kind || t.kind === f.kind) && (!f.scope || t.in_use)
     && (f.show === 'excluded' ? !t.enabled : t.enabled) && (f.show !== 'eol' || t.eol) && (f.show !== 'old' || t.notice || t.stuck) && (f.show !== 'failed' || t.last_error || t.warning) && (f.show !== 'update' || t.update_state === 'available') && (f.show !== 'exposed' || t.exposed) && (f.show !== 'no_access' || t.update_state === 'no_access'));
   const hidden = f.scope ? all.filter((t) => t.enabled && !t.in_use).length : 0;
-  const tags = h('datalist', { id: 'tags' });
+  const tags = h('datalist', { id: 'image-tags' });
   // The registry knows the tags. Ask when the text has a name but no tag.
   const suggest = async () => {
     const v = ref.value.trim().replace(/:[^/]*$/, '');
@@ -804,7 +804,7 @@ async function inventory({ q }) {
     suggest.last = v;
     try { tags.replaceChildren(...(await api('tags?ref=' + encodeURIComponent(v))).tags.map((t) => h('option', { value: v + ':' + t }))); } catch (e) { tags.replaceChildren(); if (/needs a login|does not accept/.test(e.message)) toast(e.message + '. Add a login in the settings.'); }
   };
-  const ref = h('input', { placeholder: 'ghcr.io/org/app:1.2', 'aria-label': 'Registry image', size: 28, list: 'tags', required: true, oninput: () => { if (ref.value.endsWith(':')) suggest(); }, onblur: suggest });
+  const ref = h('input', { placeholder: 'ghcr.io/org/app:1.2', 'aria-label': 'Registry image', size: 28, list: 'image-tags', required: true, oninput: () => { if (ref.value.endsWith(':')) suggest(); }, onblur: suggest });
   return [
     head('Inventory', h('a', { class: 'btn', href: '#/compare' }, 'Compare images'), scanAll()),
     tabBar([['targets', 'Targets'], ['projects', 'Compose projects']], q.get('tab') || 'targets', 'inventory', 'targets'),
@@ -987,7 +987,7 @@ async function findingsList(q, fixed = {}, onMap = true) {
       select('Attack', 'from', q, [['network', 'From the network'], ['local', 'Only on the system']]),
       check('Known attacks', 'kev', q), check('Act now', 'urgent', q),
       q.get('pkg') ? h('button', { onclick: () => setQuery({ pkg: '', eco: '' }) }, `Package ${q.get('pkg')}${q.get('eco') ? ` (${q.get('eco')})` : ''} ✕`) : null,
-      q.get('rule') ? h('button', { onclick: () => setQuery({ rule: '', group: '' }) }, `${q.get('rule')} ✕`) : null,
+      q.get('rule') ? h('button', { onclick: () => setQuery({ rule: '', group: '' }) }, `${q.get('rule').replaceAll(',', ', ')} ✕`) : null,
       q.get('layer') ? h('button', { onclick: () => setQuery({ layer: '' }) }, 'One layer only ✕') : null,
       h('span', { class: 'sp' }),
       fixed.target ? null : h('select', { 'aria-label': 'Grouping', onchange: (e) => setQuery({ group: e.target.value, sort: '', dir: '' }) }, h('option', { value: '' }, 'Group by CVE'), h('option', { value: 'none', selected: !grouped }, 'One row per finding')),
@@ -1440,9 +1440,10 @@ async function updates() {
     updateHelp(hosts), h('div', { class: 'card' }, updateTable(hosts)), sourceTable(hosts), orphanTable(hosts), programTable(hosts)];
 }
 function servicesTab(d) {
-  if (!d.services) return h('div', { class: 'note' }, 'Bilgewatch did not examine the services of this host. ', d.target.host_id ? 'Update the agent. If this does not help, the log of the agent tells the reason.' : 'Use the current Compose file: the container "host-ports" reads the open ports. If it is already there, its log tells the reason.');
+  const help = d.target.host_id ? 'Update the agent. If this does not help, the log of the agent tells the reason.' : 'Use the current Compose file: the container "host-ports" reads the open ports. If it is already there, its log tells the reason.';
+  if (!d.services) return h('div', { class: 'note' }, 'Bilgewatch did not examine the services of this host. ', help);
   const open = (s) => s.open ? tag('Open to network', 'bad', 'The service accepts connections from other computers. Bilgewatch does not know the rules of a firewall.') : tag('Only this server');
-  return [h('p', { class: 'm' }, 'These programs wait for connections. If a package has a dangerous vulnerability and an open port, there is an issue. The ports of containers are on the pages of the containers.'),
+  return [d.services_at ? h('div', { class: 'note' }, 'Bilgewatch cannot examine the services of this host now. This is the last list, from ', ago(d.services_at), '. ', help) : null, h('p', { class: 'm' }, 'These programs wait for connections. If a package has a dangerous vulnerability and an open port, there is an issue. The ports of containers are on the pages of the containers.'),
     h('div', { class: 'card' }, table([
       { h: 'Port', c: 'nw', s: (s) => s.port, f: (s) => h('b', {}, `${s.port}/${s.proto}`) },
       { h: 'Access', s: (s) => s.open ? 0 : 1, f: open },
@@ -1709,7 +1710,7 @@ const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPa
 // These pages have no entry of their own in the menu.
 const PARENT = { target: 'inventory', project: 'inventory', compare: 'inventory', report: 'dashboard', updates: 'hosts', ...Object.fromEntries(SETTINGS.map(([k]) => [k, 'settings'])) };
 // The pages that use the host filter
-const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'hosts', 'updates', 'findings', 'packages', 'scans'];
+const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'hosts', 'updates', 'findings', 'packages', 'scans', 'exceptions'];
 const menuNumbers = () => { for (const a of document.querySelectorAll('nav a,.tabs a[data-page=updates]')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; if (a.dataset.page === 'dashboard') { const p = n ? `${count(n, 'problem')} to check` : ''; a.title = p; p ? a.setAttribute('aria-label', 'Dashboard, ' + p) : a.removeAttribute('aria-label'); } } };
 let seq = 0, lastPath = '';
 async function render() {

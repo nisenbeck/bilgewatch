@@ -26,8 +26,9 @@ const (
 const inGroup = "(WITH RECURSIVE g(id) AS (SELECT %d UNION SELECT c.id FROM host_groups c JOIN g ON c.parent_id=g.id) SELECT id FROM g)"
 
 // hostSQL limits a query to the hosts of the filter. host is one host or, with a "g" before the number, a group with all
-// groups below it. 0 is the server on which Bilgewatch runs, and without a number there is no limit. tag is a list of
-// tags, and a host must have all of them. The text contains only numbers from the request.
+// groups below it. 0 is the server on which Bilgewatch runs, and without a value there is no limit. tag is a list of
+// tags, and a host must have all of them. A value that is not valid gives nothing: with all hosts, the page would show
+// other customers than its filter tells. The text contains only numbers from the request.
 func hostSQL(q url.Values) string {
 	s := ""
 	host, group := strings.CutPrefix(q.Get("host"), "g")
@@ -35,11 +36,18 @@ func hostSQL(q url.Values) string {
 		s = " AND t.host_id IN(SELECT host_id FROM group_hosts WHERE group_id IN" + fmt.Sprintf(inGroup, n) + ")"
 	} else if err == nil {
 		s = fmt.Sprintf(" AND t.host_id=%d", n)
+	} else if q.Get("host") != "" {
+		return " AND 0"
+	}
+	if q.Get("tag") == "" {
+		return s
 	}
 	for i, x := range strings.Split(q.Get("tag"), ",") {
-		if n, err := strconv.ParseUint(x, 10, 32); err == nil && i < maxHostTags {
-			s += fmt.Sprintf(" AND t.host_id IN(SELECT host_id FROM host_tags WHERE tag_id=%d)", n)
+		n, err := strconv.ParseUint(x, 10, 32)
+		if err != nil || i >= maxHostTags {
+			return " AND 0"
 		}
+		s += fmt.Sprintf(" AND t.host_id IN(SELECT host_id FROM host_tags WHERE tag_id=%d)", n)
 	}
 	return s
 }

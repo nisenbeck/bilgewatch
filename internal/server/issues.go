@@ -158,7 +158,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 		}
 		add(t, "port", hardeningRules[rule].sev, i64(f["since"]), title, text, next, evidence{plural(n, "open port"), id, map[string]string{"rule": rule}})
 		x := &out[len(out)-1]
-		x.ID, x.Service, x.Ports = x.ID+"-"+rule, service, portText(f["ports"].(string))
+		x.ID, x.Service, x.Ports = x.ID+"-"+rule, service, portText(strings.Split(f["ports"].(string), ","))
 	}
 	ports, err := a.sshPorts()
 	if err != nil {
@@ -177,7 +177,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 		}
 		t["reach"] = "open"
 		add(t, "login", sev, i64(found["login_at"]), "An attacker can try passwords on the SSH server", "You rated the host as open to the internet, and its SSH server accepts passwords. Bilgewatch does not know the rules of a firewall.",
-			"Permit only a login with a key, or permit SSH only from your own network.", evidence{plural(n, "setting") + " of SSH", id, map[string]string{"class": "hardening"}})
+			"Permit only a login with a key, or permit SSH only from your own network.", evidence{plural(n, "setting") + " of SSH", id, map[string]string{"class": "hardening", "rule": "HST-001,HST-002,HST-003", "sev": "4,3,2"}})
 		x := &out[len(out)-1]
 		x.Service, x.Ports = "SSH", ports[host]
 	}

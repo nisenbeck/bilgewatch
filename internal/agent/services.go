@@ -48,6 +48,7 @@ type Service struct {
 var (
 	unitName    = regexp.MustCompile(`^[A-Za-z0-9:_.\\@-]{0,200}$`)
 	packageName = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,100}$`)
+	dockerScope = regexp.MustCompile(`^docker-[0-9a-f]{64}\.scope$`)
 	postgresql  = regexp.MustCompile(`^postgresql@(\d+)-`)
 	// These ports of docker.service are from Docker itself. It opens the others for the containers, and they have their own page.
 	dockerPorts = []int{2375, 2376, 2377, 7946}
@@ -75,7 +76,7 @@ type socket struct {
 
 // openSockets asks the kernel for all sockets that wait for connections (TCP) or for packets of each sender (UDP).
 func openSockets() (out []socket, err error) {
-	const sockDiag, byFamily, listen, closed = 4, 20, 1 << 10, 1 << 7
+	const sockDiag, listen, closed = 4, 1 << 10, 1 << 7
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, sockDiag)
 	if err != nil {
 		return nil, fmt.Errorf("the kernel does not give the list of the ports: %w", err)
@@ -84,51 +85,65 @@ func openSockets() (out []socket, err error) {
 	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 10}); err != nil {
 		return nil, err
 	}
-	buf := make([]byte, 64<<10)
 	for _, q := range []struct {
 		proto  string
 		number byte
 		states uint32
 	}{{"tcp", syscall.IPPROTO_TCP, listen}, {"udp", syscall.IPPROTO_UDP, closed}} {
 		for _, family := range []byte{syscall.AF_INET, syscall.AF_INET6} {
-			// struct nlmsghdr, then struct inet_diag_req_v2
-			req := make([]byte, 16+56)
-			binary.NativeEndian.PutUint32(req, uint32(len(req)))
-			binary.NativeEndian.PutUint16(req[4:], byFamily)
-			binary.NativeEndian.PutUint16(req[6:], syscall.NLM_F_REQUEST|syscall.NLM_F_DUMP)
-			req[16], req[17] = family, q.number
-			binary.NativeEndian.PutUint32(req[20:], q.states)
-			if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+			l, err := askKernel(fd, family, q.number, q.states)
+			if err != nil {
 				return nil, err
 			}
-			for done := false; !done; {
-				n, _, err := syscall.Recvfrom(fd, buf, 0)
-				if err != nil {
-					return nil, err
-				}
-				msgs, err := syscall.ParseNetlinkMessage(buf[:n])
-				if err != nil {
-					return nil, err
-				}
-				for _, m := range msgs {
-					switch m.Header.Type {
-					case syscall.NLMSG_DONE:
-						done = true
-					case syscall.NLMSG_ERROR:
-						return nil, errors.New("the kernel refused to give the list of the ports")
-					case byFamily:
-						s, err := parseSocket(m.Data)
-						if err != nil {
-							return nil, err
-						}
-						s.proto = q.proto
-						out = append(out, s)
-					}
-				}
+			for _, x := range l {
+				x.proto = q.proto
+				out = append(out, x)
 			}
 		}
 	}
 	return out, nil
+}
+
+func askKernel(fd int, family, protocol byte, states uint32) (out []socket, err error) {
+	const byFamily = 20
+	// struct nlmsghdr, then struct inet_diag_req_v2
+	req, buf := make([]byte, 16+56), make([]byte, 64<<10)
+	binary.NativeEndian.PutUint32(req, uint32(len(req)))
+	binary.NativeEndian.PutUint16(req[4:], byFamily)
+	binary.NativeEndian.PutUint16(req[6:], syscall.NLM_F_REQUEST|syscall.NLM_F_DUMP)
+	req[16], req[17] = family, protocol
+	binary.NativeEndian.PutUint32(req[20:], states)
+	if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+		return nil, err
+	}
+	for {
+		n, _, err := syscall.Recvfrom(fd, buf, 0)
+		if err != nil {
+			return nil, err
+		}
+		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			switch m.Header.Type {
+			case syscall.NLMSG_DONE:
+				// Without the part of the kernel for this protocol, the list is empty, and only this number tells it.
+				if len(m.Data) >= 4 && int32(binary.NativeEndian.Uint32(m.Data)) < 0 {
+					return nil, errors.New("the kernel cannot give the list of the ports")
+				}
+				return out, nil
+			case syscall.NLMSG_ERROR:
+				return nil, errors.New("the kernel refused to give the list of the ports")
+			case byFamily:
+				s, err := parseSocket(m.Data)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, s)
+			}
+		}
+	}
 }
 
 // parseSocket reads struct inet_diag_msg and the attribute with the control group.
@@ -163,7 +178,7 @@ func parseSocket(b []byte) (s socket, err error) {
 func unitOf(cgroup string) string {
 	parts := strings.Split(cgroup, "/")
 	for _, p := range parts {
-		if strings.HasPrefix(p, "docker") && p != "docker.service" && p != "docker.socket" || strings.HasPrefix(p, "libpod") || p == "machine.slice" {
+		if p == "docker" || dockerScope.MatchString(p) || strings.HasPrefix(p, "libpod") || p == "machine.slice" {
 			return inContainer
 		}
 	}
@@ -230,9 +245,9 @@ func joinServices(socks []socket, cgroups map[uint64]string) []Service {
 		}
 		out = append(out, Service{Proto: k.proto, Port: k.port, Open: o, Unit: k.unit})
 	}
-	// If there are too many, the ones that other computers can open are more important.
+	// If there are too many, a user must not push out the services of the system with many own ports.
 	slices.SortFunc(out, func(x, y Service) int {
-		return cmp.Or(common.BoolInt(y.Open)-common.BoolInt(x.Open), cmp.Compare(x.Port, y.Port), strings.Compare(x.Proto, y.Proto), strings.Compare(x.Unit, y.Unit))
+		return cmp.Or(common.BoolInt(y.Unit != "")-common.BoolInt(x.Unit != ""), common.BoolInt(y.Open)-common.BoolInt(x.Open), cmp.Compare(x.Port, y.Port), strings.Compare(x.Proto, y.Proto), strings.Compare(x.Unit, y.Unit))
 	})
 	if len(out) > maxServices {
 		log.Printf("the server has %d open ports, and the report has only %d", len(out), maxServices)

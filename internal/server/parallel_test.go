@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -105,14 +106,14 @@ func TestScannerData(t *testing.T) {
 		}
 		return nil
 	}
-	if d.use(update, run) == nil || len(started) != 0 {
+	if d.use(t.Context(), update, run) == nil || len(started) != 0 {
 		t.Error("a scan ran without data")
 	}
 	fails = false
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			if err := d.use(update, run); err != nil {
+			if err := d.use(t.Context(), update, run); err != nil {
 				t.Error(err)
 			}
 		})
@@ -120,6 +121,40 @@ func TestScannerData(t *testing.T) {
 	wg.Wait()
 	if updates.Load() != 1 || most.Load() != 4 {
 		t.Errorf("%d updates, %d scans at the same time", updates.Load(), most.Load())
+	}
+}
+
+// A long scan must not use up the time of the others, and a user can cancel a scan that waits.
+func TestScannerDataWait(t *testing.T) {
+	d := scannerData{checked: time.Now().Add(-time.Hour)}
+	d.mu.RLock() // A long scan
+	ran := false
+	if err := d.use(t.Context(), func() error { t.Error("an update while a scan reads the data"); return nil }, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Error("the present data is good enough:", err)
+	}
+	d.mu.RUnlock()
+	d.checked = time.Now().Add(-lateData - time.Hour)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := d.use(ctx, nil, func() error { t.Error("the data is too old"); return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+}
+
+// The database can refuse a change for some time, for example if the disk is full.
+func TestEndOfAScan(t *testing.T) {
+	a, _ := testApp(t)
+	if _, err := a.db.Exec(`INSERT INTO targets(id,kind,name,first_seen,last_seen) VALUES(900,'image','x',1,1);
+		INSERT INTO scans(id,target_id,status,trigger,queued_at) VALUES(900,900,'running','x',1);
+		CREATE TRIGGER full BEFORE UPDATE ON scans BEGIN SELECT RAISE(ABORT,'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(time.Second, func() { a.db.Exec("DROP TRIGGER full") })
+	a.endScan(t.Context(), 900, 900, "failed", "why")
+	if r, err := row(a.db, "SELECT s.status,s.error,t.last_error FROM scans s JOIN targets t ON t.id=s.target_id WHERE s.id=900"); err != nil || r["status"] != "failed" || r["error"] != "why" || r["last_error"] != "why" {
+		t.Error("the scan blocks the queue:", r, err)
 	}
 }
 

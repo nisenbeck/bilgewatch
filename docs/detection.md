@@ -72,7 +72,7 @@ Some limits apply here:
 
 ## Services of a server
 
-The agent asks the kernel which programs wait for connections. It finds the service of systemd and the package of each program. The page of a host shows them in the tab "Services".
+The agent asks the kernel which programs wait for connections. It finds the service of systemd and the package of each program. The page of a host shows them in the tab "Services". If this check stops, the last list and its issues stay, and the tab shows the age of the list.
 
 If a package has an open port and a dangerous vulnerability, Bilgewatch shows an [issue](user-guide.md#issues). The vulnerability must be in the same source package as the service, and an attacker must be able to use it through the network.
 
@@ -127,7 +127,7 @@ Some limits apply here:
 - Bilgewatch reads the files, not the SSH server that runs. It does not see options of the command line, or a change that the server did not load yet.
 - It does not examine which users can log in, and it cannot see if PAM asks for a second factor.
 - For HST-007, it compares the start of the service with the time of the update. It does not see parts that a program loads later, for example the modules of nginx or PAM, or the packages of a Python program. It also reports a service if somebody installed the same version again.
-- It does not examine the sessions of users, snaps, or programs in containers. If it does not find the program of a service, for example because a shell script starts it, the host shows the name of the service. The local agent does not see services that are only in `/etc/systemd/system`.
+- It does not examine the sessions of users, snaps, or programs in containers. If it does not find the program of a service, for example because a shell script starts it, the host shows the name of the service. A finding that is already open for this service stays open until the service starts again or Bilgewatch can examine it. The local agent does not see services that are only in `/etc/systemd/system`.
 - It knows a database only from its port. It does not find a database on a different port.
 - It does not know the rules of a firewall, and it does not examine automatic updates. If a firewall closes a port, add an exception for this port.
 
