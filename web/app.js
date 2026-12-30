@@ -297,7 +297,7 @@ async function dashboard() {
         line('Newer images', t.updates, t.stale ? `${count(t.stale, 'container')} still on an old image` : 'Ready to pull', link('actions', t.stale ? { tab: 'stale' } : {})),
         line('End of life', t.eol, t.eol_soon ? `Targets. ${num(t.eol_soon)} more in 180 days` : t.abandoned ? `Targets. ${count(t.abandoned, 'image')} not maintained` : 'Targets with old software', link('actions', { tab: 'eol' })),
         line('Container settings', c.container, `${count(t.exposed, 'container')} open to the network`, link('findings', { class: 'container', group: 'none' })),
-        line('Server settings', c.hardening, 'SSH, the kernel and open databases of the hosts', link('findings', { class: 'hardening', group: 'none' })),
+        line('Server settings', c.hardening, 'Settings and services of the hosts', link('findings', { class: 'hardening', group: 'none' })),
         line('Secrets', c.secrets, 'Keys and passwords in files', link('findings', { class: 'secret', group: 'none' })),
         line('New in 7 days', c.new, `${num(c.new_high)} critical or high`, link('findings', { state: 'new', group: 'none' })),
         line('Resolved in 7 days', s.resolved.n, 'After an update', link('findings', { state: 'resolved', group: 'none' })))))),
@@ -395,6 +395,7 @@ async function report({ q }) {
 // The list has only a summary for each finding, so the text is general. The details have the commands.
 function nextStep(f) {
   if (f.class === 'compromise') return ['Examine it', 'Do not delete it yet'];
+  if (f.rule === 'HST-007') return ['Restart the service', 'The update is installed'];
   if (f.class === 'hardening') return ['Change the setting', 'The details show how'];
   if (f.fixable === 2) return ['Use the fix', f.fix_targets < f.targets ? `A fix for ${num(f.fix_targets)} of ${num(f.targets)} targets` : 'The details show how'];
   if (f.fixable) return ['Wait for a new image', 'Fixed upstream'];
@@ -904,7 +905,7 @@ function overview(d, x) {
   if (c.urgent) advice.push([true, h('a', { href: find({ urgent: '1', class: 'vuln' }) }, `${count(c.urgent, 'CVE')} ${c.urgent === 1 ? 'has' : 'have'} known attacks or a high probability of an attack.`), c.urgent === 1 ? ' Correct it first.' : ' Correct these first.']);
   if (d.base) advice.push([false, h('a', { href: '#/target/' + d.base.id }, d.base.name), ` is the base image. ${num(nBase)} of ${num(c.total)} findings come from it. ${t.origin === 'registry' ? 'The maker of this image must correct these. Pull a newer image when it is available.' : 'Pull a new base image and rebuild to correct these.'}`]);
   if (t.kind === 'container' && c.container) advice.push([true, h('a', { href: find({ class: 'container' }) }, `${count(c.container, 'setting')} of this container make${c.container === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
-  if (c.hardening) advice.push([false, h('a', { href: find({ class: 'hardening' }) }, `${count(c.hardening, 'setting')} of this host make${c.hardening === 1 ? 's' : ''} an attack easier.`), ' Open a finding to see how to correct it.']);
+  if (c.hardening) advice.push([false, h('a', { href: find({ class: 'hardening' }) }, `${count(c.hardening, 'problem')} with the settings and services of this host.`), ' Open a finding to see how to correct it.']);
   if (x?.silent) advice.push([true, `The host sent its last report ${ago(x.last_report)}. Examine the agent on the host.`]);
   if (x?.new_kernel) advice.push([true, restartText(x)]);
   if (x && listProblem(x)) advice.push([false, listProblem(x), ' ', h('a', { href: x.old_agent ? '#/hosts' : find({ tab: 'updates' }) }, 'Show the command')]);

@@ -27,6 +27,8 @@ var hardeningRules = map[string]struct {
 		Resolution: "If only programs on this server use the service, let it listen only on 127.0.0.1. The name of the setting is \"bind-address\" for MySQL and MariaDB, \"listen_addresses\" for PostgreSQL and \"bind\" for Redis. If other servers need it, permit only their addresses in a firewall, and then add an exception for this port."}},
 	"HST-006": {sevCritical, Rule{Title: "The Docker API is open to the network", Description: "Port 2375 is the usual port of the Docker API without encryption and without a login. Each computer that can connect to it can start a container with all rights, and thus gets the rights of root on the server. Automatic attacks look for this port all the time.",
 		Resolution: "Remove \"tcp://\" from the option \"hosts\" in /etc/docker/daemon.json and from the options of docker.service, then restart Docker. To use Docker from a different computer, use SSH: \"docker -H ssh://user@server\"."}},
+	"HST-007": {sevMedium, Rule{Title: "A service still uses an old version after an update", Description: "The service started before the last update of its program or of a library. Until its next start, it uses the old version, also with the vulnerabilities that the update corrected. Bilgewatch compares the start of the service with the time of the update.",
+		Resolution: "Restart the service with \"sudo systemctl restart\" and its name. This interrupts the service for a short time. For services that all others need, for example dbus.service, restart the server. The tool needrestart can do this after each update."}},
 }
 
 var kernelTexts = map[string]string{
@@ -44,6 +46,8 @@ func hardeningSource(rule string) string {
 		return "kernel"
 	case "HST-005", "HST-006":
 		return "services"
+	case "HST-007":
+		return "restarts"
 	}
 	return "ssh"
 }
@@ -139,6 +143,22 @@ func (n *Normalized) addServices(l []agent.Service) (on []string) {
 		n.addSetting(f)
 	}
 	return []string{"services"}
+}
+
+// addRestarts works like addHardening.
+func (n *Normalized) addRestarts(r *agent.Restarts) (on []string) {
+	if r == nil {
+		n.Missing = append(n.Missing, "restarts")
+		n.addNote("Bilgewatch did not examine if services of this host need a restart after an update. Use the current agent, and for the server with Bilgewatch also the current Compose file.")
+		return nil
+	}
+	for _, s := range r.Old {
+		n.addSetting(Finding{Class: "hardening", Rule: "HST-007", Pkg: s.Unit, Sev: hardeningRules["HST-007"].sev, Message: "The service started before the last update of " + joinMax(s.Packages, 5) + "."})
+	}
+	if len(r.Unknown) > 0 {
+		n.addNote("Bilgewatch does not know the programs of these services, so it did not examine if they need a restart after an update." + itemList(r.Unknown, 20))
+	}
+	return []string{"restarts"}
 }
 
 func settingText(s agent.Setting) string {

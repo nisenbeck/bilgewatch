@@ -99,6 +99,9 @@ services:
       # Without /usr, the host shows an incomplete check. You can remove /opt.
       - /usr:/host/usr:ro
       - /opt:/host/opt:ro
+      # The start time of each service, to find services that still use an old version after an update.
+      # The folder has only links with the names of the services. Without it, the host shows "not examined".
+      - /run/systemd/units:/host/run/systemd/units:ro
       # Snaps, for example on Ubuntu. Use this line only if the folder /snap exists, or Docker makes an empty one.
       # - /snap:/host/snap:ro,rslave
 

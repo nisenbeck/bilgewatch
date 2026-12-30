@@ -651,7 +651,7 @@ def test_host_filter(open_page):
     assert every > 5
     page.click('nav a:has-text("Findings")')
     expect(page.locator("main h1")).to_have_text("Findings")
-    assert rows(page) == 2
+    assert rows(page) == 3
     page.click('nav a:has-text("Dashboard")')
     expect(page.locator('main .card:has(h2:text-is("Act now")) a:text-is("Show all 1")')).to_have_count(1)
     page.click('nav a:has-text("Map")')
@@ -1328,7 +1328,7 @@ def test_services_of_a_host(open_page):
 
 def test_settings_of_a_host(open_page):
     page = open_page("#/target/1")
-    page.get_by_role("link", name="3 settings of this host").click()
+    page.get_by_role("link", name="3 problems with the settings and services").click()
     page.wait_for_selector("main .pager")
     expect(page.locator("main tbody tr")).to_have_count(3)
     page.locator('main [data-rule^="HST-004"]').first.click()
@@ -1340,7 +1340,9 @@ def test_settings_of_a_host(open_page):
     page = open_page("#/")
     page.locator("#also").get_by_role("link", name="Server settings").click()
     page.wait_for_selector("main .pager")
-    expect(page.locator("main tbody tr")).to_have_count(4)
+    expect(page.locator("main tbody tr")).to_have_count(5)
+    page.locator('main [data-rule^="HST-007"]').click()
+    expect(page.locator("dialog[open]")).to_contain_text("cron.service")
 
 
 def test_open_database_of_a_host(open_page):

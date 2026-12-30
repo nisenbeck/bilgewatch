@@ -194,3 +194,21 @@ func TestLoginIssue(t *testing.T) {
 	exec("UPDATE findings SET sev=2,ignore_id=1 WHERE id=1")
 	check("")
 }
+
+func TestRestartFindings(t *testing.T) {
+	n := Normalized{Rules: map[string]Rule{}}
+	if on := n.addRestarts(nil); len(on) > 0 || !strings.Contains(n.Note, "did not examine") || source("hardening", "", "HST-007") != "restarts" {
+		t.Error("a missing check must not close the findings", on, n.Note)
+	}
+	old := &agent.Restarts{Old: []agent.OldService{{Unit: "cron.service", Packages: []string{"libc6"}}}, Unknown: []string{"own.service"}}
+	if on := n.addRestarts(old); len(on) != 1 || len(n.Findings) != 1 || n.Findings[0].Pkg != "cron.service" || !strings.Contains(n.Findings[0].Message, "libc6") || !strings.Contains(n.Note, "\n- own.service") {
+		t.Error(on, n.Findings, n.Note)
+	}
+	seen := map[string]bool{}
+	for _, r := range []*agent.Restarts{nil, {}, old} {
+		seen[contentOf(agent.Report{Restarts: r})] = true
+	}
+	if len(seen) != 3 {
+		t.Error("a change must start a scan")
+	}
+}

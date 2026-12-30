@@ -68,7 +68,6 @@ Some limits apply here:
 
 - The local agent does not see rules in the file `/etc/apt/preferences`. It sees only the folder `preferences.d`.
 - Bilgewatch does not know package sources that never gave an answer.
-- Bilgewatch does not find services that still use an old library after an update.
 - Ubuntu gives some updates to a part of the computers first. They show after they are available to all.
 
 ## Services of a server
@@ -116,6 +115,7 @@ These checks look for settings of a Debian or Ubuntu server that make an attack 
 | HST-004 | A protection of the kernel is off: `fs.protected_hardlinks`, `fs.protected_symlinks`, `kernel.kptr_restrict`, `kernel.randomize_va_space` or `kernel.unprivileged_bpf_disabled` | Low |
 | HST-005 | Other computers can connect to the usual port of a database: 1433, 3306, 5432, 6379, 9200, 11211 or 27017 | High |
 | HST-006 | Other computers can connect to the Docker API without encryption on port 2375 | Critical |
+| HST-007 | A service started before the last update of its program or of a library, so it still uses the old version | Medium |
 
 A setting of SSH that is only for some users or addresses, from a line with `Match`, has the severity Low. A second user with the ID 0 is a [sign of an attack](#signs-of-an-attack).
 
@@ -126,6 +126,8 @@ Some limits apply here:
 - The agent has no special rights. Some cloud providers write settings of SSH into a file that only root can read, for example `50-cloud-init.conf`. The host then shows that its SSH settings are not examined. This does not occur if an earlier file, for example `00-hardening.conf`, turns off `PasswordAuthentication` and `KbdInteractiveAuthentication`. On the server with Bilgewatch, `docker-proxy` can read these files.
 - Bilgewatch reads the files, not the SSH server that runs. It does not see options of the command line, or a change that the server did not load yet.
 - It does not examine which users can log in, and it cannot see if PAM asks for a second factor.
+- For HST-007, it compares the start of the service with the time of the update. It does not see parts that a program loads later, for example the modules of nginx or PAM, or the packages of a Python program. It also reports a service if somebody installed the same version again.
+- It does not examine the sessions of users, snaps, or programs in containers. If it does not find the program of a service, for example because a shell script starts it, the host shows the name of the service. The local agent does not see services that are only in `/etc/systemd/system`.
 - It knows a database only from its port. It does not find a database on a different port.
 - It does not know the rules of a firewall, and it does not examine automatic updates. If a firewall closes a port, add an exception for this port.
 

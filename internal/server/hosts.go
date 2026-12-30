@@ -327,7 +327,10 @@ func contentOf(rep agent.Report) string {
 	if len(rep.Signs) > 0 {
 		updates += fmt.Sprint(rep.Signs)
 	}
-	updates += fmt.Sprint(rep.Services != nil)
+	updates += fmt.Sprint(rep.Services != nil, rep.Restarts != nil)
+	if rep.Restarts != nil {
+		updates += fmt.Sprint(rep.Restarts.Old, rep.Restarts.Unknown)
+	}
 	for _, f := range openDatabases(rep.Services) { // The other services change too often for a scan.
 		updates += f.Pkg + f.Message
 	}

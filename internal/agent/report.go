@@ -47,6 +47,8 @@ type Report struct {
 
 	Hardening *Hardening `json:"hardening,omitempty"` // Settings that make an attack easier. Missing: not examined.
 
+	Restarts *Restarts `json:"restarts,omitempty"` // Services that need a restart after an update. Missing: not examined.
+
 	Docker      bool              `json:"docker"`
 	DockerError string            `json:"docker_error,omitempty"`
 	Inventory   *docker.Inventory `json:"inventory,omitempty"` // Empty if there is no Docker, or if it does not answer.
@@ -167,7 +169,7 @@ func (r *Report) Check(local bool) error {
 	if err := checkPrograms(r.Programs); err != nil {
 		return err
 	}
-	if err := errors.Join(r.System.Check(), CheckSigns(r.Signs), checkServices(r.Services), r.Hardening.check()); err != nil {
+	if err := errors.Join(r.System.Check(), CheckSigns(r.Signs), checkServices(r.Services), r.Hardening.check(), r.Restarts.check()); err != nil {
 		return err
 	}
 	if len(r.Failed) > MaxTargets {

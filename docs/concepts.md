@@ -62,7 +62,7 @@ The arrows show which part opens the connection or gives the data. No arrow goes
 | Service | Task | Access |
 |---|---|---|
 | `bilgewatch` | Login, web interface, comparison with the vulnerability data, database | Internet and its own data. No Docker and no files of the server |
-| `local-agent` | Reads the server on which Bilgewatch runs | Docker only through the proxy. Package data, `/usr` and `/opt` read-only |
+| `local-agent` | Reads the server on which Bilgewatch runs | Docker only through the proxy. Package data, `/usr`, `/opt` and the start times of the services read-only |
 | `docker-proxy` | Permits only read queries to Docker and removes environment variables | Docker socket and `/etc` read-only, no network |
 | `host-ports` | Lists the open ports of the server and their services | Network of the server, no files and no Docker |
 | `agents` | Receives the reports of other servers, checks them and stores them | Its own port and network, no database |

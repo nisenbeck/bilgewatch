@@ -17,7 +17,7 @@ Bilgewatch knows the weak points of all your servers. Protect it like an adminis
 |---|---|---|
 | `docker-proxy` | Docker socket, `/etc` of the server | Network |
 | `host-ports` | Network of the server, names of its control groups | Docker, files of the server, database, reports |
-| `local-agent` | Docker proxy, list of the open ports, package data, `/usr`, `/opt`, internet | Docker socket, database, registry logins |
+| `local-agent` | Docker proxy, list of the open ports, package data, `/usr`, `/opt`, names and start times of the services, internet | Docker socket, database, registry logins |
 | `bilgewatch` | Database, registry logins, internet | Docker, files of the server, write access to the backups |
 | `agents` | Its folder for reports, hashes of the tokens | Database, Docker, network of Bilgewatch |
 | `backup` | Folder `backup/` | Network |

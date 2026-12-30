@@ -118,6 +118,8 @@ type Agent struct {
 	ownersAt         time.Time
 	servicesErr      string
 	hardeningErr     string
+	restartsErr      string
+	restartsDpkg     time.Time // The time of the packages for State.Restarts
 }
 
 type sentState struct {
@@ -138,6 +140,8 @@ type sentState struct {
 	Containers map[string]CheckedContainer `json:"containers,omitempty"`
 	Services   []Service                   `json:"services,omitzero"`
 	ServicesAt int64                       `json:"services_at,omitempty"`
+	Restarts   *Restarts                   `json:"restarts,omitempty"`
+	RestartsAt int64                       `json:"restarts_at,omitempty"`
 }
 
 type failure struct {
@@ -446,6 +450,7 @@ func (g *Agent) collect(ctx context.Context) (Report, error) {
 		rep.Signs = g.hostSigns(ctx)
 		rep.Services = g.services(ctx)
 		rep.Hardening = g.hardening(ctx)
+		rep.Restarts = g.restarts()
 	}
 	if _, err := os.Stat(g.Docker); err != nil && g.Spool == "" {
 		return rep, nil
@@ -898,6 +903,14 @@ func (g *Agent) show(ctx context.Context, out io.Writer) error {
 	}
 	if rep.Services != nil {
 		fmt.Fprintf(out, "  Services with a port: %d\n", len(rep.Services))
+	}
+	if r := rep.Restarts; r != nil {
+		fmt.Fprintf(out, "  Services that still use an old version after an update: %d\n", len(r.Old))
+		if len(r.Unknown) > 0 {
+			fmt.Fprintf(out, "    Not examined: %s\n", strings.Join(r.Unknown, ", "))
+		}
+	} else if rep.HasPackages() {
+		fmt.Fprintln(out, "  Services that still use an old version after an update: not examined")
 	}
 	if h := rep.Hardening; h != nil {
 		fmt.Fprintf(out, "  Settings of SSH and the kernel that make an attack easier: %d\n", len(h.SSH)+len(h.Kernel))
