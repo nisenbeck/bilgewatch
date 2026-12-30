@@ -168,7 +168,7 @@ func (a *App) issues(scope string) ([]issue, error) {
 		id, host := i64(t["id"]), i64(t["host_id"])
 		found := numbers[id]
 		n := i64(found["login"])
-		if t["kind"] != "host" || n == 0 || ports[host] == "" || ratings[host].exposure != "internet" {
+		if t["kind"] != "host" || n == 0 || ports[host] == "" || ratings[host].Exposure != "internet" {
 			continue
 		}
 		sev := sevMedium // The rating "internet" adds one level.

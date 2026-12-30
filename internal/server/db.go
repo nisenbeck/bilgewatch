@@ -74,6 +74,9 @@ var dbSteps = []string{
 	CREATE INDEX host_tags_tag ON host_tags(tag_id);`,
 	// Most findings are vulnerabilities. The issues need all others.
 	"CREATE INDEX findings_other ON findings(target_id) WHERE class<>'vuln'",
+	// The rating of a group, with the same values as in host_ratings
+	`ALTER TABLE host_groups ADD COLUMN exposure TEXT NOT NULL DEFAULT '';
+	ALTER TABLE host_groups ADD COLUMN weight TEXT NOT NULL DEFAULT '';`,
 }
 
 const schema = `

@@ -83,6 +83,10 @@ On the page Hosts, you can tell who can connect to a server and how important it
 
 Signs of an attack always stay critical.
 
+You can also rate a group with "Change". All hosts in the group and in the groups below it use these answers. If a host or a group below has its own answer, this answer is more important. For example, a group "Cloud" is open to the internet, but one server in it is only in your own network. To give a host no special access or importance in such a group, select "Access not decided" or "Normal importance".
+
+If you move a host to a different group, or delete a group, the host uses the rating of its new group.
+
 ## Act now
 
 The dashboard shows the findings that you should correct first. These findings are urgent:

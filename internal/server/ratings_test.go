@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -71,4 +72,76 @@ func TestHostRating(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("host-5:3")
+}
+
+// A host uses the rating of its group, and a group uses the one above, until one of them has its own answer.
+func TestGroupRating(t *testing.T) {
+	a, do := groupApp(t)
+	check := func(id int64, exposure, weight string) {
+		t.Helper()
+		all, err := a.ratings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := all[id]; got.Exposure != exposure || got.Weight != weight {
+			t.Errorf("host %d: %+v, want %s %s", id, got, exposure, weight)
+		}
+	}
+	do("POST", "/api/groups", `{"name":"Customer A","weight":"high"}`, 200)
+	do("POST", "/api/groups", `{"name":"Cloud","parent":1,"exposure":"internet"}`, 200)
+	do("POST", "/api/groups", `{"name":"Test","parent":2,"weight":"none"}`, 200)
+	do("POST", "/api/groups", `{"name":"x","weight":"internet"}`, 400)
+	do("PATCH", "/api/groups/1", `{"name":"Customer A","exposure":"x"}`, 400)
+	check(1, "", "")
+	do("PUT", "/api/hosts/1/labels", `{"group":2}`, 200)
+	do("PUT", "/api/hosts/0/labels", `{"group":3}`, 200)
+	check(1, "internet", "high")
+	check(0, "internet", "none") // "none" stops the search at this group.
+	do("PUT", "/api/hosts/1/rating", `{"exposure":"none","weight":"low"}`, 200)
+	check(1, "none", "low")
+	if sev, why := (hostRating{"none", "none"}).rate("host", sevHigh); sev != sevHigh || why != "" {
+		t.Error("none must have no effect", sev, why)
+	}
+	do("PUT", "/api/hosts/1/rating", `{}`, 200)
+	check(1, "internet", "high")
+	do("PATCH", "/api/groups/2", `{"name":"Cloud","parent":1,"exposure":"internal"}`, 200)
+	check(1, "internal", "high")
+	do("DELETE", "/api/groups/2", "", 200) // The host moves up.
+	check(1, "", "high")
+	var n int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM audit WHERE detail='Customer A / Cloud, now Customer A / Cloud, access: internal, importance: not set'").Scan(&n); err != nil || n != 1 {
+		t.Error("the audit log does not have the rating", n, err)
+	}
+	if s := do("GET", "/api/status", "", 200); !strings.Contains(s, `"weight":"high"`) {
+		t.Error(s)
+	}
+}
+
+// Groups and ratings from before this step stay, and a group starts without a rating.
+func TestGroupRatingStep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	steps := dbSteps
+	defer func() { dbSteps = steps }()
+	dbSteps = steps[:3]
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO host_groups(id,parent_id,name) VALUES(1,0,'Customer A'),(2,1,'Cloud'); INSERT INTO group_hosts VALUES(0,2),(5,2); INSERT INTO host_ratings VALUES(5,'internet','')"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	dbSteps = steps
+	if db, err = openDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	all, err := (&App{db: db}).ratings()
+	if err != nil || all[5] != (hostRating{"internet", ""}) || all[0] != (hostRating{}) {
+		t.Error(all, err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM host_groups WHERE exposure='' AND weight=''").Scan(&n); err != nil || n != 2 {
+		t.Error(n, err)
+	}
 }

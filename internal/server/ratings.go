@@ -1,6 +1,8 @@
 package server
 
 import (
+	"cmp"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,20 +36,74 @@ func widest(vs ...string) string {
 	return ""
 }
 
-type hostRating struct{ exposure, weight string }
+// hostRating has an empty value if nobody decided. The host then uses the value of its group, and a group uses the value
+// of the group above. The value "none" stops this: the host or the group has no special access or importance.
+type hostRating struct {
+	Exposure string `json:"exposure"`
+	Weight   string `json:"weight"`
+}
 
+func (r hostRating) check() error {
+	if !slices.Contains([]string{"", "none", "internet", "internal"}, r.Exposure) || !slices.Contains([]string{"", "none", "high", "low"}, r.Weight) {
+		return bad("invalid value")
+	}
+	return nil
+}
+
+// String is for the audit log.
+func (r hostRating) String() string {
+	text := func(s, none string) string {
+		switch s {
+		case "":
+			return "not set"
+		case "none":
+			return none
+		}
+		return s
+	}
+	return fmt.Sprintf("access: %s, importance: %s", text(r.Exposure, "not decided"), text(r.Weight, "normal"))
+}
+
+// ratings returns the rating of each host together with the values from its groups.
 func (a *App) ratings() (map[int64]hostRating, error) {
-	rs, err := a.db.Query("SELECT host_id,exposure,weight FROM host_ratings")
+	type group struct {
+		parent int64
+		hostRating
+	}
+	groups := map[int64]group{}
+	gs, err := a.db.Query("SELECT id,parent_id,exposure,weight FROM host_groups")
+	if err != nil {
+		return nil, err
+	}
+	defer gs.Close()
+	for gs.Next() {
+		var id int64
+		var g group
+		if err := gs.Scan(&id, &g.parent, &g.Exposure, &g.Weight); err != nil {
+			return nil, err
+		}
+		groups[id] = g
+	}
+	if err := gs.Err(); err != nil {
+		return nil, err
+	}
+	rs, err := a.db.Query(`SELECT h.id,COALESCE(r.exposure,''),COALESCE(r.weight,''),COALESCE(g.group_id,0)
+		FROM (SELECT host_id id FROM host_ratings UNION SELECT host_id FROM group_hosts) h
+		LEFT JOIN host_ratings r ON r.host_id=h.id LEFT JOIN group_hosts g ON g.host_id=h.id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rs.Close()
 	out := map[int64]hostRating{}
 	for rs.Next() {
-		var id int64
+		var id, in int64
 		var r hostRating
-		if err := rs.Scan(&id, &r.exposure, &r.weight); err != nil {
+		if err := rs.Scan(&id, &r.Exposure, &r.Weight, &in); err != nil {
 			return nil, err
+		}
+		for n := 0; in != 0 && n < maxGroups; n++ {
+			g := groups[in]
+			r.Exposure, r.Weight, in = cmp.Or(r.Exposure, g.Exposure), cmp.Or(r.Weight, g.Weight), g.parent
 		}
 		out[id] = r
 	}
@@ -61,12 +117,12 @@ func (r hostRating) rate(kind string, sev int) (int, string) {
 	}
 	change, why := 0, []string{}
 	switch {
-	case r.exposure == "internet" && slices.Contains([]string{"host", "service", "login", "port"}, kind):
+	case r.Exposure == "internet" && slices.Contains([]string{"host", "service", "login", "port"}, kind):
 		change, why = change+1, append(why, "other computers can get to the host from the internet")
-	case r.exposure == "internal":
+	case r.Exposure == "internal":
 		change, why = change-1, append(why, "the host is only in your own network")
 	}
-	switch r.weight {
+	switch r.Weight {
 	case "high":
 		change, why = change+1, append(why, "the host is important")
 	case "low":
@@ -83,15 +139,12 @@ func (a *App) putRating(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var in struct {
-		Exposure string `json:"exposure"`
-		Weight   string `json:"weight"`
-	}
+	var in hostRating
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	if !slices.Contains([]string{"", "internet", "internal"}, in.Exposure) || !slices.Contains([]string{"", "high", "low"}, in.Weight) {
-		return nil, bad("invalid value")
+	if err := in.check(); err != nil {
+		return nil, err
 	}
 	name := a.cfg.HostLabel
 	if id != 0 {
@@ -102,12 +155,6 @@ func (a *App) putRating(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if _, err := a.db.Exec("INSERT INTO host_ratings VALUES(?1,?2,?3) ON CONFLICT DO UPDATE SET exposure=?2,weight=?3", id, in.Exposure, in.Weight); err != nil {
 		return nil, err
 	}
-	text := func(s, none string) string {
-		if s == "" {
-			return none
-		}
-		return s
-	}
-	note(r, "%s: access: %s, importance: %s", name, text(in.Exposure, "not decided"), text(in.Weight, "normal"))
+	note(r, "%s: %s", name, in)
 	return okay, nil
 }

@@ -1276,16 +1276,37 @@ async function packages({ q }) {
 }
 
 // ---- Hosts ----
-const RATING = { exposure: ['Access', [['', 'Access not decided'], ['internet', 'Open to the internet'], ['internal', 'Only own network']]], weight: ['Importance', [['', 'Normal importance'], ['high', 'Important'], ['low', 'Not important']]] };
+// An empty value comes from the group. "none" does not.
+const RATING = { exposure: ['Access', [['none', 'Access not decided'], ['internet', 'Open to the internet'], ['internal', 'Only own network']]], weight: ['Importance', [['none', 'Normal importance'], ['high', 'Important'], ['low', 'Not important']]] };
+const ratingText = (k, v) => RATING[k][1].find(([x]) => x === v)[1];
+function groupRating(id, k) { for (let g = groupOf(id); g; g = groupOf(g.parent_id)) if (g[k]) return { value: g[k], group: g }; return null; }
+const ratingOf = (x, k) => x[k] || groupRating(labelsOf(x.id).group_id, k)?.value || 'none';
+// The own value "none" shows only if it replaces a value of the group.
 function ratingCell(x) {
-  const text = Object.entries(RATING).filter(([k]) => x[k]).map(([k, [, options]]) => options.find(([v]) => v === x[k])[1]);
+  const text = Object.keys(RATING).map((k) => {
+    const from = !x[k] && groupRating(labelsOf(x.id).group_id, k), v = ratingOf(x, k);
+    return v === 'none' && !(x[k] && groupRating(labelsOf(x.id).group_id, k)) ? null : [ratingText(k, v), from ? h('div', { class: 'm' }, 'From ' + groupPath(from.group.id)) : null];
+  }).filter(Boolean);
   return [(text.length ? text : ['Not rated']).map((t) => h('div', { class: text.length ? '' : 'm' }, t)), me.admin ? h('a', { href: location.hash, 'aria-label': 'Rate ' + x.name, onclick: (e) => { e.preventDefault(); openRating(x); } }, text.length ? 'Change' : 'Rate') : null];
 }
+// Without a value from a group, "as the group" and "none" have the same effect, so the form shows only one of them.
+function ratingFields(x, group) {
+  return Object.entries(RATING).map(([k, [label, options]]) => {
+    const f = h('select'), fill = (id) => {
+      const from = groupRating(id, k), value = f.options.length ? f.value : x[k] || '';
+      f.replaceChildren(h('option', { value: '' }, from ? `As the group ${from.group.name}: ${ratingText(k, from.value)}` : ratingText(k, 'none')), ...options.filter(([v]) => v !== 'none' || from || value === 'none').map(([v, l]) => h('option', { value: v }, l)));
+      f.value = value;
+    };
+    fill(group);
+    return [k, f, label, fill];
+  });
+}
+const ratingValues = (fields) => Object.fromEntries(fields.map(([k, f]) => [k, f.value]));
 function openRating(x) {
-  const fields = Object.entries(RATING).map(([k, [label, options]]) => [k, h('select', {}, options.map(([v, l]) => h('option', { value: v, selected: v === x[k] }, l))), label]);
+  const fields = ratingFields(x, labelsOf(x.id).group_id);
   $('drawer').replaceChildren(h('div', { class: 'head' }, h('h1', { tabindex: '-1' }, 'Rate ' + x.name), h('span', { class: 'sp' }), h('button', { onclick: closeDrawer }, 'Close')),
-    h('p', {}, 'Bilgewatch does not know who can connect to this host and how important it is. Your answers change the severity of its issues by a maximum of one level each. Signs of an attack always stay critical.'),
-    h('form', { class: 'form', onsubmit: act(async (e) => { e.preventDefault(); await api('hosts/' + x.id + '/rating', 'PUT', Object.fromEntries(fields.map(([k, f]) => [k, f.value]))); closeDrawer(); await render(); toast('The rating is saved. The issues use it now.'); poll(); }) },
+    h('p', {}, 'Bilgewatch does not know who can connect to this host and how important it is. Your answers change the severity of its issues by a maximum of one level each. Signs of an attack always stay critical. To rate many hosts, rate their group.'),
+    h('form', { class: 'form', onsubmit: act(async (e) => { e.preventDefault(); await api('hosts/' + x.id + '/rating', 'PUT', ratingValues(fields)); closeDrawer(); await render(); toast('The rating is saved. The issues use it now.'); poll(); }) },
       fields.map(([, f, label]) => h('label', { class: 'f' }, label, f)), h('div', {}, h('button', { class: 'p' }, 'Save'))));
   showDrawer('', 'Rate a host', false);
 }
@@ -1302,7 +1323,7 @@ function groupTable(d, shown) {
   const of = (g) => shown.filter((x) => inGroup(labelsOf(x.id).group_id, g.id)), sum = (g, k) => of(g).reduce((n, x) => n + (d.findings.find((f) => f.host_id === x.id)?.[k] || 0), 0);
   const number = (k, bad) => ({ h: k[0].toUpperCase() + k.slice(1), n: 1, f: (g) => { const n = sum(g, k); return n && bad ? h('span', { class: 'bad' }, num(n)) : num(n); } });
   return h('section', { class: 'card', id: 'groups' }, h('h2', {}, 'Groups'), table([
-    { h: 'Group', f: (g) => h('div', { style: `padding-left:${Math.min(g.level, 8) * 18}px` }, h('button', { class: 'linkbtn', title: groupPath(g.id), onclick: () => { host.value = 'g' + g.id; } }, g.name)) },
+    { h: 'Group', f: (g) => h('div', { style: `padding-left:${Math.min(g.level, 8) * 18}px` }, h('button', { class: 'linkbtn', title: groupPath(g.id), onclick: () => { host.value = 'g' + g.id; } }, g.name), Object.keys(RATING).some((k) => g[k]) ? h('div', { class: 'm' }, Object.keys(RATING).filter((k) => g[k]).map((k) => ratingText(k, g[k])).join(', ')) : null) },
     { h: 'Hosts', n: 1, f: (g) => num(of(g).length) }, { h: 'Late reports', n: 1, f: (g) => num(of(g).filter((x) => x.silent).length) }, number('urgent', true), number('critical'), number('high'),
     me.admin && { h: '', c: 'do keep', f: (g) => h('div', { class: 'acts' }, h('button', { 'aria-label': 'Add a group below ' + g.name, onclick: () => groupForm(null, g.id) }, 'Add below'), h('button', { 'aria-label': 'Change the group ' + g.name, onclick: () => groupForm(g) }, 'Change')) },
   ].filter(Boolean), list, { id: 'groups' }));
@@ -1310,11 +1331,13 @@ function groupTable(d, shown) {
 const groupSelect = (value, none, skip) => h('select', {}, h('option', { value: 0 }, none), groupTree().filter((g) => !skip || !inGroup(g.id, skip)).map((g) => h('option', { value: g.id, selected: g.id === value }, indent(g.level, g.name))));
 const afterLabels = async (text) => { closeDrawer(); await poll(); await render(); toast(text); };
 function groupForm(g, parent = 0) {
-  const name = h('input', { required: true, maxlength: 60, value: g?.name || '' }), above = groupSelect(g ? g.parent_id : parent, 'No group, this is the top level', g?.id);
-  const submit = act(async () => { await api('groups' + (g ? '/' + g.id : ''), g ? 'PATCH' : 'POST', { name: name.value, parent: +above.value }); await afterLabels(g ? 'The group is changed.' : 'The group is added.'); });
+  const name = h('input', { required: true, maxlength: 60, value: g?.name || '' }), above = groupSelect(g ? g.parent_id : parent, 'No group, this is the top level', g?.id), rating = ratingFields(g || {}, g ? g.parent_id : parent);
+  above.addEventListener('change', () => rating.forEach(([, , , fill]) => fill(+above.value)));
+  const submit = act(async () => { await api('groups' + (g ? '/' + g.id : ''), g ? 'PATCH' : 'POST', { name: name.value, parent: +above.value, ...ratingValues(rating) }); await afterLabels(g ? 'The group is changed.' : 'The group is added.'); });
   dialog(g ? 'Change a group' : 'Add a group', h('p', {}, 'Groups are a tree, for example customer, location and provider. A host is in one group. The host filter in the menu can show a group together with all groups below it.'),
-    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } }, h('label', { class: 'f' }, 'Name', name), h('label', { class: 'f' }, 'Below', above),
-      h('div', { class: 'acts' }, h('button', { class: 'p' }, g ? 'Save' : 'Add the group'), g ? h('button', { type: 'button', class: 'del', onclick: act(async () => { if (confirm(`Delete the group ${g.name}? Its hosts and the groups in it move one level up.`)) { await api('groups/' + g.id, 'DELETE'); await afterLabels('The group is deleted.'); } }) }, 'Delete') : null)));
+    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submit(e); } }, h('label', { class: 'f' }, 'Name', name), h('label', { class: 'f' }, 'Below', above), rating.map(([, f, label]) => h('label', { class: 'f' }, label, f)),
+      h('p', { class: 'm', style: 'margin:0' }, 'All hosts in this group and in the groups below it use these answers. A host or a group with its own answer does not.'),
+      h('div', { class: 'acts' }, h('button', { class: 'p' }, g ? 'Save' : 'Add the group'), g ? h('button', { type: 'button', class: 'del', onclick: act(async () => { if (confirm(`Delete the group ${g.name}? Its hosts and the groups in it move one level up and use the rating of the group there.`)) { await api('groups/' + g.id, 'DELETE'); await afterLabels('The group is deleted.'); } }) }, 'Delete') : null)));
   name.focus();
 }
 function labelForm(x) {
@@ -1343,7 +1366,7 @@ async function hosts() {
       { h: 'Host', s: (x) => x.name, f: (x) => [x.target_id ? h('a', { href: '#/target/' + x.target_id }, x.name) : x.name, hostLabels(x), h('div', {}, x.id ? null : tag('This server', '', 'Bilgewatch runs on this server'), x.silent ? tag('Late report', 'bad', x.id ? 'The last report is more than 12 hours old' : 'The local agent sent no report for some time') : null, x.old ? tag('Old agent', 'bad', 'Update the agent on this host') : x.behind ? tag('Update available', 'acc', 'There is a newer agent for this host') : null, x.no_packages ? tag('Host not examined', 'acc', NO_PACKAGES) : null)] },
       { h: 'System', s: (x) => x.os, f: (x) => [osLogo(x.os), x.os || '–', h('div', { class: 'm' }, x.kernel)] }, { h: 'Packages', n: 1, s: (x) => x.pkg_count, l: (x) => x.target_id && link('target/' + x.target_id, { tab: 'packages' }), f: (x) => x.no_packages ? '–' : num(x.pkg_count) },
       { h: 'Docker', s: (x) => x.docker ? x.images : -1, f: (x) => !x.docker ? 'No' : [h('div', { class: 'nw' }, ofHost(x, 'image', x.images)), h('div', { class: 'nw' }, ofHost(x, 'container', x.containers)), x.docker_error ? h('div', {}, tag('Does not answer', 'bad', x.docker_error)) : null] },
-      { h: 'Your rating', s: (x) => (x.exposure === 'internet' ? 2 : x.exposure === 'internal' ? 0 : 1) + (x.weight === 'high' ? 10 : x.weight === 'low' ? 0 : 5), desc: 1, title: 'It changes the severity of the issues on the host', f: ratingCell },
+      { h: 'Your rating', s: (x) => (({ internet: 2, internal: 0 })[ratingOf(x, 'exposure')] ?? 1) + (({ high: 10, low: 0 })[ratingOf(x, 'weight')] ?? 5), desc: 1, title: 'It changes the severity of the issues on the host', f: ratingCell },
       { h: 'Last report', c: 'nw', desc: 1, s: (x) => x.last_report, f: (x) => ago(x.last_report) },
       { h: 'Address', s: (x) => x.pin_ip ? x.ip : x.last_ip || '', f: (x) => !x.id ? '–' : [x.pin_ip ? x.ip : x.last_ip, h('div', { class: 'm' }, x.pin_ip ? 'Only this address' : 'Each address')] },
       me.admin && { h: '', c: 'do keep', f: (x) => !x.id ? null : h('div', { class: 'acts' }, h('button', { onclick: change(x, { pin_ip: !x.pin_ip }) }, x.pin_ip ? 'Permit each address' : 'Permit only this address'), remove(x)) },

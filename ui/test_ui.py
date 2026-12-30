@@ -1109,6 +1109,34 @@ def test_change_groups_and_tags(open_page):
         expect(guest.locator("#groups button:text-is('Change'), main a:text-is('Group and tags')")).to_have_count(0)
 
 
+def test_rate_a_group(open_page):
+    with server() as at:
+        page = open_page("#/hosts", at=at)
+        row = page.locator('main tr:has(a[aria-label="Group and tags: web1"])')
+        expect(row).to_contain_text("Not rated")
+        page.get_by_role("button", name="Change the group Customer A").click()
+        page.get_by_label("Importance").select_option("low")
+        page.click('dialog button:text-is("Save")')
+        expect(page.locator("#groups tbody tr").nth(0)).to_contain_text("Not important")
+        expect(row).to_contain_text(re.compile("Not important.*From Customer A", re.S))
+        # A new group shows the rating that it gets from the group above.
+        page.click('main button:text-is("Add group")')
+        expect(page.get_by_label("Importance").locator("option").first).to_have_text("Normal importance")
+        page.select_option('dialog label:has-text("Below") select', label="Customer A")
+        expect(page.get_by_label("Importance").locator("option").first).to_have_text("As the group Customer A: Not important")
+        page.click('dialog button:text-is("Close")')
+        page.goto(page.url.split("#")[0] + "#/issues?kind=service")
+        page.locator("main tbody tr [data-rule]").click()
+        expect(page.locator("dialog[open]")).to_contain_text("the host is not important")
+        # The host can have its own answer.
+        page.goto(page.url.split("#")[0] + "#/hosts")
+        page.get_by_role("link", name="Rate web1").click()
+        page.get_by_label("Importance").select_option("none")
+        page.click('dialog button:text-is("Save")')
+        expect(row).to_contain_text("Normal importance")
+        expect(row).not_to_contain_text("From Customer A")
+
+
 def test_host_select_keeps_the_focus(open_page):
     page = open_page("#/inventory")
     page.focus("#host select")

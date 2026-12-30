@@ -68,7 +68,7 @@ func (a *App) labels(out map[string]any) (err error) {
 	if out["local"], err = row(a.db, "SELECT h.id,"+of+" FROM (SELECT 0 id) h"); err != nil {
 		return err
 	}
-	if out["groups"], err = rows(a.db, "SELECT id,parent_id,name FROM host_groups ORDER BY name COLLATE NOCASE"); err != nil {
+	if out["groups"], err = rows(a.db, "SELECT id,parent_id,name,exposure,weight FROM host_groups ORDER BY name COLLATE NOCASE"); err != nil {
 		return err
 	}
 	out["tags"], err = rows(a.db, "SELECT id,name FROM tags ORDER BY name COLLATE NOCASE")
@@ -78,11 +78,15 @@ func (a *App) labels(out map[string]any) (err error) {
 type groupForm struct {
 	Name   string `json:"name"`
 	Parent int64  `json:"parent"`
+	hostRating
 }
 
 // readGroup examines the form. The caller holds the transaction, so the tree does not change after the check.
 func readGroup(tx *sql.Tx, in *groupForm, id int64) (err error) {
 	if in.Name, err = label(in.Name); err != nil {
+		return err
+	}
+	if err := in.check(); err != nil {
 		return err
 	}
 	var x int
@@ -136,7 +140,7 @@ func (a *App) postGroup(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if n >= maxGroups {
 		return nil, bad("There are too many groups.")
 	}
-	if err := tx.QueryRow("INSERT INTO host_groups(name,parent_id) VALUES(?,?) RETURNING id", in.Name, in.Parent).Scan(&id); err != nil {
+	if err := tx.QueryRow("INSERT INTO host_groups(name,parent_id,exposure,weight) VALUES(?,?,?,?) RETURNING id", in.Name, in.Parent, in.Exposure, in.Weight).Scan(&id); err != nil {
 		return nil, err
 	}
 	path, err := groupPath(tx, id)
@@ -146,7 +150,7 @@ func (a *App) postGroup(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	note(r, "%s", path)
+	note(r, "%s, %s", path, in.hostRating)
 	return map[string]any{"id": id}, nil
 }
 
@@ -171,7 +175,7 @@ func (a *App) patchGroup(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := readGroup(tx, &in, id); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec("UPDATE host_groups SET name=?,parent_id=? WHERE id=?", in.Name, in.Parent, id); err != nil {
+	if _, err := tx.Exec("UPDATE host_groups SET name=?,parent_id=?,exposure=?,weight=? WHERE id=?", in.Name, in.Parent, in.Exposure, in.Weight, id); err != nil {
 		return nil, err
 	}
 	after, err := groupPath(tx, id)
@@ -181,7 +185,7 @@ func (a *App) patchGroup(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	note(r, "%s, now %s", before, after)
+	note(r, "%s, now %s, %s", before, after, in.hostRating)
 	return okay, nil
 }
 
