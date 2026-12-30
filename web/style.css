@@ -153,6 +153,8 @@ td.keep:not(:empty){position:sticky;right:0;background:var(--sheet);padding-left
 #scanstate{display:inline-flex;align-items:center;gap:8px;min-height:34px;margin-right:0;font-weight:600;outline-offset:4px}.spin{width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%}
 @media(prefers-reduced-motion:no-preference){.spin{animation:spin 1s linear infinite}}@keyframes spin{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:no-preference){.strip i{animation:draw .5s ease-out}}@keyframes draw{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+/* A new page and new details move a little to their place. Only the position changes, so the text is readable at once. */
+@media(prefers-reduced-motion:no-preference){.in,dialog.beside[open],#palette[open]{animation:in .16s ease-out}#drawer[open]:not(.beside){animation:slide .18s ease-out}}@keyframes in{from{transform:translateY(8px)}}@keyframes slide{from{transform:translateX(40px)}}
 @media(forced-colors:active){.lad i,.strip i,.tag.flag,.alarm::before{forced-color-adjust:none}}
 .lead{font-size:18px;margin:4px 0 12px}
 @media print{#rail,#toast,#tip,.noprint,.note.filter,details{display:none!important}body{display:block;background:#fff}main{margin:0;padding:0;max-width:none}.card,.issue,tr{break-inside:avoid}h2,h3{break-after:avoid}.card:has(.issue){break-inside:auto}@page{margin:16mm}}

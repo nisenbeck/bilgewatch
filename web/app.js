@@ -1927,7 +1927,7 @@ async function render() {
   const keep = path === lastPath && document.activeElement?.closest('#main [data-keep]')?.dataset.keep; // The live update draws the same element again.
   // A forgotten filter looks like lost data.
   const filtered = isFiltered() && FILTERED.includes(r.page);
-  $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, filterName()), '.'), h('button', { onclick: () => { showAllHosts(); $('main').focus(); } }, 'Show all hosts')) : null, c));
+  $('main').replaceChildren(h('div', { class: lastPath && path !== lastPath ? 'in' : null }, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, filterName()), '.'), h('button', { onclick: () => { showAllHosts(); $('main').focus(); } }, 'Show all hosts')) : null, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
   if (keep) $('main').querySelector(`[data-keep="${keep}"]`)?.focus({ preventScroll: true });
   mark();

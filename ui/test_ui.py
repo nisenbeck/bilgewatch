@@ -1554,6 +1554,31 @@ def test_trends_in_the_inventory(open_page):
     expect(row).to_be_visible()
 
 
+def test_soft_changes(open_page):
+    moves = lambda page, what: page.evaluate("(x) => getComputedStyle(document.querySelector(x)).animationName", what)
+    page = open_page("#/findings")
+    assert moves(page, "#main>div") == "none"  # The first page is there at once.
+    page.click('#nav a[data-page="issues"]')
+    expect(page.locator("main h1")).to_have_text("Issues")
+    assert moves(page, "#main>div") == "in"
+    page.click('#nav a[data-page="findings"]')
+    expect(page.locator("main h1")).to_have_text("Findings")
+    page.get_by_label("Severity").select_option("4")
+    expect(page.locator("#main>div.in")).to_have_count(0)  # A filter or a live update does not move the page.
+    page.locator("main [data-rule]").first.click()
+    expect(page.locator("dialog[open] h1")).to_be_visible()
+    assert moves(page, "#drawer") == "slide"
+
+    page = open_page("#/findings", reduced_motion="reduce")
+    page.locator("main [data-rule]").first.click()
+    expect(page.locator("dialog[open] h1")).to_be_visible()
+    assert moves(page, "#drawer") == "none"
+    page.keyboard.press("Escape")
+    page.click('#nav a[data-page="issues"]')
+    expect(page.locator("main h1")).to_have_text("Issues")
+    assert moves(page, "#main>div") == "none"
+
+
 def test_old_list_of_services(open_page):
     page = open_page("#/hosts")
 
