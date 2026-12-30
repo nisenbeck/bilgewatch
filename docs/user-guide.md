@@ -17,7 +17,7 @@
 | Map | The path from a host through project, container and image to a package and a CVE |
 | Actions | Newer images, old containers, newer versions, package fixes, base images, end of support and clean-up |
 | Inventory | All targets with operating system, age and state, and one page for each Compose project |
-| Hosts | All monitored servers with their groups and tags, and the tab "Missing updates" |
+| Hosts | All monitored servers with their groups and tags, the tab "Overview" with one tile for each server, and the tab "Missing updates" |
 | Packages | Which targets contain a package, and in which version |
 | Benchmark | The settings of all containers, compared with the CIS Docker Benchmark |
 | Scans | The scans that run, the queue in the order of the work, and the history |
@@ -77,6 +77,12 @@ An admin adds a group with "Add group" and puts a host into it with "Group and t
 The page Hosts shows the numbers of each group, together with all groups below it. Click a group, or select it in the menu, to see only its hosts on all pages, also in the report. If you also select tags, a host must have all of them.
 
 Groups and tags only sort and filter. Each user of Bilgewatch sees all hosts, so do not use them to separate the access of customers.
+
+### Overview of the hosts
+
+The tab "Overview" of the page Hosts shows one tile for each server, below its group. The colour is the worst [issue](#issues) of the server with its images and containers. A server without an issue is green. If Bilgewatch cannot examine a server without an issue, or if its report is late, the tile has a striped line. Click a group to see only this group.
+
+The page updates itself, and it has a button for the full screen. It does not keep the session, so a screen on a wall needs a new login after 12 hours without a click.
 
 ### Rate a host
 

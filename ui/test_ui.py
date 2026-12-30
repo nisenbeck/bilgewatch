@@ -55,6 +55,7 @@ PAGES = {
     "other-host-project": "#/project/1%2Fshop",
     "audit": "#/audit",
     "host-updates": "#/updates",
+    "tiles": "#/tiles",
     "one-host-updates": "#/target/21?tab=updates",
     "host-services": "#/target/1?tab=services",
     "host-services-not-examined": "#/target/22?tab=services",
@@ -281,6 +282,30 @@ def test_quick_search_scans(open_page):
     page.keyboard.press("Control+k")
     page.keyboard.type("scan")
     expect(page.locator("#found li")).to_have_text([re.compile("^Scans")])
+
+
+def test_tiles(open_page):
+    page = open_page("#/hosts")
+    page.click('.tabs a:text-is("Overview")')
+    customer = page.locator("main .customer")
+    expect(customer.locator("h2")).to_have_text(["Customer A", "Without a group"])
+    expect(customer.nth(0).locator("h3")).to_have_text(["Cloud", "Office"])
+    tile = lambda name: page.locator(".tile", has=page.locator(f'b:text-is("{name}")'))
+    expect(tile("web1")).to_have_class("tile k4")
+    expect(tile("web1")).to_contain_text("An attacker can get into a service of the host")
+    expect(tile("mail")).to_have_class("tile k3")
+    expect(tile("mail")).to_contain_text("Late report")
+    expect(tile("shop")).to_have_class("tile unknown")  # Without a report, the host must not look safe.
+    expect(tile("shop")).to_contain_text("Not examined")
+    tile("web1").focus()
+    page.evaluate("dispatchEvent(new Event('visibilitychange'))")  # The live update
+    page.wait_for_timeout(500)
+    expect(tile("web1")).to_be_focused()
+    page.get_by_role("button", name="Office").click()
+    expect(page.locator(".tile")).to_have_count(1)
+    expect(page.locator(".note.filter")).to_contain_text("Customer A / Office")
+    tile("mail").click()
+    expect(page.locator("main h1")).to_have_text("mail")
 
 
 def test_updates_tab(open_page):

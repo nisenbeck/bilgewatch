@@ -1422,6 +1422,30 @@ async function hosts() {
     d.on && active.some((x) => x.old || x.behind) ? h('div', { class: 'card cmd-card', style: 'margin-top:16px' }, h('div', { class: 'head', style: 'margin:0 0 8px' }, h('b', {}, 'Update an agent'), h('span', { class: 'sp' }), copyBtn(() => d.update)),
       h('p', { class: 'm' }, 'Start this command on each host with the label "Old agent" or "Update available". An old agent sends reports in an old format. An agent with an available update works, but it can miss something.'), h('pre', { class: 'cmdbox mono' }, d.update)) : null];
 }
+// ---- Tiles of the hosts ----
+// The colour is the worst issue, not the worst finding: almost each server has a critical CVE that nobody can use.
+async function tiles() {
+  const [d, issues] = await Promise.all([api('hosts' + view()), api('issues' + view())]);
+  const all = [d.local, ...d.items.filter((x) => x.state === 'active')].filter((x) => onHost({ host_id: x.id })).map((x) => {
+    const mine = issues.filter((i) => i.host_id === x.id), top = Math.max(0, ...mine.map((i) => i.sev));
+    const problem = !x.target_id || x.no_packages || !x.pkg_count ? 'Not examined' : x.silent ? 'Late report' : x.docker_error ? 'Docker does not answer' : '';
+    return { ...x, mine, top, problem, state: top ? 'k' + top : problem ? 'unknown' : 'good', urgent: d.findings.find((f) => f.host_id === x.id)?.urgent || 0, group: labelsOf(x.id).group_id };
+  }).sort((a, b) => b.top - a.top || !!b.problem - !!a.problem || a.name.localeCompare(b.name, 'en', { numeric: true }));
+  const tile = (x) => h('a', { class: 'tile ' + x.state, 'data-keep': 'host-' + x.id, href: x.target_id ? '#/target/' + x.target_id : '#/hosts' }, h('b', {}, x.name),
+    x.top ? sev(x.top) : h('span', {}, x.problem || 'No issue'), h('span', { class: 'm' }, x.top ? [count(x.mine.length, 'issue'), x.problem].filter(Boolean).join(', ') : x.urgent ? `${num(x.urgent)} to act on now` : ''),
+    x.top ? h('span', { class: 'm why' }, x.mine.find((i) => i.sev === x.top).title) : null);
+  const box = (l) => l.length ? h('div', { class: 'tiles' }, l.map(tile)) : null;
+  const summary = (l) => [count(l.length, 'host'), ...[4, 3, 2, 1].map((n) => [l.filter((x) => x.top === n).length, SEV[n].toLowerCase()]).filter(([n]) => n).map(([n, t]) => `${n} ${t}`), l.some((x) => x.problem) ? `${l.filter((x) => x.problem).length} with an incomplete check` : ''].filter(Boolean).join(', ');
+  const tree = groupTree(), below = (g) => all.filter((x) => inGroup(x.group, g.id)), rest = all.filter((x) => !groupOf(x.group));
+  const name = (g, text) => h('button', { class: 'linkbtn', 'data-keep': 'group-' + g.id, title: 'Show only this group', onclick: () => { host.value = 'g' + g.id; } }, text);
+  return [hostsHead('tiles', document.fullscreenEnabled ? h('button', { 'data-keep': 'full', onclick: act(() => document.fullscreenElement ? document.exitFullscreen() : $('main').requestFullscreen()) }, 'Full screen') : null),
+    h('p', { class: 'sub' }, `${summary(all)}. The colour shows the worst issue of the server with its images and containers.`),
+    ...tree.filter((g) => !g.level && below(g).length).map((g) => h('section', { class: 'card customer' }, h('div', { class: 'sech' }, h('h2', {}, name(g, g.name)), h('span', { class: 'm' }, summary(below(g)))),
+      box(all.filter((x) => x.group === g.id)), tree.filter((s) => s.level && inGroup(s.id, g.id) && all.some((x) => x.group === s.id)).map((s) => [h('h3', {}, name(s, groupPath(s.id).slice(g.name.length + 3))), box(all.filter((x) => x.group === s.id))]))),
+    rest.length ? h('section', { class: 'card customer' }, tree.length ? h('div', { class: 'sech' }, h('h2', {}, 'Without a group'), h('span', { class: 'm' }, summary(rest))) : null, box(rest)) : null,
+    all.length ? null : h('div', { class: 'empty' }, 'No host agrees with the filter.')];
+}
+
 // ---- Updates of the hosts ----
 const securityTag = () => tag('Security', 'bad', 'A security source of the distribution has this update');
 const waiting = (x) => (x.list?.items || []).filter((u) => !u.held);
@@ -1685,7 +1709,7 @@ async function settings() {
 const SETTINGS = [['settings', 'Scans'], ['registries', 'Registries'], ['backup', 'Backup'], ['users', 'Users', true], ['audit', 'Audit log', true], ['tools', 'Third-party tools'], ['account', 'Your account']];
 const pageTabs = (tabs, active) => h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/' + k, 'data-page': k, 'aria-current': k === active ? 'page' : null }, l)));
 const settingsHead = (active, ...right) => [head('Settings', right), pageTabs(SETTINGS.filter(([, , admin]) => !admin || me.admin), active)];
-const hostsHead = (active, ...right) => [head('Hosts', right), pageTabs([['hosts', 'Servers'], ['updates', 'Missing updates']], active)];
+const hostsHead = (active, ...right) => [head('Hosts', right), pageTabs([['hosts', 'Servers'], ['tiles', 'Overview'], ['updates', 'Missing updates']], active)];
 
 const account = () => [settingsHead('account'), h('p', { class: 'sub2' }, 'You are signed in as ', h('b', {}, me.user), me.admin ? '. You are an admin and can change everything.' : '. You can read everything, but only an admin can make changes.'), h('div', { class: 'grid two' }, passwordCard(), factorCard())];
 // The server opens nothing else before the second factor is active.
@@ -1753,7 +1777,7 @@ async function registryCard() {
 // ---- Quick search ----
 // Commands that need no data from the server. "text" has more words for the search.
 function commands() {
-  const r = route(), go = (to) => () => { location.hash = to; }, list = NAV.flatMap(([, items]) => items).concat([['updates', 'Missing updates'], ['report', 'Report'], ['compare', 'Compare images']], SETTINGS.filter(([k, , admin]) => k !== 'settings' && (!admin || me.admin))).map(([k, l]) => ({ name: l, kind: 'Page', run: go(k === 'dashboard' ? '#/' : '#/' + k) }));
+  const r = route(), go = (to) => () => { location.hash = to; }, list = NAV.flatMap(([, items]) => items).concat([['tiles', 'Overview of the hosts'], ['updates', 'Missing updates'], ['report', 'Report'], ['compare', 'Compare images']], SETTINGS.filter(([k, , admin]) => k !== 'settings' && (!admin || me.admin))).map(([k, l]) => ({ name: l, kind: 'Page', run: go(k === 'dashboard' ? '#/' : '#/' + k) }));
   const state = $('scanstate')?.dataset.state;
   if (me.admin && r.page === 'target' && state === '') list.unshift({ name: 'Scan this target now', kind: 'Action', run: () => scanNow(r.id) });
   if (me.admin) list.push({ name: 'Scan all targets now', kind: 'Action', run: startAll });
@@ -1816,11 +1840,11 @@ function openPalette() {
 // ---- Shell ----
 const NAV = [[null, [['dashboard', 'Dashboard'], ['issues', 'Issues'], ['findings', 'Findings'], ['map', 'Map'], ['actions', 'Actions']]], ['What you run', [['inventory', 'Inventory'], ['hosts', 'Hosts'], ['packages', 'Packages'], ['cis', 'Benchmark']]],
   ['Records', [['scans', 'Scans'], ['exceptions', 'Exceptions'], ['settings', 'Settings']]]];
-const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, updates, target: targetPage, findings, packages, scans, exceptions, audit, tools, users, settings, registries, backup, account };
+const PAGES = { dashboard, issues, cis, report, map: mapPage, project: projectPage, actions, compare, inventory, hosts, tiles, updates, target: targetPage, findings, packages, scans, exceptions, audit, tools, users, settings, registries, backup, account };
 // These pages have no entry of their own in the menu.
-const PARENT = { target: 'inventory', project: 'inventory', compare: 'inventory', report: 'dashboard', updates: 'hosts', ...Object.fromEntries(SETTINGS.map(([k]) => [k, 'settings'])) };
+const PARENT = { target: 'inventory', project: 'inventory', compare: 'inventory', report: 'dashboard', updates: 'hosts', tiles: 'hosts', ...Object.fromEntries(SETTINGS.map(([k]) => [k, 'settings'])) };
 // The pages that use the host filter
-const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'hosts', 'updates', 'findings', 'packages', 'scans', 'exceptions'];
+const FILTERED = ['dashboard', 'issues', 'cis', 'report', 'map', 'actions', 'inventory', 'hosts', 'tiles', 'updates', 'findings', 'packages', 'scans', 'exceptions'];
 const menuNumbers = () => { for (const a of document.querySelectorAll('nav a,.tabs a[data-page=updates]')) { const n = me.counts?.[a.dataset.page]; n ? a.dataset.n = num(n) : delete a.dataset.n; if (a.dataset.page === 'dashboard') { const p = n ? `${count(n, 'problem')} to check` : ''; a.title = p; p ? a.setAttribute('aria-label', 'Dashboard, ' + p) : a.removeAttribute('aria-label'); } } };
 let seq = 0, lastPath = '';
 async function render() {
@@ -1844,10 +1868,12 @@ async function render() {
   }
   if (my !== seq) return; // A newer navigation is active.
   $('tip').hidden = true;
+  const keep = path === lastPath && document.activeElement?.closest('#main [data-keep]')?.dataset.keep; // The live update draws the same element again.
   // A forgotten filter looks like lost data.
   const filtered = isFiltered() && FILTERED.includes(r.page);
   $('main').replaceChildren(h('div', {}, filtered ? h('div', { class: 'note filter' }, h('span', {}, 'Host filter: this page shows only ', h('b', {}, filterName()), '.'), h('button', { onclick: () => { showAllHosts(); $('main').focus(); } }, 'Show all hosts')) : null, c));
   if (refocus) { $('main').querySelector(`[data-sort="${refocus}"]`)?.focus({ preventScroll: true }); refocus = null; }
+  if (keep) $('main').querySelector(`[data-keep="${keep}"]`)?.focus({ preventScroll: true });
   mark();
   menuNumbers();
   // On a phone, the tabs are one line that scrolls.
@@ -1919,8 +1945,8 @@ async function poll() {
       h('p', {}, 'Bilgewatch ' + s.version)].filter(Boolean));
     const busy = `${s.running.map((x) => x.id)} ${s.queued}`, changed = lastFinished !== undefined && (lastFinished !== s.last_finished || wasBusy !== busy);
     lastFinished = s.last_finished; wasBusy = busy;
-    const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
-    if (changed && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) { background = true; try { await render(); } finally { background = false; } }
+    const r = route(), live = ['dashboard', 'inventory', 'scans', 'hosts', 'tiles'].includes(r.page) || (r.page === 'target' && !r.q.get('tab'));
+    if ((changed || r.page === 'tiles') && live && !$('drawer').open && !$('main').querySelector('input:focus,select:focus,details[open]')) { background = true; try { await render(); } finally { background = false; } }
   } catch { $('status').replaceChildren(h('p', {}, h('b', {}, 'No connection to the server.'))); } finally {
     clearTimeout(timer);
     if (!document.hidden) timer = setTimeout(poll, wait);

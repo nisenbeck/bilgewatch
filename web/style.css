@@ -163,6 +163,13 @@ table.fixed.slim{min-width:0}
 .levels button[aria-pressed=false]{color:var(--ink2);border-style:dashed}.levels button[aria-pressed=false] .lad{filter:grayscale(1);opacity:.6}.levels button[aria-pressed=true]{border-color:var(--ink2)}
 .seg button{border-radius:0}.seg button+button{margin-left:-1px}.seg button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--sheet)}
 
+/* Tiles of the hosts. The text has the same information as the colour. */
+.customer{margin-bottom:28px}.customer h3{margin:16px 0 8px;font-weight:500}.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.tile{--c:var(--off);display:flex;flex-direction:column;gap:3px;min-height:104px;padding:10px 12px;color:var(--ink);text-decoration:none;background:color-mix(in srgb,var(--c) 14%,var(--sheet));border-top:5px solid var(--c);border-radius:3px;overflow-wrap:anywhere}.tile:hover{background:color-mix(in srgb,var(--c) 24%,var(--sheet))}
+.tile .m{color:var(--ink)}.tile b{font-size:15px}.tile.k4{--c:var(--s4)}.tile.k3{--c:var(--s3)}.tile.k2{--c:var(--s2)}.tile.k1{--c:var(--s1)}.tile.good{--c:var(--good)}
+.tile.unknown{border-image:repeating-linear-gradient(135deg,var(--s2) 0 6px,var(--ink) 6px 12px) 5}
+main:fullscreen{background:var(--sheet);max-width:none;overflow:auto}main:fullscreen .tiles{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+
 /* Quick search */
 #find{margin:0 22px 14px;justify-content:space-between;color:var(--rail-t);border-color:var(--rail-m);font-weight:400}#find:hover{background:var(--rail-on)}kbd{font:12px/1.4 Archivo,Arial,sans-serif}#find kbd{color:var(--rail-m)}
 #palette{inset:12vh 0 auto;margin:0 auto;width:min(640px,calc(100vw - 24px));height:auto;max-height:70vh;padding:0;border:1px solid var(--ink2);border-radius:4px;overflow:hidden}#palette[open]{display:flex;flex-direction:column}
