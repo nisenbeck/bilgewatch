@@ -48,6 +48,17 @@ func TestTargetTrend(t *testing.T) {
 		}
 		exec("INSERT INTO findings(target_id,fp,class,rule,sev,fixed,first_seen,last_seen,resolved_at,ignore_id) VALUES(?,?,'vuln','CVE-1',?,?,?,1,?,?)", f.target, fmt.Sprint(i), f.sev, f.fixed, noon(f.from), end, f.ignored)
 	}
+	small, err := a.smallTrends("", now)
+	if err != nil || len(small) != 0 {
+		t.Error("a target without a scan looks safe:", small, err)
+	}
+	exec("UPDATE targets SET last_scan_at=? WHERE id IN(900,902)", noon(0))
+	if small, err = a.smallTrends("", now); err != nil || len(small) != 2 || fmt.Sprint(small[900]) != "[0 2 2 1 1]" || fmt.Sprint(small[902]) != "["+strings.Repeat("1 ", 29)+"1]" {
+		t.Error(small, err)
+	}
+	if small, err = a.smallTrends(" AND t.id=902", now); err != nil || len(small) != 1 {
+		t.Error("the filter has no effect:", small, err)
+	}
 	want := ""
 	for i, n := range []string{"0/0/0/0/0", "1/1/0/0/1", "1/1/0/0/1", "0/1/0/0/0", "0/1/1/0/0"} {
 		want += now.AddDate(0, 0, i-4).Format("02") + ":" + n + " "

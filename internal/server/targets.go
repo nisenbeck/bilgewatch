@@ -177,6 +177,58 @@ func (a *App) targetTrend(id int64, now time.Time) ([]trendDay, error) {
 	return out, nil
 }
 
+const smallTrendDays = 30
+
+func (a *App) getTrends(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return a.smallTrends(hostSQL(r.URL.Query()), time.Now())
+}
+
+// smallTrends has the number of critical and high findings at the end of each day for all targets. It counts like
+// targetTrend. A target has no value for the days before its first scan, because zero would look like a safe target.
+func (a *App) smallTrends(where string, now time.Time) (map[int64][]int64, error) {
+	ends := make([]int64, smallTrendDays)
+	for i := range ends {
+		ends[i] = time.Date(now.Year(), now.Month(), now.Day()-smallTrendDays+2+i, 0, 0, 0, 0, now.Location()).Unix()
+	}
+	scanned, err := rows(a.db, `SELECT t.id,COALESCE((SELECT MIN(s.finished_at) FROM scans s WHERE s.target_id=t.id AND s.status='done'),t.last_scan_at) first
+		FROM targets t WHERE t.present=1 AND t.last_scan_at>0`+where)
+	if err != nil {
+		return nil, err
+	}
+	// All findings from before the first day are one group. This keeps the number of groups small.
+	groups, err := rows(a.db, `SELECT f.target_id,MAX(f.first_seen,?1) seen,f.resolved_at,MIN(f.first_seen) first,COUNT(*) n
+		FROM findings f JOIN targets t ON t.id=f.target_id WHERE t.present=1 AND t.last_scan_at>0 AND f.sev>=3 AND f.ignore_id=0
+		AND (f.resolved_at=0 OR f.resolved_at>=?1)`+where+" GROUP BY 1,2,3", ends[0]-1)
+	if err != nil {
+		return nil, err
+	}
+	first, counts := map[int64]int64{}, map[int64][]int64{}
+	for _, t := range scanned {
+		id := t["id"].(int64)
+		first[id], counts[id] = t["first"].(int64), make([]int64, smallTrendDays)
+	}
+	for _, g := range groups {
+		id, seen, resolved := g["target_id"].(int64), g["seen"].(int64), g["resolved_at"].(int64)
+		if counts[id] == nil {
+			continue // The first scan of the target ended between the two queries.
+		}
+		first[id] = min(first[id], g["first"].(int64))
+		for i, end := range ends {
+			if seen < end && (resolved == 0 || resolved >= end) {
+				counts[id][i] += g["n"].(int64)
+			}
+		}
+	}
+	for id, c := range counts {
+		skip := 0
+		for skip < len(ends)-1 && ends[skip] <= first[id] {
+			skip++
+		}
+		counts[id] = c[skip:]
+	}
+	return counts, nil
+}
+
 var imageRef = regexp.MustCompile(`^[a-z0-9][A-Za-z0-9._:/@-]{0,300}$`)
 
 func (a *App) addTarget(_ http.ResponseWriter, r *http.Request) (any, error) {

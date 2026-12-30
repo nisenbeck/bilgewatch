@@ -252,7 +252,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 	has("/api/findings", `"total":{"n":3}`)
-	for _, p := range []string{"/api/summary", "/api/summary?scope=in_use", "/api/actions", "/api/actions?scope=in_use", "/api/compare?a=1&b=1", "/api/registries", "/api/findings?fix=no", "/api/findings?fix=yes&pkg=openssl", "/api/targets", "/api/targets/1", "/api/rules/CVE-1", "/api/packages?q=ssl", "/api/scans", "/api/settings", "/api/status", "/api/findings.csv", "/", "/healthz"} {
+	for _, p := range []string{"/api/summary", "/api/summary?scope=in_use", "/api/actions", "/api/actions?scope=in_use", "/api/compare?a=1&b=1", "/api/registries", "/api/findings?fix=no", "/api/findings?fix=yes&pkg=openssl", "/api/targets", "/api/trends", "/api/targets/1", "/api/rules/CVE-1", "/api/packages?q=ssl", "/api/scans", "/api/settings", "/api/status", "/api/findings.csv", "/", "/healthz"} {
 		has(p, "")
 	}
 	if err := a.housekeeping(); err != nil {

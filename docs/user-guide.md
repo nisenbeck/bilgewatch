@@ -34,6 +34,8 @@ The page of each host, image, container and directory shows how its open finding
 - If a resolved finding comes back, it counts only from this day.
 - The page of a host has only the findings of the server itself. To see the trend with all its images and containers, select the host in the menu and open the dashboard.
 
+The column "30 days" of the inventory shows the same trend as a small line, with the change of the critical and high findings. Click the column heading to see first where the number increased most. A target that is new has a shorter time, from its first scan. Each line has its own scale, so compare the numbers and not the heights.
+
 To sort a table, click a column heading. A map symbol in a table opens the map for this entry.
 
 ## Issues

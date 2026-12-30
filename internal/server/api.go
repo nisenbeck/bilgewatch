@@ -64,6 +64,7 @@ func (a *App) routes(static fs.FS) http.Handler {
 	api.HandleFunc("POST /api/registries", a.change("Registry login saved", a.addRegistry))
 	api.HandleFunc("DELETE /api/registries/{host}", a.change("Registry login deleted", a.deleteRegistry))
 	api.HandleFunc("GET /api/targets", handle(a.getTargets))
+	api.HandleFunc("GET /api/trends", handle(a.getTrends))
 	api.HandleFunc("POST /api/targets", a.change("Registry image added", a.addTarget))
 	api.HandleFunc("GET /api/targets/{id}", handle(a.getTarget))
 	api.HandleFunc("PATCH /api/targets/{id}", a.change("Target changed", a.patchTarget))

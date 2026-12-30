@@ -1536,6 +1536,24 @@ def test_accept_selected_findings(open_page):
         expect(page.locator("main tbody input")).to_have_count(0)
 
 
+def test_trends_in_the_inventory(open_page):
+    page = open_page("#/inventory")
+    row = page.locator('main tbody tr', has=page.locator('td.name a[href="#/target/2"]'))
+    total = page.evaluate("fetch('/api/targets/2').then((r) => r.json()).then((d) => d.counts)")
+    expect(row.locator(".small svg")).to_have_attribute("aria-label", re.compile(f", {total['critical'] + total['high']} today$"))
+    assert page.evaluate("(() => { const e = document.querySelector('main .scroll'); return e.scrollWidth - e.clientWidth; })()") <= 0
+    page.click('main th button:has-text("30 days")')
+    expect(page.locator('main th[aria-sort="descending"]')).to_contain_text("30 days")
+    changes = [int(x.replace("\u2212", "-")) for x in page.locator("main .small b").all_inner_texts()]
+    assert changes and changes == sorted(changes, reverse=True)
+
+    page.route("**/api/trends*", lambda route: route.fulfill(status=500, content_type="application/json", body='{"error":"No answer"}'))
+    page.reload()
+    expect(page.locator("main")).to_contain_text("The trends are not available.")
+    refused(open_page, "500")
+    expect(row).to_be_visible()
+
+
 def test_old_list_of_services(open_page):
     page = open_page("#/hosts")
 

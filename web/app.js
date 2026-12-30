@@ -142,7 +142,7 @@ function marks(c, unit = marksOf([c])) {
     [['critical', 4, 22], ['high', 3, 16]].map(([k, s, high]) => c[k] ? h('i', { style: `width:${Math.ceil(c[k] / unit) * 5 - 2}px;height:${high}px;background:repeating-linear-gradient(90deg,var(--s${s}) 0 3px,transparent 3px 5px)` }) : null),
     lower ? h('span', { class: 'm' }, c.critical || c.high ? `+ ${num(lower)} other` : `${num(lower)} of lower severity`) : null);
 }
-const marksCol = (items) => { const unit = marksOf(items); return { h: markText(unit), id: 'marks', desc: 1, title: 'The marks are critical and high findings. A click sorts by the number of all findings.', s: (x) => x.last_scan_at === 0 ? null : total(x), f: (x) => x.last_scan_at === 0 ? h('span', { class: 'm' }, 'No scan yet') : marks(x, unit) }; };
+const marksCol = (items, max) => { const unit = marksOf(items, max); return { h: markText(unit), id: 'marks', desc: 1, title: 'The marks are critical and high findings. A click sorts by the number of all findings.', s: (x) => x.last_scan_at === 0 ? null : total(x), f: (x) => x.last_scan_at === 0 ? h('span', { class: 'm' }, 'No scan yet') : marks(x, unit) }; };
 const sevLegend = (c) => h('div', { class: 'legend' }, KEYS.map((k, i) => (k !== 'unknown' || c[k]) ? sev(4 - i, h('b', {}, num(c[k]))) : null));
 
 // A click on a header sorts: first click, reverse, then the standard order again.
@@ -835,8 +835,18 @@ async function compare({ q }) {
 }
 
 // ---- Inventory ----
+// Each line has its own scale: it shows the direction, and the columns beside it show the number.
+function smallTrend(data) {
+  const W = 44, H = 18, top = Math.max(1, ...data), first = data[0], last = data.at(-1), diff = last - first;
+  const text = `${num(first)} critical and high ${first === 1 ? 'finding' : 'findings'} ${data.length - 1} ${data.length === 2 ? 'day' : 'days'} ago, ${num(last)} today`;
+  return h('span', { class: 'small ' + (diff > 0 ? 'up' : diff < 0 ? 'down' : ''), title: text },
+    h('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': text }, h('path', { d: data.map((n, i) => (i ? 'L' : 'M') + (1 + (W - 2) * i / (data.length - 1)).toFixed(1) + ' ' + (H - 2 - (H - 4) * n / top).toFixed(1)).join('') })),
+    h('b', {}, diff > 0 ? '+' + num(diff) : diff < 0 ? '\u2212' + num(-diff) : '0'));
+}
 async function inventory({ q }) {
-  const all = await api('targets' + view());
+  let noTrends = '';
+  const [all, trends] = await Promise.all([api('targets' + view()), api('trends' + view()).catch((e) => { noTrends = e.message; return {}; })]);
+  const change = (t) => trends[t.id]?.length > 1 ? trends[t.id].at(-1) - trends[t.id][0] : null;
   const f = { q: (q.get('q') || '').toLowerCase(), kind: q.get('kind'), show: q.get('show'), scope: scope.value === 'in_use' };
   const items = all.filter((t) => (!f.q || t.name.toLowerCase().includes(f.q) || t.os.includes(f.q)) && (!f.kind || t.kind === f.kind) && (!f.scope || t.in_use)
     && (f.show === 'excluded' ? !t.enabled : t.enabled) && (f.show !== 'eol' || t.eol) && (f.show !== 'old' || t.notice || t.stuck) && (f.show !== 'failed' || t.last_error || t.warning) && (f.show !== 'update' || t.update_state === 'available') && (f.show !== 'exposed' || t.exposed) && (f.show !== 'no_access' || t.update_state === 'no_access'));
@@ -860,15 +870,17 @@ async function inventory({ q }) {
       h('span', { class: 'sp', style: 'flex:1' }),
       me.admin && h('form', { class: 'chk', onsubmit: (e) => { e.preventDefault(); act(async () => { const r = await api('targets', 'POST', { ref: ref.value }); location.hash = '#/target/' + r.id; poll(); })(); } }, ref, tags, h('button', {}, 'Add registry image'))),
     hidden ? h('p', { class: 'm' }, `${count(hidden, 'image')} without a container are not in this list. `, h('button', { class: 'linkbtn', onclick: () => { scope.value = 'all'; } }, 'Show all targets')) : null,
+    noTrends ? h('p', { class: 'm' }, `The trends are not available. ${noTrends}`) : null,
     h('div', { class: 'card' }, table([
       { h: 'Target', s: (t) => t.name, f: (t) => [t.kind === 'image' || t.kind === 'registry' ? imageLogo(t.name) : null, h('a', { href: '#/target/' + t.id }, t.name), h('div', {}, usage(t), t.eol ? tag('End of life', 'bad') : null, t.last_error ? tag('Scan failed', 'bad', t.last_error) : t.warning ? tag('Scan incomplete', 'bad', t.warning) : null, t.update_state === 'available' ? tag('Newer image', 'acc') : null, oldTag(t), t.wanted_image ? tag('Uses an old image', 'bad') : null, t.new ? tag(`${num(t.new)} new`, 'acc') : null)] },
-      { h: 'Type', c: 'nw', s: (t) => KIND[t.kind], f: (t) => KIND[t.kind] },
+      { h: 'Type', c: 'word', s: (t) => KIND[t.kind], f: (t) => KIND[t.kind] },
       { h: 'System or image', s: (t) => t.os || t.image_name, f: (t) => [t.os ? osLogo(t.os) : imageLogo(t.image_name), t.os || t.image_name || '–'] },
       { h: 'Image built', c: 'nw', desc: 1, s: (t) => t.created > 315532800 ? t.created : null, f: (t) => t.created > 315532800 ? day(t.created) : '–' },
       { h: 'Size', n: 1, s: (t) => t.size || null, f: (t) => size(t.size) },
       { h: 'Packages', n: 1, s: (t) => t.last_scan_at ? t.pkg_count : null, l: (t) => t.kind !== 'container' && link('target/' + t.id, { tab: 'packages' }), f: (t) => t.last_scan_at && t.kind !== 'container' ? num(t.pkg_count) : '–' },
       { h: 'Critical', n: 1, s: (t) => t.last_scan_at ? t.critical : null, l: (t) => inTarget(t.id, { sev: '4' }), f: (t) => t.last_scan_at ? num(t.critical) : '–' }, { h: 'High', n: 1, s: (t) => t.last_scan_at ? t.high : null, l: (t) => inTarget(t.id, { sev: '3' }), f: (t) => t.last_scan_at ? num(t.high) : '–' },
-      marksCol(items),
+      { h: '30 days', c: 'nw', desc: 1, title: 'Critical and high findings of the last 30 days, and the change. Sorts by the change', s: change, f: (t) => change(t) === null ? '–' : smallTrend(trends[t.id]) },
+      marksCol(items, 20),
       { h: 'Last scan', c: 'nw', desc: 1, s: (t) => t.last_scan_at || null, f: (t) => t.scan_status ? tag(t.scan_status === 'running' ? 'Scan runs' : 'In queue', 'acc') : ago(t.last_scan_at) }, mapCol((t) => t.enabled ? mapTarget(t) : null),
     ], items, { id: 'inv', click: (t) => { location.hash = '#/target/' + t.id; }, empty: 'No target agrees with the filter.' })),
     ])];
